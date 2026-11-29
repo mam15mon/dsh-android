@@ -1,20 +1,20 @@
 {
   "format": 1,
   "packageName": "com.dsh.android",
-  "versionCode": 106,
-  "versionName": "0.5.6",
+  "versionCode": 107,
+  "versionName": "0.5.7",
   "minSdk": 29,
   "apk": {
-    "name": "DSH-Android-0.5.6-arm64.apk",
-    "size": 109876013,
-    "sha256": "472e418a60ea332d47e8462f939b0be0977bd246311c8a0fa167e9f3a19e5f6b",
+    "name": "DSH-Android-0.5.7-arm64.apk",
+    "size": 110714583,
+    "sha256": "4f4800d2d3a60d30ce63650cfccff9da3d68b0a03093d55d70e5b2c49b116784",
     "urls": [
-      "https://github.com/mam15mon/dsh-android/releases/download/v0.5.6/DSH-Android-0.5.6-arm64.apk"
+      "https://github.com/mam15mon/dsh-android/releases/download/v0.5.7/DSH-Android-0.5.7-arm64.apk"
     ]
   },
   "signerSha256": "e7a67228499d59a78ca498625ca08d25d3eb8684425c85d65d15603f27a4c76e",
   "notes": {
-    "zh": "DSH 安卓 0.5.6\n\n- 新增 WorkBuddy / WorkBuddy AI 模型服务，支持浏览器登录和 API Key，并补齐请求适配，修复测试通过但正式对话报 400 的问题。\n- 模型测试改为逐个测试勾选项，分别显示通过、失败和未测试结果，不再自动换成其他模型或遇到首个成功就停止。\n- 修复 Markdown 表格长文本截断，支持完整换行和宽表横向滚动。\n- 修复 Responses API 的加密推理状态和工具调用续接，保留处理中与最终回答的消息阶段；支持协议自动识别和输出上限字段兼容。\n- 新增应用内本地文件预览与文件链接打开，完善存储操作保护。"
+    "zh": "DSH 安卓 0.5.7\n\n- 自动化任务全面重构为全屏可视化编辑器，支持多触发器（OR）、多状态条件（AND）与 6 套快捷模板（内置来电铃声渐强、夜间静音、公司 Wi‑Fi 静音等）。\n- 补齐来电、短信、退出应用、高电量、网络切换、飞行模式、开机等触发器，以及通话中、前台应用、网络类型、铃声/勿扰、耳机状态条件。\n- 新增三星式「当日常程序结束时」机制：支持时间区间与配对结束事件，结束时自动中止延迟步骤并还原已修改的音量、铃声、勿扰、亮度及系统开关。\n- 0 Token 固定动作升级为可排序多步流水线，新增等待、自定义通知、TTS 语音播报、震动、状态保存/恢复、条件停止、规则联动、常用系统开关、相对音量调节与事件变量占位符。\n- 自动化列表新增置顶、已停用自动沉底分组与 4 种排序切换（支持手动调序）；删除任务时彻底清理残留运行与会话记录并安全复用空闲 ID；修复无定位权限 Wi‑Fi 触发、单次定时残留、改时区漂移及 Agent 运行状态回写问题。\n- 完善 Root 按会话工作项目切换与 `phone_sh` 命令拦截防护，支持自定义命令规则与工具授权，清理废弃 FUSE 二进制并优化设置、权限与 Root 页面排版顺序。\n- 修复键盘显隐时对话底部遮挡与硬件键盘方向键移动问题。"
   },
-  "publishedAt": "2026-11-24T05:16:15Z"
+  "publishedAt": "2026-11-29T06:15:27Z"
 }
