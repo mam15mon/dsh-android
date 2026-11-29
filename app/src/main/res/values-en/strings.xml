@@ -77,6 +77,9 @@
     <string name="plus_hint">Add files or run commands</string>
     <string name="menu_add">Add</string>
     <string name="menu_commands">Commands</string>
+    <string name="menu_camera">Take photo</string>
+    <string name="menu_camera_desc">/camera · Attach a photo right away</string>
+    <string name="camera_unavailable">No camera app available</string>
     <string name="menu_image">Image</string>
     <string name="menu_file">File</string>
     <string name="cmd_permission">Permission</string>

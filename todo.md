@@ -83,6 +83,10 @@
   - **编辑器可视化选择器（`AutomationPickers.kt` / `RuleEditorScreen.kt`）**：为应用选择、通知、前台应用与启动应用补充带图标与搜索的已安装应用弹窗，并为 Wi‑Fi、蓝牙、地理围栏补充一键填入当前连接、已配对设备与当前位置按钮。
   - **单测**：更新 `RuleMatcherTest.kt` 并新增 `AppShortcutsAndNotificationsTest.kt`。
 
+- [x] **输入框「拍照（/camera）」附件与 EXIF 方向摆正（`Composer.kt`）**
+  - 在 `+` / `/` 菜单加入「拍照」（`dsw_camera_outline.xml`）并支持直接输入 `/camera` 拉起系统相机；使用 `rememberSaveable` 保存缓存照片路径，不依赖相机返回值 `ok` 而是以实际文件落盘为准并及时清理缓存，避免 OEM 相机误报取消导致丢图。
+  - 在 `loadImage` 解码后读取 `ExifInterface` 旋转与镜像标记并统一摆正输出，补齐 `ComposerPhotoOrientationTest.kt`。
+
 ## 待办 / 需确认项
 
 - [ ] **R8 混淆与资源裁剪真机验证**（`app/build.gradle.kts` 当前保持 `isMinifyEnabled = false` / `isShrinkResources = false`；开启前需在真机上完整验证 JNI、Shizuku、RootService 反射与序列化流程）。

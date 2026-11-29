@@ -3,12 +3,15 @@ package io.github.mam15mon.dsh.feature.conversation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,6 +44,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -279,6 +283,51 @@ fun Composer(
     // A preset change from elsewhere (session switch, approval) drops any half-finished choice.
     androidx.compose.runtime.LaunchedEffect(preset) { presetOpen = false; confirmFull = false }
 
+    var pendingPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { _ ->
+        // Some OEM camera apps report RESULT_CANCELED even after writing the photo; rely on file size instead.
+        val path = pendingPhotoPath
+        pendingPhotoPath = null
+        if (path != null) {
+            val file = File(path)
+            if (file.exists() && file.length() > 0L) {
+                scope.launch {
+                    try {
+                        addImages(context, state, listOf(Uri.fromFile(file)))
+                    } finally {
+                        runCatching { file.delete() }
+                    }
+                }
+            } else {
+                runCatching { file.delete() }
+            }
+        }
+    }
+    val launchCamera: () -> Unit = {
+        if (state.images.size + state.pending >= MAX_IMAGES) {
+            android.widget.Toast.makeText(context, context.getString(R.string.images_limit, MAX_IMAGES), android.widget.Toast.LENGTH_SHORT).show()
+        } else {
+            pendingPhotoPath = null
+            val created = runCatching {
+                val dir = File(context.cacheDir, "camera").apply { deleteRecursively(); mkdirs() }
+                File.createTempFile("photo_", ".jpg", dir)
+            }.getOrNull()
+            if (created == null) {
+                android.widget.Toast.makeText(context, R.string.camera_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                val launched = runCatching {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", created)
+                    pendingPhotoPath = created.absolutePath
+                    takePicture.launch(uri)
+                }.isSuccess
+                if (!launched) {
+                    pendingPhotoPath = null
+                    runCatching { created.delete() }
+                    android.widget.Toast.makeText(context, R.string.camera_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMAGES)) { uris ->
         scope.launch { addImages(context, state, uris) }
     }
@@ -332,7 +381,17 @@ fun Composer(
                     scope.launch {
                         if (voice?.active == true) voice.onUserEdit()
                         val draft = state.text
-                        if (draft == "/") slashOpen = true else if (slashOpen && !draft.startsWith("/")) slashOpen = false
+                        val trimmed = draft.trim()
+                        when {
+                            trimmed.equals("/camera", ignoreCase = true) -> {
+                                slashOpen = false
+                                plusOpen = false
+                                state.text = ""
+                                launchCamera()
+                            }
+                            draft == "/" -> slashOpen = true
+                            slashOpen && !(trimmed == "/" || "/camera".startsWith(trimmed, ignoreCase = true)) -> slashOpen = false
+                        }
                     }
                 }
             },
@@ -356,9 +415,14 @@ fun Composer(
                 Box(Modifier.size(28.dp).clip(CircleShape).background(c.selector).pressable({ if (settled()) plusOpen = true }, CircleShape), contentAlignment = Alignment.Center) {
                     DIcon(R.drawable.dsw_plus_outline, size = 14.dp, tint = c.labelPrimary, contentDescription = stringResource(R.string.plus_hint))
                 }
-                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }, focusable = !slashOpen) {
-                    val close = { plusOpen = false; slashOpen = false; if (state.text == "/") state.text = "" }
+                val clearSlashDraft = {
+                    val t = state.text.trim()
+                    if (t == "/" || (slashOpen && "/camera".startsWith(t, ignoreCase = true))) state.text = ""
+                }
+                DMenu(plusOpen || slashOpen, { plusOpen = false; slashOpen = false; clearSlashDraft() }, focusable = !slashOpen) {
+                    val close = { plusOpen = false; slashOpen = false; clearSlashDraft() }
                     MenuSectionTitle(stringResource(R.string.menu_add))
+                    MenuItem(stringResource(R.string.menu_camera), { close(); launchCamera() }, R.drawable.dsw_camera_outline, stringResource(R.string.menu_camera_desc))
                     MenuItem(stringResource(R.string.menu_image), { close(); pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, R.drawable.dsw_fullscreen_outline)
                     MenuItem(stringResource(R.string.menu_file), { close(); pickFile.launch(arrayOf("*/*")) }, R.drawable.dsw_paperclip_outline)
                     MenuDivider()
@@ -665,14 +729,47 @@ suspend fun addFile(context: Context, state: ComposerState, uri: Uri) {
     else android.widget.Toast.makeText(context, R.string.file_import_failed, android.widget.Toast.LENGTH_SHORT).show()
 }
 
+private fun readExifOrientation(context: Context, uri: Uri): Int = runCatching {
+    context.contentResolver.openInputStream(uri)?.use {
+        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }
+}.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+internal fun exifTransformMatrix(orientation: Int): Matrix = Matrix().apply {
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            postRotate(90f)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            postRotate(270f)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+    }
+}
+
+internal fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = exifTransformMatrix(orientation)
+    if (matrix.isIdentity) return bitmap
+    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    if (rotated !== bitmap) bitmap.recycle()
+    return rotated
+}
+
 private suspend fun loadImage(context: Context, uri: Uri): ImageAttachment? = withContext(Dispatchers.IO) {
     runCatching {
+        val orientation = readExifOrientation(context, uri)
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         var sample = 1
         while (maxOf(opts.outWidth, opts.outHeight) / sample > 1600) sample *= 2
         val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return@runCatching null
-        encodeImage(bmp)
+        encodeImage(applyExifOrientation(bmp, orientation))
     }.getOrNull()
 }
 

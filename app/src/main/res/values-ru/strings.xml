@@ -77,6 +77,9 @@
     <string name="plus_hint">Добавить файл или вызвать команду</string>
     <string name="menu_add">Добавить</string>
     <string name="menu_commands">Команды</string>
+    <string name="menu_camera">Снять фото</string>
+    <string name="menu_camera_desc">/camera · Сразу прикрепить снимок</string>
+    <string name="camera_unavailable">Приложение камеры не найдено</string>
     <string name="menu_image">Изображение</string>
     <string name="menu_file">Файл</string>
     <string name="cmd_permission">Доступ</string>

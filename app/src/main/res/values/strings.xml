@@ -77,6 +77,9 @@
     <string name="plus_hint">添加文件或调用指令</string>
     <string name="menu_add">添加</string>
     <string name="menu_commands">指令</string>
+    <string name="menu_camera">拍照</string>
+    <string name="menu_camera_desc">/camera · 拍完自动添加为图片附件</string>
+    <string name="camera_unavailable">未找到可用的相机应用</string>
     <string name="menu_image">图片</string>
     <string name="menu_file">文件</string>
     <string name="cmd_permission">权限</string>
