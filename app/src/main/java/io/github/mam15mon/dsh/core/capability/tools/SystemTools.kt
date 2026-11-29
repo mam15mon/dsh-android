@@ -141,14 +141,20 @@ class SystemTools @Inject constructor(
                 return ToolResult.text("Ringer mode: $mode")
             }
         },
-        object : Tool("volume_set", ToolGroup.System, Risk.write, false, "Set a volume stream to a percentage (0-100).", {
+        object : Tool("volume_set", ToolGroup.System, Risk.write, false, "Set stream volume to percent (0-100) or relative delta (-100..100).", {
             string("stream", "Stream", required = true, enum = listOf("music", "ring", "alarm", "notification", "call"))
-            int("percent", "0-100", required = true)
+            int("percent", "0-100")
+            int("delta", "Relative change -100..100")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val s = streamOf(args.str("stream"))
-                val pct = (args.int("percent") ?: 0).coerceIn(0, 100)
                 val max = audio.getStreamMaxVolume(s)
+                val pct = args.int("percent")?.coerceIn(0, 100)
+                    ?: args.int("delta")?.let { d ->
+                        val curPct = (audio.getStreamVolume(s) * 100 + max / 2) / max.coerceAtLeast(1)
+                        (curPct + d).coerceIn(0, 100)
+                    }
+                    ?: throw InvalidArgsException("percent or delta")
                 try { audio.setStreamVolume(s, (max * pct + 50) / 100, 0) }
                 catch (e: SecurityException) { throw PermissionMissingException("Do Not Disturb access") } // ring/notification 0 ↔ silent
                 return ToolResult.text("Volume ${args.str("stream") ?: "music"} = $pct% (${audio.getStreamVolume(s)}/$max)")

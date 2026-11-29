@@ -487,6 +487,11 @@
     <string name="rule_add_step">Добавить действие</string>
     <string name="rule_step_dialog_add">Добавить действие</string>
     <string name="rule_step_dialog_edit">Изменить действие</string>
+    <string name="rule_section_end">По завершении сценария</string>
+    <string name="rule_revert_on_end">Остановить шаги и вернуть настройки</string>
+    <string name="rule_revert_on_end_sub">Отменяет ожидание и восстанавливает звук, яркость и др. при завершении</string>
+    <string name="rule_end_steps_title">Действия при завершении (необяз.)</string>
+    <string name="rule_add_end_step">Добавить действие</string>
     <string name="set_general">Общие</string>
     <string name="set_model">Модели</string>
     <string name="set_agent">Возможности</string>

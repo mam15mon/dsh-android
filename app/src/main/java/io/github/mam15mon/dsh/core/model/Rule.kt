@@ -25,6 +25,10 @@ data class RuleSpec(
     val workspace: String? = null,
     /** Additional triggers (OR semantics: any trigger in [allTriggers] firing evaluates [conditions]). */
     val extraTriggers: List<Trigger> = emptyList(),
+    /** Samsung Routines style: cancel running steps and revert changed settings when the routine ends. */
+    val revertOnEnd: Boolean = false,
+    /** Optional fixed steps executed when the routine ends (after reverting changed settings). */
+    val endSteps: List<Step> = emptyList(),
 ) {
     val allTriggers: List<Trigger> get() = listOf(trigger) + extraTriggers
 }
@@ -34,7 +38,13 @@ sealed interface Trigger {
     @Serializable @SerialName("manual")
     data object Manual : Trigger
     @Serializable @SerialName("time")
-    data class Time(val at: String? = null, val days: List<Int> = emptyList(), val everyMinutes: Int? = null, val onceAtEpochMs: Long? = null) : Trigger
+    data class Time(
+        val at: String? = null,
+        val days: List<Int> = emptyList(),
+        val everyMinutes: Int? = null,
+        val onceAtEpochMs: Long? = null,
+        val endAt: String? = null,
+    ) : Trigger
     @Serializable @SerialName("wifi")
     data class Wifi(val connected: Boolean, val ssid: String? = null) : Trigger
     @Serializable @SerialName("bluetooth")

@@ -1,10 +1,13 @@
 package io.github.mam15mon.dsh.core.trigger
 
+import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.model.Condition
 import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.Step
 import io.github.mam15mon.dsh.core.model.Trigger
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -157,5 +160,52 @@ class RuleValidationTest {
         assertEquals(Trigger.Sms("Bank", "OTP", "promo"), rich.extraTriggers[0])
         assertEquals("com.video", (rich.extraTriggers[1] as Trigger.AppClosed).packageName)
         assertEquals("com.chat", (rich.conditions[1] as Condition.ForegroundApp).packageName)
+    }
+
+    @Test fun validatesBuiltinStepsVolumeDeltaTimeEndAtAndRevertOnEnd() {
+        val crescendo = validateRule(
+            RuleSpec(
+                name = "Call crescendo + window",
+                trigger = Trigger.Call("ringing"),
+                extraTriggers = listOf(Trigger.Time(at = "23:00", endAt = "7:00", days = listOf(1, 5))),
+                action = RuleAction.Steps(
+                    listOf(
+                        Step("volume_set", buildJsonObject { put("stream", "ring"); put("percent", 20) }),
+                        Step("wait", buildJsonObject { put("seconds", 3.0) }),
+                        Step("volume_set", buildJsonObject { put("stream", "ring"); put("delta", 35) }),
+                        Step("stop_if", buildJsonObject { put("condition", RpcJson.encodeToJsonElement(Condition.serializer(), Condition.InCall(false))) }),
+                        Step("notify", buildJsonObject { put("title", "Ring"); put("text", "{{event.number}}") }),
+                        Step("speak", buildJsonObject { put("text", "Call from {{event.number}}") }),
+                        Step("vibrate", buildJsonObject { put("ms", 200); put("repeat", 2) }),
+                        Step("state_save", buildJsonObject { put("key", "pre"); put("kind", "volume"); put("stream", "ring") }),
+                        Step("system_toggle", buildJsonObject { put("feature", "screen_timeout"); put("seconds", 30) }),
+                    ),
+                ),
+                revertOnEnd = true,
+                endSteps = listOf(
+                    Step("cancel_rule", buildJsonObject { put("ruleName", "Other") }),
+                    Step("rule_toggle", buildJsonObject { put("ruleName", "Night"); put("enabled", false) }),
+                    Step("state_restore", buildJsonObject { put("key", "pre") }),
+                ),
+            ),
+            tools + "volume_set",
+        )
+        assertEquals("07:00", (crescendo.extraTriggers[0] as Trigger.Time).endAt)
+        assertEquals(listOf("volume_set"), crescendo.allowedTools)
+        assertTrue(crescendo.revertOnEnd)
+        assertEquals(3, crescendo.endSteps.size)
+
+        listOf(
+            crescendo.copy(extraTriggers = listOf(Trigger.Time(everyMinutes = 30, endAt = "07:00"))),
+            crescendo.copy(extraTriggers = listOf(Trigger.Time(at = "07:00", endAt = "07:00"))),
+            crescendo.copy(action = RuleAction.Steps(listOf(Step("wait", buildJsonObject { put("seconds", 0.05) })))),
+            crescendo.copy(action = RuleAction.Steps(listOf(Step("system_toggle", buildJsonObject { put("feature", "unknown"); put("on", true) })))),
+            crescendo.copy(action = RuleAction.Steps(listOf(Step("volume_set", buildJsonObject { put("stream", "ring") })))),
+        ).forEach { bad ->
+            try {
+                validateRule(bad, tools + "volume_set")
+                fail("accepted invalid routine step/endAt $bad")
+            } catch (_: RuleSpecException) {}
+        }
     }
 }

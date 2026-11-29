@@ -30,6 +30,7 @@ import com.google.android.gms.location.LocationServices
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.capability.CapabilityHub
+import io.github.mam15mon.dsh.core.capability.ShellGate
 import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.RuleEntity
 import io.github.mam15mon.dsh.core.data.RuleRunEntity
@@ -38,32 +39,47 @@ import io.github.mam15mon.dsh.core.model.AUTO_SESSION_PREFIX
 import io.github.mam15mon.dsh.core.model.Condition
 import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
+import io.github.mam15mon.dsh.core.model.Step
 import io.github.mam15mon.dsh.core.model.Trigger
 import io.github.mam15mon.dsh.core.platform.Notifications
 import io.github.mam15mon.dsh.core.session.SessionStore
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.service.DshAccessibilityService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
+import kotlin.math.roundToLong
 
 /**
  * Automation engine: keeps OS registrations in sync with the enabled rules, matches incoming
@@ -76,11 +92,15 @@ class TriggerHub @Inject constructor(
     private val capabilities: CapabilityHub,
     private val sessions: dagger.Lazy<SessionStore>,
     private val settings: SettingsRepository,
+    private val shellGate: ShellGate,
 ) {
     // A failure in one rule must never take the process down (C1): log it and carry on.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
         CoroutineExceptionHandler { _, e -> Log.e(TAG, "automation task failed", e) })
     private val lastFired = ConcurrentHashMap<Long, Long>()
+    private val activeStepJobs = ConcurrentHashMap<Long, Job>()
+    private val ruleExecLocks = ConcurrentHashMap<Long, Mutex>()
+    private val stateStore = RoutineStateStore(context)
     private val syncLock = Mutex()
     @Volatile private var cache: List<Pair<RuleEntity, RuleSpec>> = emptyList()
 
@@ -104,8 +124,17 @@ class TriggerHub @Inject constructor(
         return normalized ?: decode(e)
     }
 
-    suspend fun setEnabled(id: Long, enabled: Boolean) { rules.setEnabled(id, enabled); sync() }
+    suspend fun setEnabled(id: Long, enabled: Boolean) {
+        if (!enabled) {
+            activeStepJobs.remove(id)?.cancel()
+            stateStore.clearRule(id)
+        }
+        rules.setEnabled(id, enabled)
+        sync()
+    }
     suspend fun delete(id: Long) {
+        activeStepJobs.remove(id)?.cancel()
+        stateStore.clearRule(id)
         runCatching { cancelAlarms(id); cancelGeofences(id) }
         rules.deleteRuns(id)
         rules.delete(id)
@@ -200,6 +229,22 @@ class TriggerHub @Inject constructor(
                 else -> {}
             }
         }
+        val allSteps = (spec.action as? RuleAction.Steps)?.steps.orEmpty() + spec.endSteps
+        for (st in allSteps) {
+            when (st.tool) {
+                "brightness_set" -> if (!Settings.System.canWrite(context)) add("Modify system settings permission")
+                "sound_mode", "dnd_set" -> {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    if (!nm.isNotificationPolicyAccessGranted) add("Do Not Disturb access")
+                }
+                "system_toggle" -> when (st.args["feature"]?.jsonPrimitive?.contentOrNull) {
+                    "auto_rotate", "screen_timeout" ->
+                        if (!Settings.System.canWrite(context)) add("Modify system settings permission")
+                    "dark_mode", "power_save", "nfc" ->
+                        if (!shellGate.shell.available) add("Root or Shizuku access (for dark mode / power save / NFC steps)")
+                }
+            }
+        }
     }.toList()
 
     /** Non-blocking caveats (e.g. inexact alarms) to mention when a rule is created. */
@@ -235,7 +280,12 @@ class TriggerHub @Inject constructor(
         cache.forEach { (e, s) ->
             s.allTriggers.forEachIndexed { idx, t ->
                 when (t) {
-                    is Trigger.Time -> runCatching { scheduleAlarm(e, t, idx, now) }.onFailure { Log.w(TAG, "rule ${e.id}[$idx]: cannot schedule", it) }
+                    is Trigger.Time -> {
+                        runCatching { scheduleAlarm(e, t, idx, now) }.onFailure { Log.w(TAG, "rule ${e.id}[$idx]: cannot schedule", it) }
+                        if (t.endAt != null && RuleMatcher.hasEndBehavior(s)) {
+                            runCatching { scheduleEndAlarm(e, t, idx, now) }.onFailure { Log.w(TAG, "rule ${e.id}[$idx]: cannot schedule end", it) }
+                        }
+                    }
                     is Trigger.Geofence -> fences += Triple(e.id, idx, t)
                     else -> {}
                 }
@@ -258,7 +308,11 @@ class TriggerHub @Inject constructor(
             val s = decode(e)
             val t = s?.allTriggers?.getOrNull(event.triggerIndex) as? Trigger.Time
             if (t != null && e.enabled) {
-                if (t.onceAtEpochMs != null) {
+                if (event.isEnd) {
+                    if (t.endAt != null && RuleMatcher.hasEndBehavior(s)) {
+                        runCatching { scheduleEndAlarm(e, t, event.triggerIndex) }
+                    }
+                } else if (t.onceAtEpochMs != null) {
                     oneShotMatch = e to s
                     val otherLive = s.allTriggers.withIndex().any { (idx, tr) ->
                         idx != event.triggerIndex && (tr !is Trigger.Time || tr.onceAtEpochMs == null ||
@@ -274,6 +328,16 @@ class TriggerHub @Inject constructor(
             }
         }
         val candidates = (cache + listOfNotNull(oneShotMatch)).distinctBy { it.first.id }
+        // Samsung Routines behavior: end any active rule matching its closing trigger first (bypassing cooldown).
+        val toEnd = candidates.filter { (e, s) ->
+            RuleMatcher.hasEndBehavior(s) &&
+                (stateStore.isRuleActive(e.id) || activeStepJobs.containsKey(e.id)) &&
+                runCatching { RuleMatcher.matchesEnd(e.id, s, event) }.getOrDefault(false)
+        }
+        toEnd.forEach { (e, s) ->
+            activeStepJobs.remove(e.id)?.cancel()
+            scope.launch { endRule(e, s, event) }
+        }
         val allConds = candidates.flatMap { it.second.conditions }
         val state = if (allConds.isEmpty()) DeviceState() else collectDeviceState(allConds)
         val nowTime = LocalTime.now()
@@ -446,26 +510,42 @@ class TriggerHub @Inject constructor(
         Log.i(TAG, "rule ${e.id} '${s.name}' fired by $event (manual=$manual)")
         when (val a = s.action) {
             is RuleAction.Steps -> {
-                val outcome = try {
-                    var failure: String? = null
-                    for (step in a.steps) {
-                        val r = capabilities.invoke(buildJsonObject {
-                            put("tool", step.tool); put("sessionId", sessionId); put("callId", UUID.randomUUID().toString()); put("args", step.args)
-                        })
-                        if (!r.ok) { failure = "${step.tool}: ${r.errorMessage}"; break }
+                activeStepJobs.remove(e.id)?.cancel()
+                val lock = ruleExecLocks.computeIfAbsent(e.id) { Mutex() }
+                val outcome = lock.withLock {
+                    val myJob = currentCoroutineContext()[Job]
+                    if (myJob != null) activeStepJobs[e.id] = myJob
+                    if (RuleMatcher.hasEndBehavior(s)) {
+                        stateStore.markRuleActive(e.id, true)
                     }
-                    failure?.let { "failed: $it" } ?: "ok"
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Log.w(TAG, "rule ${e.id} failed", ex); "error: ${ex.message}"
+                    try {
+                        val vars = buildTemplateVars(s, event, matchedTrigger)
+                        executeSteps(
+                            ruleId = e.id,
+                            ruleName = s.name,
+                            steps = a.steps,
+                            sessionId = sessionId,
+                            vars = vars,
+                            captureOriginals = s.revertOnEnd,
+                        )
+                    } catch (ex: CancellationException) {
+                        withContext(NonCancellable) {
+                            runCatching { rules.insertRun(RuleRunEntity(ruleId = e.id, firedAt = now, sessionId = null, outcome = "cancelled")) }
+                        }
+                        throw ex
+                    } catch (ex: Exception) {
+                        Log.w(TAG, "rule ${e.id} failed", ex)
+                        "error: ${ex.message}"
+                    } finally {
+                        if (myJob != null) activeStepJobs.remove(e.id, myJob)
+                    }
                 }
                 rules.insertRun(RuleRunEntity(ruleId = e.id, firedAt = now, sessionId = null, outcome = outcome))
-                if (outcome != "ok" || s.notifyOnSuccess) {
+                if (!outcome.startsWith("ok") || s.notifyOnSuccess) {
                     Notifications.post(context, Notifications.CHANNEL_TASKS, e.id.toInt() + 1000,
                         context.getString(R.string.notif_rule_ran, s.name), outcome, null)
                 }
-                return ManualRunResult(outcome == "ok", null, outcome)
+                return ManualRunResult(outcome.startsWith("ok"), null, outcome)
             }
             is RuleAction.Agent -> {
                 // Insert "started" row before prompt() so SessionStore updates always find a matching row.
@@ -485,6 +565,181 @@ class TriggerHub @Inject constructor(
         }
     }
 
+    private suspend fun endRule(e: RuleEntity, s: RuleSpec, event: DeviceEvent) {
+        val lock = ruleExecLocks.computeIfAbsent(e.id) { Mutex() }
+        lock.withLock {
+            if (!stateStore.isRuleActive(e.id)) return@withLock
+            val endSessionId = "${AUTO_SESSION_PREFIX}${e.id}_end_${UUID.randomUUID()}"
+            val snaps = if (s.revertOnEnd) stateStore.consumeRuleSnapshots(e.id).values.toList() else emptyList()
+            var endOutcome = if (snaps.isNotEmpty()) "ended_reverted" else "ended"
+            if (snaps.isNotEmpty()) {
+                RoutineActions.restoreAll(context, capabilities, shellGate, endSessionId, snaps)
+            }
+            if (s.endSteps.isNotEmpty()) {
+                val vars = buildTemplateVars(s, event, null)
+                val stepRes = try {
+                    executeSteps(
+                        ruleId = e.id,
+                        ruleName = s.name,
+                        steps = s.endSteps,
+                        sessionId = endSessionId,
+                        vars = vars,
+                        captureOriginals = false,
+                    )
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Log.w(TAG, "rule ${e.id} endSteps failed", ex)
+                    "error: ${ex.message}"
+                }
+                if (!stepRes.startsWith("ok")) endOutcome = stepRes
+            }
+            stateStore.markRuleActive(e.id, false)
+            runCatching {
+                rules.insertRun(RuleRunEntity(ruleId = e.id, firedAt = System.currentTimeMillis(), sessionId = null, outcome = endOutcome))
+            }
+            Log.i(TAG, "rule ${e.id} '${s.name}' ended ($endOutcome, reverted=${snaps.size})")
+        }
+    }
+
+    private suspend fun executeSteps(
+        ruleId: Long,
+        ruleName: String,
+        steps: List<Step>,
+        sessionId: String,
+        vars: Map<String, String>,
+        captureOriginals: Boolean,
+    ): String {
+        for ((idx, rawStep) in steps.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val args = StepTemplates.renderArgs(rawStep.args, vars)
+            val step = Step(rawStep.tool, args)
+            if (captureOriginals) {
+                RoutineActions.slotAndSnapshot(context, step)?.let { (slot, snap) ->
+                    stateStore.recordOriginalIfAbsent(ruleId, slot, snap)
+                }
+            }
+            when (step.tool) {
+                "wait" -> {
+                    val sec = (args["seconds"]?.jsonPrimitive?.doubleOrNull ?: 1.0).coerceIn(0.2, 300.0)
+                    delay((sec * 1000.0).roundToLong())
+                }
+                "notify" -> {
+                    val title = args["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: ruleName
+                    val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    Notifications.post(context, Notifications.CHANNEL_TASKS, (ruleId.toInt() + 2000 + idx), title, text, null)
+                }
+                "speak" -> {
+                    val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val res = RoutineActions.speakText(context, text)
+                    if (res.isFailure) return "failed: speak: ${res.exceptionOrNull()?.message}"
+                }
+                "vibrate" -> {
+                    val ms = args["ms"]?.jsonPrimitive?.longOrNull ?: 250L
+                    val repeat = args["repeat"]?.jsonPrimitive?.intOrNull ?: 1
+                    RoutineActions.vibrateDevice(context, ms, repeat)
+                }
+                "state_save" -> {
+                    val key = args["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val kind = args["kind"]?.jsonPrimitive?.contentOrNull ?: "volume"
+                    val stream = args["stream"]?.jsonPrimitive?.contentOrNull
+                    val snap = RoutineActions.captureCurrent(context, kind, stream)
+                        ?: return "failed: state_save: cannot read $kind"
+                    stateStore.saveNamed(key, snap)
+                }
+                "state_restore" -> {
+                    val key = args["key"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val snap = stateStore.loadNamed(key)
+                    if (snap != null) {
+                        val res = RoutineActions.restoreOne(context, capabilities, shellGate, sessionId, snap)
+                        if (res.isFailure) return "failed: state_restore: ${res.exceptionOrNull()?.message}"
+                    }
+                }
+                "cancel_rule" -> {
+                    val targetId = resolveTargetRuleId(args)
+                    if (targetId != null) {
+                        activeStepJobs.remove(targetId)?.cancel()
+                        stateStore.clearRule(targetId)
+                    }
+                }
+                "rule_toggle" -> {
+                    val targetId = resolveTargetRuleId(args)
+                        ?: return "failed: rule_toggle: rule not found"
+                    val enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull == true
+                    setEnabled(targetId, enabled)
+                }
+                "stop_if" -> {
+                    val condEl = args["condition"] ?: return "failed: stop_if: missing condition"
+                    val cond = RpcJson.decodeFromJsonElement(Condition.serializer(), condEl)
+                    val state = collectDeviceState(listOf(cond))
+                    if (RuleMatcher.holds(cond, LocalTime.now(), LocalDate.now(), state)) {
+                        return "ok (stopped)"
+                    }
+                }
+                "system_toggle" -> {
+                    val feature = args["feature"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val on = args["on"]?.jsonPrimitive?.booleanOrNull
+                    val seconds = args["seconds"]?.jsonPrimitive?.intOrNull
+                    val res = RoutineActions.execSystemToggle(context, shellGate, feature, on, seconds)
+                    if (res.isFailure) return "failed: system_toggle: ${res.exceptionOrNull()?.message}"
+                }
+                else -> {
+                    val r = capabilities.invoke(buildJsonObject {
+                        put("tool", step.tool); put("sessionId", sessionId); put("callId", UUID.randomUUID().toString()); put("args", step.args)
+                    })
+                    if (!r.ok) return "failed: ${step.tool}: ${r.errorMessage}"
+                }
+            }
+        }
+        return "ok"
+    }
+
+    private suspend fun resolveTargetRuleId(args: kotlinx.serialization.json.JsonObject): Long? {
+        args["ruleId"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }?.let { return it }
+        val name = args["ruleName"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return rules.all().firstOrNull { decode(it)?.name.equals(name, ignoreCase = true) }?.id
+    }
+
+    private suspend fun buildTemplateVars(s: RuleSpec, event: DeviceEvent, matchedTrigger: Trigger?): Map<String, String> {
+        val summary = describe(s, event, matchedTrigger)
+        val nowTime = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+        val nowDate = LocalDate.now().toString()
+        val battPct = battery().first.toString()
+        val notifReadable = if (event is DeviceEvent.Notification) !summary.contains("content hidden") else true
+        val number = when (event) {
+            is DeviceEvent.Call -> event.number.orEmpty()
+            is DeviceEvent.Sms -> event.sender
+            else -> ""
+        }
+        val sender = when (event) {
+            is DeviceEvent.Sms -> event.sender
+            is DeviceEvent.Notification -> if (notifReadable) event.title else ""
+            else -> ""
+        }
+        val text = when (event) {
+            is DeviceEvent.Sms -> event.body
+            is DeviceEvent.Notification -> if (notifReadable) event.text else ""
+            else -> ""
+        }
+        val app = when (event) {
+            is DeviceEvent.AppOpened -> event.packageName
+            is DeviceEvent.AppClosed -> event.packageName
+            is DeviceEvent.Notification -> event.packageName
+            else -> ""
+        }
+        return mapOf(
+            "rule.name" to s.name,
+            "time" to nowTime,
+            "date" to nowDate,
+            "battery" to battPct,
+            "event.summary" to summary,
+            "event.number" to number,
+            "event.sender" to sender,
+            "event.text" to text,
+            "event.app" to app,
+        )
+    }
+
     private suspend fun describe(s: RuleSpec, e: DeviceEvent, matchedTrigger: Trigger?): String {
         val readable = if (e is DeviceEvent.Notification) {
             val matchedHasPkg = (matchedTrigger as? Trigger.Notification)?.packageName != null ||
@@ -496,19 +751,23 @@ class TriggerHub @Inject constructor(
 
     // ---- time --------------------------------------------------------------------------------
 
-    private fun alarmIntent(id: Long, triggerIndex: Int) = PendingIntent.getBroadcast(
+    private fun alarmIntent(id: Long, triggerIndex: Int, isEnd: Boolean = false) = PendingIntent.getBroadcast(
         context,
-        RuleMatcher.alarmRequestCode(id, triggerIndex),
+        if (isEnd) RuleMatcher.endAlarmRequestCode(id, triggerIndex) else RuleMatcher.alarmRequestCode(id, triggerIndex),
         Intent(context, TriggerReceiver::class.java)
             .setAction(TriggerReceiver.ACTION_TIME)
             .putExtra("ruleId", id)
-            .putExtra("triggerIndex", triggerIndex),
+            .putExtra("triggerIndex", triggerIndex)
+            .putExtra("isEnd", isEnd),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
     private fun cancelAlarms(id: Long) {
         val am = context.getSystemService(AlarmManager::class.java)
-        for (idx in 0 until MAX_RULE_TRIGGERS) am.cancel(alarmIntent(id, idx))
+        for (idx in 0 until MAX_RULE_TRIGGERS) {
+            am.cancel(alarmIntent(id, idx, isEnd = false))
+            am.cancel(alarmIntent(id, idx, isEnd = true))
+        }
         val legacy = PendingIntent.getBroadcast(
             context, id.toInt(),
             Intent(context, TriggerReceiver::class.java).setAction(TriggerReceiver.ACTION_TIME).putExtra("ruleId", id),
@@ -520,7 +779,15 @@ class TriggerHub @Inject constructor(
     private fun scheduleAlarm(e: RuleEntity, t: Trigger.Time, triggerIndex: Int, nowMs: Long = System.currentTimeMillis()) {
         val next = RuleMatcher.nextFire(t, e.createdAt, e.lastFiredAt, nowMs) ?: return
         val am = context.getSystemService(AlarmManager::class.java)
-        val pi = alarmIntent(e.id, triggerIndex)
+        val pi = alarmIntent(e.id, triggerIndex, isEnd = false)
+        if (am.canExact()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+    }
+
+    private fun scheduleEndAlarm(e: RuleEntity, t: Trigger.Time, triggerIndex: Int, nowMs: Long = System.currentTimeMillis()) {
+        val next = RuleMatcher.nextEndFire(t, nowMs) ?: return
+        val am = context.getSystemService(AlarmManager::class.java)
+        val pi = alarmIntent(e.id, triggerIndex, isEnd = true)
         if (am.canExact()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
         else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
     }

@@ -490,6 +490,11 @@
     <string name="rule_add_step">添加固定动作</string>
     <string name="rule_step_dialog_add">添加动作</string>
     <string name="rule_step_dialog_edit">编辑动作</string>
+    <string name="rule_section_end">当日常程序结束时</string>
+    <string name="rule_revert_on_end">结束时自动中止并还原更改</string>
+    <string name="rule_revert_on_end_sub">挂断/接听、退出应用、断开连接或到点结束时，停掉延迟步骤并恢复原设置</string>
+    <string name="rule_end_steps_title">结束时额外动作（可选）</string>
+    <string name="rule_add_end_step">添加结束动作</string>
     <string name="set_general">通用</string>
     <string name="set_model">模型服务</string>
     <string name="set_agent">能力</string>

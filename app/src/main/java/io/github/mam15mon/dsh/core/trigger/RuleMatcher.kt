@@ -44,6 +44,17 @@ object RuleMatcher {
     fun alarmRequestCode(ruleId: Long, triggerIndex: Int): Int =
         ((ruleId.toInt() and 0xFFFF) shl 4) or (triggerIndex and 0xF)
 
+    fun endAlarmRequestCode(ruleId: Long, triggerIndex: Int): Int =
+        0x100_000 or alarmRequestCode(ruleId, triggerIndex)
+
+    fun hasEndBehavior(spec: RuleSpec): Boolean = spec.revertOnEnd || spec.endSteps.isNotEmpty()
+
+    fun canAutoEnd(t: Trigger): Boolean = when (t) {
+        is Trigger.Manual, is Trigger.Notification, is Trigger.Sms, is Trigger.Boot -> false
+        is Trigger.Time -> t.at != null && t.endAt != null
+        else -> true
+    }
+
     fun geofenceRequestId(ruleId: Long, triggerIndex: Int): String = "$ruleId:$triggerIndex"
 
     fun parseGeofenceRequestId(raw: String): Pair<Long, Int>? {
@@ -81,7 +92,7 @@ object RuleMatcher {
 
     fun matches(id: Long, t: Trigger, ev: DeviceEvent, triggerIndex: Int = 0): Boolean = when (t) {
         is Trigger.Manual -> ev is DeviceEvent.Manual && ev.ruleId == id
-        is Trigger.Time -> ev is DeviceEvent.Time && ev.ruleId == id && ev.triggerIndex == triggerIndex
+        is Trigger.Time -> ev is DeviceEvent.Time && ev.ruleId == id && ev.triggerIndex == triggerIndex && !ev.isEnd
         is Trigger.Geofence -> ev is DeviceEvent.Geofence && ev.ruleId == id && ev.triggerIndex == triggerIndex && ev.entering == t.enter
         is Trigger.Wifi -> ev is DeviceEvent.Wifi && ev.connected == t.connected && (t.ssid == null || t.ssid.equals(ev.ssid, true))
         is Trigger.Bluetooth -> ev is DeviceEvent.Bluetooth && ev.connected == t.connected &&
@@ -148,6 +159,60 @@ object RuleMatcher {
         is Condition.Headset -> state.headsetPlugged == c.plugged
     }
 
+    fun matchesEnd(id: Long, spec: RuleSpec, ev: DeviceEvent): Boolean =
+        spec.allTriggers.withIndex().any { (idx, t) -> matchesEndTrigger(id, t, ev, idx) }
+
+    fun matchesEndTrigger(id: Long, t: Trigger, ev: DeviceEvent, triggerIndex: Int = 0): Boolean = when (t) {
+        is Trigger.Time -> t.at != null && t.endAt != null && ev is DeviceEvent.Time && ev.ruleId == id && ev.triggerIndex == triggerIndex && ev.isEnd
+        is Trigger.Call -> ev is DeviceEvent.Call && when (t.event) {
+            "ringing" -> ev.event in setOf("answered", "ended", "missed")
+            "answered" -> ev.event == "ended"
+            else -> false
+        } && (t.number == null || ev.number == null || ev.number.contains(t.number, true))
+        is Trigger.AppOpened -> ev is DeviceEvent.AppClosed && ev.packageName == t.packageName
+        is Trigger.AppClosed -> ev is DeviceEvent.AppOpened && ev.packageName == t.packageName
+        is Trigger.Wifi -> ev is DeviceEvent.Wifi && if (t.connected) {
+            !ev.connected || (t.ssid != null && !t.ssid.equals(ev.ssid, true))
+        } else {
+            ev.connected && (t.ssid == null || t.ssid.equals(ev.ssid, true))
+        }
+        is Trigger.Bluetooth -> ev is DeviceEvent.Bluetooth && ev.connected != t.connected &&
+            (t.deviceName == null || ev.deviceName == null || ev.deviceName.contains(t.deviceName, true))
+        is Trigger.Power -> ev is DeviceEvent.Power && ev.connected != t.connected
+        is Trigger.Headset -> ev is DeviceEvent.Headset && ev.plugged != t.plugged
+        is Trigger.Screen -> ev is DeviceEvent.Screen && when (t.event) {
+            "on", "unlock" -> ev.event == "off"
+            "off" -> ev.event == "on"
+            else -> false
+        }
+        is Trigger.AirplaneMode -> ev is DeviceEvent.AirplaneMode && ev.enabled != t.enabled
+        is Trigger.Network -> ev is DeviceEvent.Network && ev.type != t.type
+        is Trigger.Geofence -> ev is DeviceEvent.Geofence && ev.ruleId == id && ev.triggerIndex == triggerIndex && ev.entering != t.enter
+        is Trigger.BatteryLow -> ev is DeviceEvent.Battery && (ev.charging || ev.percent > t.percent)
+        is Trigger.BatteryHigh -> ev is DeviceEvent.Battery && (!ev.charging || ev.percent < t.percent)
+        is Trigger.Manual, is Trigger.Notification, is Trigger.Sms, is Trigger.Boot -> false
+    }
+
+    fun nextEndFire(
+        t: Trigger.Time,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Long? {
+        val at = RuleTime.parse(t.at) ?: return null
+        val endAt = RuleTime.parse(t.endAt) ?: return null
+        val wrapsMidnight = endAt < at
+        val nowDt = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        var dt = LocalDateTime.of(nowDt.toLocalDate(), endAt)
+        repeat(8) {
+            val anchorDow = if (wrapsMidnight) dt.toLocalDate().minusDays(1).dayOfWeek.value else dt.dayOfWeek.value
+            if (dt.isAfter(nowDt) && (t.days.isEmpty() || anchorDow in t.days)) {
+                return dt.atZone(zone).toInstant().toEpochMilli()
+            }
+            dt = dt.plusDays(1)
+        }
+        return null
+    }
+
     fun nextFire(
         spec: RuleSpec,
         createdAt: Long,
@@ -194,10 +259,14 @@ object RuleMatcher {
     ): String = when (e) {
         is DeviceEvent.Manual -> "manual run"
         is DeviceEvent.Time -> ((matchedTrigger ?: s.trigger) as? Trigger.Time)?.let { t ->
-            t.at?.let { "scheduled time ($it)" }
-                ?: t.everyMinutes?.let { "periodic schedule (every $it min)" }
-                ?: "one-time schedule"
-        } ?: "scheduled time"
+            if (e.isEnd) {
+                "scheduled window ended (${t.endAt ?: ""})"
+            } else {
+                t.at?.let { "scheduled time ($it)" }
+                    ?: t.everyMinutes?.let { "periodic schedule (every $it min)" }
+                    ?: "one-time schedule"
+            }
+        } ?: if (e.isEnd) "scheduled window ended" else "scheduled time"
         is DeviceEvent.Wifi -> "Wi-Fi ${if (e.connected) "connected" else "disconnected"}${e.ssid?.let { " ($it)" } ?: ""}"
         is DeviceEvent.Bluetooth -> "Bluetooth ${if (e.connected) "connected" else "disconnected"}${e.deviceName?.let { " ($it)" } ?: ""}"
         is DeviceEvent.Power -> if (e.connected) "charger connected" else "charger disconnected"

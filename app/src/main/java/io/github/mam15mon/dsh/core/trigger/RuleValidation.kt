@@ -1,9 +1,17 @@
 package io.github.mam15mon.dsh.core.trigger
 
+import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.model.Condition
 import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
+import io.github.mam15mon.dsh.core.model.Step
 import io.github.mam15mon.dsh.core.model.Trigger
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
@@ -49,7 +57,16 @@ fun validateRule(spec: RuleSpec, knownTools: Set<String>, now: Long = System.cur
             if (raw.everyMinutes != null && raw.everyMinutes < 15) p += "$prefix.everyMinutes must be at least 15 (Android limits background alarms), got ${raw.everyMinutes}"
             if (raw.onceAtEpochMs != null && raw.onceAtEpochMs <= now) p += "$prefix.onceAtEpochMs is in the past"
             if (raw.days.isNotEmpty() && raw.at == null) p += "$prefix \"days\" only applies together with \"at\""
-            raw.copy(at = time("$prefix.at", raw.at))
+            val normalizedAt = time("$prefix.at", raw.at)
+            val normalizedEnd = time("$prefix.endAt", raw.endAt)
+            if (normalizedEnd != null) {
+                if (raw.at == null || raw.everyMinutes != null || raw.onceAtEpochMs != null) {
+                    p += "$prefix.endAt can only be used together with \"at\""
+                } else if (normalizedEnd == normalizedAt) {
+                    p += "$prefix.endAt must differ from \"at\""
+                }
+            }
+            raw.copy(at = normalizedAt, endAt = normalizedEnd)
         }
         is Trigger.Wifi -> raw.copy(ssid = raw.ssid?.trim()?.takeIf { it.isNotEmpty() })
         is Trigger.Bluetooth -> raw.copy(deviceName = raw.deviceName?.trim()?.takeIf { it.isNotEmpty() })
@@ -87,50 +104,133 @@ fun validateRule(spec: RuleSpec, knownTools: Set<String>, now: Long = System.cur
         else -> raw
     }
 
-    val trigger = validateTrigger(spec.trigger, "trigger")
-    val extraTriggers = spec.extraTriggers.mapIndexed { idx, t -> validateTrigger(t, "extraTriggers[$idx]") }
-    val conditions = spec.conditions.map { c ->
-        when (c) {
-            is Condition.TimeRange -> c.copy(from = time("time_range.from", c.from) ?: c.from, to = time("time_range.to", c.to) ?: c.to)
-            is Condition.Days -> c.also { days("days condition", it.days) }
-            is Condition.Battery -> c.also {
-                if ((it.min != null && it.min !in 0..100) || (it.max != null && it.max !in 0..100)) p += "battery condition min/max must be 0..100"
-                if (it.min != null && it.max != null && it.min > it.max) p += "battery condition min must be <= max"
+    fun validateCondition(c: Condition): Condition = when (c) {
+        is Condition.TimeRange -> c.copy(from = time("time_range.from", c.from) ?: c.from, to = time("time_range.to", c.to) ?: c.to)
+        is Condition.Days -> c.also { days("days condition", it.days) }
+        is Condition.Battery -> c.also {
+            if ((it.min != null && it.min !in 0..100) || (it.max != null && it.max !in 0..100)) p += "battery condition min/max must be 0..100"
+            if (it.min != null && it.max != null && it.min > it.max) p += "battery condition min must be <= max"
+        }
+        is Condition.Wifi -> c.copy(ssid = c.ssid?.trim()?.takeIf { it.isNotEmpty() })
+        is Condition.Screen -> c.also {
+            if (it.state !in setOf("on", "off", "unlocked", "locked")) {
+                p += "screen condition state must be \"on\", \"off\", \"unlocked\" or \"locked\", got \"${it.state}\""
             }
-            is Condition.Wifi -> c.copy(ssid = c.ssid?.trim()?.takeIf { it.isNotEmpty() })
-            is Condition.Screen -> c.also {
-                if (it.state !in setOf("on", "off", "unlocked", "locked")) {
-                    p += "screen condition state must be \"on\", \"off\", \"unlocked\" or \"locked\", got \"${it.state}\""
+        }
+        is Condition.ForegroundApp -> {
+            if (c.packageName.isBlank()) { p += "foreground_app condition packageName must not be empty"; c }
+            else c.copy(packageName = c.packageName.trim())
+        }
+        is Condition.Network -> c.also {
+            if (it.type !in setOf("wifi", "cellular", "offline")) {
+                p += "network condition type must be \"wifi\", \"cellular\" or \"offline\", got \"${it.type}\""
+            }
+        }
+        is Condition.SoundMode -> c.also {
+            if (it.mode !in setOf("normal", "vibrate", "silent", "dnd")) {
+                p += "sound_mode condition mode must be \"normal\", \"vibrate\", \"silent\" or \"dnd\", got \"${it.mode}\""
+            }
+        }
+        is Condition.Charging, is Condition.Bluetooth, is Condition.InCall, is Condition.Headset -> c
+    }
+
+    fun validateBuiltinStep(step: Step, label: String) {
+        val args = step.args
+        when (step.tool) {
+            "wait" -> {
+                val sec = args["seconds"]?.jsonPrimitive?.doubleOrNull
+                if (sec == null || sec < 0.2 || sec > 300.0) p += "$label wait seconds must be 0.2..300"
+            }
+            "notify" -> {
+                val title = args["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                val text = args["text"]?.jsonPrimitive?.contentOrNull?.trim()
+                if (title.isNullOrEmpty() && text.isNullOrEmpty()) p += "$label notify needs title or text"
+            }
+            "speak" -> {
+                val text = args["text"]?.jsonPrimitive?.contentOrNull?.trim()
+                if (text.isNullOrEmpty()) p += "$label speak needs non-empty text"
+            }
+            "vibrate" -> {
+                val ms = args["ms"]?.jsonPrimitive?.longOrNull ?: 250L
+                val repeat = args["repeat"]?.jsonPrimitive?.intOrNull ?: 1
+                if (ms !in 20L..5_000L) p += "$label vibrate ms must be 20..5000"
+                if (repeat !in 1..10) p += "$label vibrate repeat must be 1..10"
+            }
+            "state_save" -> {
+                val key = args["key"]?.jsonPrimitive?.contentOrNull?.trim()
+                val kind = args["kind"]?.jsonPrimitive?.contentOrNull ?: "volume"
+                if (key.isNullOrEmpty()) p += "$label state_save needs key"
+                if (kind !in setOf("volume", "sound_mode", "dnd", "brightness")) p += "$label state_save kind must be volume|sound_mode|dnd|brightness"
+            }
+            "state_restore" -> {
+                val key = args["key"]?.jsonPrimitive?.contentOrNull?.trim()
+                if (key.isNullOrEmpty()) p += "$label state_restore needs key"
+            }
+            "cancel_rule" -> {
+                val id = args["ruleId"]?.jsonPrimitive?.longOrNull
+                val name = args["ruleName"]?.jsonPrimitive?.contentOrNull?.trim()
+                if ((id == null || id <= 0L) && name.isNullOrEmpty()) p += "$label cancel_rule needs ruleId or ruleName"
+            }
+            "rule_toggle" -> {
+                val id = args["ruleId"]?.jsonPrimitive?.longOrNull
+                val name = args["ruleName"]?.jsonPrimitive?.contentOrNull?.trim()
+                val enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull
+                if ((id == null || id <= 0L) && name.isNullOrEmpty()) p += "$label rule_toggle needs ruleId or ruleName"
+                if (enabled == null) p += "$label rule_toggle needs enabled bool"
+            }
+            "stop_if" -> {
+                val condEl = args["condition"]
+                if (condEl == null) p += "$label stop_if needs condition"
+                else runCatching { RpcJson.decodeFromJsonElement(Condition.serializer(), condEl) }
+                    .onSuccess { validateCondition(it) }
+                    .onFailure { p += "$label stop_if condition invalid: ${it.message}" }
+            }
+            "system_toggle" -> {
+                val feat = args["feature"]?.jsonPrimitive?.contentOrNull
+                if (feat !in SYSTEM_TOGGLE_FEATURES) {
+                    p += "$label system_toggle feature must be one of ${SYSTEM_TOGGLE_FEATURES.joinToString()}"
+                } else if (feat == "screen_timeout") {
+                    val sec = args["seconds"]?.jsonPrimitive?.intOrNull
+                    if (sec == null || sec !in 15..1800) p += "$label screen_timeout seconds must be 15..1800"
+                } else if (args["on"]?.jsonPrimitive?.booleanOrNull == null) {
+                    p += "$label system_toggle needs on bool"
                 }
             }
-            is Condition.ForegroundApp -> {
-                if (c.packageName.isBlank()) { p += "foreground_app condition packageName must not be empty"; c }
-                else c.copy(packageName = c.packageName.trim())
-            }
-            is Condition.Network -> c.also {
-                if (it.type !in setOf("wifi", "cellular", "offline")) {
-                    p += "network condition type must be \"wifi\", \"cellular\" or \"offline\", got \"${it.type}\""
-                }
-            }
-            is Condition.SoundMode -> c.also {
-                if (it.mode !in setOf("normal", "vibrate", "silent", "dnd")) {
-                    p += "sound_mode condition mode must be \"normal\", \"vibrate\", \"silent\" or \"dnd\", got \"${it.mode}\""
-                }
-            }
-            is Condition.Charging, is Condition.Bluetooth, is Condition.InCall, is Condition.Headset -> c
         }
     }
+
+    fun validateSteps(steps: List<Step>, label: String) {
+        steps.map { it.tool }.filter { it !in knownTools && it !in BUILTIN_STEP_TOOLS }.distinct().takeIf { it.isNotEmpty() }
+            ?.let { p += "$label unknown step tool(s): ${it.joinToString()}" }
+        // A step runs without the engine, so the hardline command checks would not see it.
+        steps.map { it.tool }.filter { it in ENGINE_ONLY_STEP_TOOLS }.distinct().takeIf { it.isNotEmpty() }
+            ?.let { p += "${it.joinToString()} cannot be a direct step (DSH checks its commands in the engine); use an agent action that calls it" }
+        steps.forEach { st ->
+            if (st.tool in BUILTIN_STEP_TOOLS) validateBuiltinStep(st, label)
+            if (st.tool == "volume_set") {
+                val pct = st.args["percent"]?.jsonPrimitive?.intOrNull
+                val delta = st.args["delta"]?.jsonPrimitive?.intOrNull
+                if (pct == null && delta == null) p += "$label volume_set needs percent (0..100) or delta (-100..100)"
+                if (pct != null && pct !in 0..100) p += "$label volume_set percent must be 0..100"
+                if (delta != null && delta !in -100..100) p += "$label volume_set delta must be -100..100"
+            }
+        }
+    }
+
+    val trigger = validateTrigger(spec.trigger, "trigger")
+    val extraTriggers = spec.extraTriggers.mapIndexed { idx, t -> validateTrigger(t, "extraTriggers[$idx]") }
+    val conditions = spec.conditions.map(::validateCondition)
     var allowed = spec.allowedTools.map { it.trim() }.filter { it.isNotEmpty() }
     when (val a = spec.action) {
         is RuleAction.Agent -> if (a.prompt.isBlank()) p += "agent action needs a non-empty prompt"
         is RuleAction.Steps -> {
             if (a.steps.isEmpty()) p += "steps action needs at least one step"
-            a.steps.map { it.tool }.filter { it !in knownTools }.distinct().takeIf { it.isNotEmpty() }?.let { p += "unknown step tool(s): ${it.joinToString()}" }
-            // A step runs without the engine, so the hardline command checks would not see it.
-            a.steps.map { it.tool }.filter { it in ENGINE_ONLY_STEP_TOOLS }.distinct().takeIf { it.isNotEmpty() }
-                ?.let { p += "${it.joinToString()} cannot be a direct step (DSH checks its commands in the engine); use an agent action that calls it" }
-            allowed = allowed + a.steps.map { it.tool }
+            validateSteps(a.steps, "steps")
+            allowed = allowed + a.steps.map { it.tool }.filter { it in knownTools }
         }
+    }
+    if (spec.endSteps.isNotEmpty()) {
+        validateSteps(spec.endSteps, "endSteps")
     }
     if (spec.cooldownSeconds !in 0..86_400) p += "cooldownSeconds must be 0..86400, got ${spec.cooldownSeconds}"
     val normalizedWorkspace = spec.workspace?.let { raw ->

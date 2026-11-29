@@ -64,6 +64,11 @@
   - 新增 7 种触发器（`call` 来电响铃/接听/挂断/未接、`sms` 收到短信、`app_closed` 退出应用、`battery_high` 高电量、`network` 网络切换、`airplane_mode` 飞行模式、`boot` 开机完成）与 5 种状态条件（`in_call`、`foreground_app`、`network`、`sound_mode`、`headset`），补齐 `READ_PHONE_STATE`/`RECEIVE_SMS` 权限声明与 `PermissionCatalog` 映射。
   - `RuleEditorScreen` 固定动作升级为可增删改顺序的多步流水线（支持 10 种免 token 本地工具：`sound_mode`、`volume_set`、`dnd_set`、`brightness_set`、`flashlight`、`wifi_toggle`、`bluetooth_toggle`、`mobile_data_toggle`、`media_control`、`app_launch`），并修正模板里错误的 `read_notifications` 工具名为 `notification_list`。
 
+- [x] **三星 Routines 式「三段式」自动化与 0 Token 本地步骤引擎**
+  - **三段式机制（开始 → 执行 → 结束时中止并还原）**：`RuleSpec` 新增向后兼容的 `revertOnEnd` 与 `endSteps`，`Trigger.Time` 新增可选结束时间 `endAt`（含跨午夜星期计算与独立 End Alarm）。`TriggerHub` 通过 `RoutineStateStore` 首次写入快照捕获原设置（音量整数级数/铃声模式/勿扰/亮度/手电/网络开关/系统开关），当配对结束事件（接听或挂断来电、退出应用、断开 Wi‑Fi/蓝牙/耳机/充电、结束闹钟等）到达时毫秒级取消 `wait` 协程、还原原设置并运行 `endSteps`。
+  - **内置 0 Token 控制与反馈步骤（`RoutineSteps.kt`）**：新增 `wait`、`notify`、`speak`（TTS 播报）、`vibrate`（震动，Manifest 已声明 `VIBRATE`）、`state_save`/`state_restore`、`cancel_rule`、`rule_toggle`、`stop_if`、`system_toggle`（`auto_rotate`/`screen_timeout`/`dark_mode`/`power_save`/`nfc`）；增强 `volume_set` 支持相对增减 `delta`；支持 `{{event.number|sender|text|app|summary}}` / `{{time}}` / `{{battery}}` / `{{rule.name}}` 文本占位符。
+  - **编辑器、模板与单测**：`RuleEditorScreen` 新增「当日常程序结束时」卡片、步骤上下排序按钮、全部 24 种动作弹窗与「来电铃声渐强（接听即还原）」等 6 套模板；新增 `RoutineStepsTest.kt` 并扩充 `RuleValidationTest`、`RuleMatcherTest`。
+
 ## 待办 / 需确认项
 
 - [ ] **R8 混淆与资源裁剪真机验证**（`app/build.gradle.kts` 当前保持 `isMinifyEnabled = false` / `isShrinkResources = false`；开启前需在真机上完整验证 JNI、Shizuku、RootService 反射与序列化流程）。

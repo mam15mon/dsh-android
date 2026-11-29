@@ -55,20 +55,25 @@ import io.github.mam15mon.dsh.core.designsystem.SettingsGroupTitle
 import io.github.mam15mon.dsh.core.designsystem.SettingsRow
 import io.github.mam15mon.dsh.core.designsystem.Spinner
 import io.github.mam15mon.dsh.core.designsystem.StateDot
+import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.model.Condition
 import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.Step
 import io.github.mam15mon.dsh.core.model.Trigger
 import io.github.mam15mon.dsh.core.provider.DEEPSEEK_MODELS
+import io.github.mam15mon.dsh.core.trigger.BUILTIN_STEP_TOOLS
 import io.github.mam15mon.dsh.core.trigger.MAX_RULE_TRIGGERS
+import io.github.mam15mon.dsh.core.trigger.RuleMatcher
 import io.github.mam15mon.dsh.feature.conversation.ToolPresentation
 import io.github.mam15mon.dsh.feature.settings.isZh
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 internal data class RuleTemplate(
@@ -84,7 +89,40 @@ internal data class RuleTemplate(
 private fun silentStep(mode: String = "silent") =
     RuleAction.Steps(listOf(Step("sound_mode", buildJsonObject { put("mode", mode) })))
 
+private fun crescendoSteps() = RuleAction.Steps(listOf(
+    Step("volume_set", buildJsonObject { put("stream", "ring"); put("percent", 20) }),
+    Step("wait", buildJsonObject { put("seconds", 3) }),
+    Step("volume_set", buildJsonObject { put("stream", "ring"); put("percent", 55) }),
+    Step("wait", buildJsonObject { put("seconds", 3) }),
+    Step("volume_set", buildJsonObject { put("stream", "ring"); put("percent", 90) }),
+))
+
 internal val RULE_TEMPLATES: List<RuleTemplate> = listOf(
+    RuleTemplate(
+        key = "call_crescendo",
+        titleZh = "来电铃声渐强（接听即还原）",
+        titleEn = "Crescendo ringtone (revert on answer)",
+        descZh = "来电响铃 · 从 20% 渐强到 90%，接听或挂断即停并恢复原音量",
+        descEn = "Incoming call · Ramps 20%→90%, stops & restores when answered/ended",
+        specZh = RuleSpec(
+            name = "来电铃声渐强",
+            trigger = Trigger.Call("ringing"),
+            action = crescendoSteps(),
+            allowedTools = listOf("volume_set"),
+            cooldownSeconds = 0,
+            notifyOnSuccess = false,
+            revertOnEnd = true,
+        ),
+        specEn = RuleSpec(
+            name = "Crescendo incoming ringtone",
+            trigger = Trigger.Call("ringing"),
+            action = crescendoSteps(),
+            allowedTools = listOf("volume_set"),
+            cooldownSeconds = 0,
+            notifyOnSuccess = false,
+            revertOnEnd = true,
+        ),
+    ),
     RuleTemplate(
         key = "morning_brief",
         titleZh = "早间重要通知摘要",
@@ -106,23 +144,25 @@ internal val RULE_TEMPLATES: List<RuleTemplate> = listOf(
     ),
     RuleTemplate(
         key = "bedtime_silent",
-        titleZh = "睡前自动静音",
-        titleEn = "Bedtime silent mode",
-        descZh = "每天 23:00 · 固定动作免 token 静音",
-        descEn = "Daily 23:00 · Fixed steps (no tokens) set silent",
+        titleZh = "夜间休息自动静音（早起还原）",
+        titleEn = "Bedtime silent (reverts in morning)",
+        descZh = "每天 23:00–07:00 · 固定动作免 token 静音，早晨自动恢复",
+        descEn = "Daily 23:00–07:00 · Fixed steps (no tokens), reverts at 07:00",
         specZh = RuleSpec(
-            name = "睡前自动静音",
-            trigger = Trigger.Time(at = "23:00"),
+            name = "夜间休息静音",
+            trigger = Trigger.Time(at = "23:00", endAt = "07:00"),
             action = silentStep("silent"),
             allowedTools = listOf("sound_mode"),
             notifyOnSuccess = false,
+            revertOnEnd = true,
         ),
         specEn = RuleSpec(
             name = "Bedtime silent mode",
-            trigger = Trigger.Time(at = "23:00"),
+            trigger = Trigger.Time(at = "23:00", endAt = "07:00"),
             action = silentStep("silent"),
             allowedTools = listOf("sound_mode"),
             notifyOnSuccess = false,
+            revertOnEnd = true,
         ),
     ),
     RuleTemplate(
@@ -173,8 +213,8 @@ internal val RULE_TEMPLATES: List<RuleTemplate> = listOf(
         key = "wifi_silent",
         titleZh = "工作日连公司 Wi‑Fi 静音",
         titleEn = "Silent on work Wi‑Fi",
-        descZh = "连上指定 Wi‑Fi 且为工作日 · 固定动作免 token 静音",
-        descEn = "Wi‑Fi connected + weekdays · Fixed steps (no tokens) mute",
+        descZh = "连上指定 Wi‑Fi 且为工作日 · 断开 Wi‑Fi 自动还原",
+        descEn = "Wi‑Fi connected + weekdays · Fixed steps, reverts on disconnect",
         specZh = RuleSpec(
             name = "到公司自动静音",
             trigger = Trigger.Wifi(connected = true, ssid = "Office"),
@@ -182,6 +222,7 @@ internal val RULE_TEMPLATES: List<RuleTemplate> = listOf(
             action = silentStep("vibrate"),
             allowedTools = listOf("sound_mode"),
             notifyOnSuccess = false,
+            revertOnEnd = true,
         ),
         specEn = RuleSpec(
             name = "Vibrate on work Wi‑Fi",
@@ -190,6 +231,7 @@ internal val RULE_TEMPLATES: List<RuleTemplate> = listOf(
             action = silentStep("vibrate"),
             allowedTools = listOf("sound_mode"),
             notifyOnSuccess = false,
+            revertOnEnd = true,
         ),
     ),
 )
@@ -229,6 +271,8 @@ fun RuleEditorScreen(
     var useSteps by remember { mutableStateOf(false) }
     var prompt by remember { mutableStateOf("") }
     var steps by remember { mutableStateOf<List<Step>>(listOf(Step("sound_mode", buildJsonObject { put("mode", "silent") }))) }
+    var revertOnEnd by remember { mutableStateOf(false) }
+    var endSteps by remember { mutableStateOf<List<Step>>(emptyList()) }
     var allowedTools by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cooldownText by remember { mutableStateOf("60") }
     var notifyOnSuccess by remember { mutableStateOf(true) }
@@ -252,6 +296,8 @@ fun RuleEditorScreen(
                     steps = a.steps
                 }
             }
+            revertOnEnd = seedSpec.revertOnEnd
+            endSteps = seedSpec.endSteps
             allowedTools = seedSpec.allowedTools.toSet()
             cooldownText = seedSpec.cooldownSeconds.toString()
             notifyOnSuccess = seedSpec.notifyOnSuccess
@@ -269,6 +315,8 @@ fun RuleEditorScreen(
     var addingCondition by remember { mutableStateOf(false) }
     var editStepIdx by remember { mutableStateOf<Int?>(null) }
     var addingStep by remember { mutableStateOf(false) }
+    var editEndStepIdx by remember { mutableStateOf<Int?>(null) }
+    var addingEndStep by remember { mutableStateOf(false) }
     var pickingTools by remember { mutableStateOf(false) }
 
     val allManual = triggers.all { it is Trigger.Manual }
@@ -281,18 +329,21 @@ fun RuleEditorScreen(
             return
         }
         val action = if (useSteps) RuleAction.Steps(steps) else RuleAction.Agent(prompt.trim())
+        val stepAllowed = (if (useSteps) steps else emptyList()).map { it.tool }.filter { it !in BUILTIN_STEP_TOOLS }.distinct()
         val spec = RuleSpec(
             name = name.trim(),
             trigger = triggers.first(),
             conditions = conditions,
             action = action,
-            allowedTools = if (useSteps) steps.map { it.tool }.distinct() else allowedTools.sorted(),
+            allowedTools = if (useSteps) stepAllowed else allowedTools.sorted(),
             cooldownSeconds = cooldown,
             notifyOnSuccess = notifyOnSuccess,
             modelProvider = if (useSteps) null else modelProvider,
             modelId = if (useSteps) null else modelId,
             workspace = if (useSteps) null else workspace,
             extraTriggers = triggers.drop(1),
+            revertOnEnd = revertOnEnd,
+            endSteps = endSteps,
         )
         saving = true
         error = null
@@ -465,32 +516,50 @@ fun RuleEditorScreen(
                             }
                         }
                     } else {
-                        Column(Modifier.fillMaxWidth()) {
-                            steps.forEachIndexed { idx, st ->
-                                SettingsRow(
-                                    title = "${idx + 1}. ${describeStep(st, zh)}",
-                                    divider = idx > 0,
-                                    onClick = { editStepIdx = idx },
-                                    trailing = if (steps.size > 1) ({
-                                        IconBtn(
-                                            res = R.drawable.dsw_trash_outline,
-                                            onClick = { steps = steps.filterIndexed { i, _ -> i != idx } },
-                                            size = 32.dp,
-                                            iconSize = 15.dp,
-                                            tint = c.labelTertiary,
-                                        )
-                                    }) else null,
-                                )
-                            }
-                            SettingsRow(
-                                title = stringResource(R.string.rule_add_step),
-                                titleColor = c.link,
-                                divider = true,
-                                onClick = { addingStep = true },
-                                leading = { DIcon(R.drawable.dsw_plus_outline, size = 16.dp, tint = c.link) },
-                            )
-                        }
+                        StepListEditor(
+                            steps = steps,
+                            zh = zh,
+                            minCount = 1,
+                            addLabel = stringResource(R.string.rule_add_step),
+                            onEdit = { editStepIdx = it },
+                            onMoveUp = { idx -> steps = steps.moveItem(idx, idx - 1) },
+                            onMoveDown = { idx -> steps = steps.moveItem(idx, idx + 1) },
+                            onRemove = { idx -> steps = steps.filterIndexed { i, _ -> i != idx } },
+                            onAdd = { addingStep = true },
+                        )
                     }
+                }
+            }
+
+            SettingsGroupTitle(stringResource(R.string.rule_section_end))
+            SettingsCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsRow(
+                        title = stringResource(R.string.rule_revert_on_end),
+                        description = stringResource(R.string.rule_revert_on_end_sub),
+                        divider = false,
+                        trailing = { DSwitch(revertOnEnd, { revertOnEnd = it }) },
+                    )
+                    if ((revertOnEnd || endSteps.isNotEmpty()) && triggers.none(RuleMatcher::canAutoEnd)) {
+                        Text(
+                            if (zh) "提示：当前触发器为单次事件。要自动触发结束，请使用来电、打开应用、Wi‑Fi/蓝牙/耳机/充电、或填有结束时间的定时。"
+                            else "Note: none of the current triggers auto-end. Use Call, App opened, Wi‑Fi/Bluetooth/Headset/Power, or Time with End time.",
+                            style = DshType.xxs12,
+                            color = c.warn,
+                        )
+                    }
+                    Text(stringResource(R.string.rule_end_steps_title), style = DshType.xs13m, color = c.labelSecondary)
+                    StepListEditor(
+                        steps = endSteps,
+                        zh = zh,
+                        minCount = 0,
+                        addLabel = stringResource(R.string.rule_add_end_step),
+                        onEdit = { editEndStepIdx = it },
+                        onMoveUp = { idx -> endSteps = endSteps.moveItem(idx, idx - 1) },
+                        onMoveDown = { idx -> endSteps = endSteps.moveItem(idx, idx + 1) },
+                        onRemove = { idx -> endSteps = endSteps.filterIndexed { i, _ -> i != idx } },
+                        onAdd = { addingEndStep = true },
+                    )
                 }
             }
 
@@ -565,6 +634,24 @@ fun RuleEditorScreen(
         )
     }
 
+    if (addingEndStep || editEndStepIdx != null) {
+        val current = editEndStepIdx?.let { endSteps.getOrNull(it) }
+        StepEditDialog(
+            initial = current,
+            zh = zh,
+            onDismiss = { addingEndStep = false; editEndStepIdx = null },
+            onConfirm = { built ->
+                endSteps = if (editEndStepIdx != null) {
+                    endSteps.mapIndexed { idx, old -> if (idx == editEndStepIdx) built else old }
+                } else {
+                    endSteps + built
+                }
+                addingEndStep = false
+                editEndStepIdx = null
+            },
+        )
+    }
+
     if (pickingTools) {
         ToolPickerDialog(
             initial = allowedTools,
@@ -617,6 +704,7 @@ private fun TriggerEditDialog(
     val c = Dsh.colors
     var kind by remember(initial) { mutableStateOf(initial?.let(::kindOf) ?: TriggerKind.TimeAt) }
     var at by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.at ?: "08:00") }
+    var endAt by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.endAt.orEmpty()) }
     var days by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.days?.toSet() ?: emptySet()) }
     var everyText by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.everyMinutes?.toString() ?: "60") }
     var callEvent by remember(initial) { mutableStateOf((initial as? Trigger.Call)?.event ?: "ringing") }
@@ -657,7 +745,11 @@ private fun TriggerEditDialog(
             DButton(stringResource(R.string.save), {
                 err = null
                 val built: Trigger? = when (kind) {
-                    TriggerKind.TimeAt -> onceTrigger ?: Trigger.Time(at = at.trim(), days = days.sorted())
+                    TriggerKind.TimeAt -> onceTrigger ?: Trigger.Time(
+                        at = at.trim(),
+                        days = days.sorted(),
+                        endAt = endAt.trim().takeIf { it.isNotEmpty() },
+                    )
                     TriggerKind.TimeEvery -> {
                         val m = everyText.trim().toIntOrNull()
                         if (m == null || m < 15) {
@@ -753,6 +845,7 @@ private fun TriggerEditDialog(
                 } else {
                     Text(stringResource(R.string.rule_time_at_label), style = DshType.xs13m, color = c.labelSecondary)
                     DInput(at, { at = it }, placeholder = "08:00", minHeight = 36.dp)
+                    DInput(endAt, { endAt = it }, placeholder = if (zh) "结束时间（可选，如 07:00，配“结束时还原”使用）" else "End time (optional, e.g. 07:00)", minHeight = 36.dp)
                     WeekdayPills(days, zh) { d -> days = if (d in days) days - d else days + d }
                 }
                 TriggerKind.TimeEvery -> {
@@ -1020,17 +1113,98 @@ private fun ConditionEditDialog(
     }
 }
 
+private fun <T> List<T>.moveItem(from: Int, to: Int): List<T> {
+    if (from !in indices || to !in indices || from == to) return this
+    return toMutableList().apply { add(to, removeAt(from)) }
+}
+
+@Composable
+private fun StepListEditor(
+    steps: List<Step>,
+    zh: Boolean,
+    minCount: Int,
+    addLabel: String,
+    onEdit: (Int) -> Unit,
+    onMoveUp: (Int) -> Unit,
+    onMoveDown: (Int) -> Unit,
+    onRemove: (Int) -> Unit,
+    onAdd: () -> Unit,
+) {
+    val c = Dsh.colors
+    Column(Modifier.fillMaxWidth()) {
+        steps.forEachIndexed { idx, st ->
+            SettingsRow(
+                title = "${idx + 1}. ${describeStep(st, zh)}",
+                divider = idx > 0,
+                onClick = { onEdit(idx) },
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (idx > 0) {
+                            IconBtn(
+                                res = R.drawable.dsw_chevron_up_outline,
+                                onClick = { onMoveUp(idx) },
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                                tint = c.labelTertiary,
+                            )
+                        }
+                        if (idx < steps.lastIndex) {
+                            IconBtn(
+                                res = R.drawable.dsw_chevron_down_outline,
+                                onClick = { onMoveDown(idx) },
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                                tint = c.labelTertiary,
+                            )
+                        }
+                        if (steps.size > minCount) {
+                            IconBtn(
+                                res = R.drawable.dsw_trash_outline,
+                                onClick = { onRemove(idx) },
+                                size = 28.dp,
+                                iconSize = 14.dp,
+                                tint = c.labelTertiary,
+                            )
+                        }
+                    }
+                },
+            )
+        }
+        SettingsRow(
+            title = addLabel,
+            titleColor = c.link,
+            divider = steps.isNotEmpty(),
+            onClick = onAdd,
+            leading = { DIcon(R.drawable.dsw_plus_outline, size = 16.dp, tint = c.link) },
+        )
+    }
+}
+
 private enum class StepKind(val tool: String) {
-    SoundMode("sound_mode"),
+    Wait("wait"),
     Volume("volume_set"),
+    SoundMode("sound_mode"),
     Dnd("dnd_set"),
     Brightness("brightness_set"),
     Flashlight("flashlight"),
     Wifi("wifi_toggle"),
     Bluetooth("bluetooth_toggle"),
     MobileData("mobile_data_toggle"),
+    SystemToggle("system_toggle"),
     Media("media_control"),
     AppLaunch("app_launch"),
+    AppOpenLink("app_open_link"),
+    Notify("notify"),
+    Speak("speak"),
+    Vibrate("vibrate"),
+    ClipboardSet("clipboard_set"),
+    NotifDismiss("notification_dismiss"),
+    AlarmSet("alarm_set"),
+    StateSave("state_save"),
+    StateRestore("state_restore"),
+    CancelRule("cancel_rule"),
+    RuleToggle("rule_toggle"),
+    StopIf("stop_if"),
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1042,15 +1216,41 @@ private fun StepEditDialog(
     onConfirm: (Step) -> Unit,
 ) {
     val c = Dsh.colors
-    var kind by remember(initial) { mutableStateOf(StepKind.entries.firstOrNull { it.tool == initial?.tool } ?: StepKind.SoundMode) }
+    var kind by remember(initial) { mutableStateOf(StepKind.entries.firstOrNull { it.tool == initial?.tool } ?: StepKind.Volume) }
+    var waitSec by remember(initial) { mutableStateOf(initial?.args?.get("seconds")?.jsonPrimitive?.contentOrNull ?: "3") }
     var soundMode by remember(initial) { mutableStateOf(initial?.args?.get("mode")?.jsonPrimitive?.contentOrNull ?: "silent") }
-    var stream by remember(initial) { mutableStateOf(initial?.args?.get("stream")?.jsonPrimitive?.contentOrNull ?: "music") }
-    var volText by remember(initial) { mutableStateOf((initial?.args?.get("percent")?.jsonPrimitive?.intOrNull ?: 50).toString()) }
+    var stream by remember(initial) { mutableStateOf(initial?.args?.get("stream")?.jsonPrimitive?.contentOrNull ?: "ring") }
+    var volRelative by remember(initial) { mutableStateOf(initial?.args?.containsKey("delta") == true) }
+    var volText by remember(initial) {
+        val d = initial?.args?.get("delta")?.jsonPrimitive?.intOrNull
+        val p = initial?.args?.get("percent")?.jsonPrimitive?.intOrNull
+        mutableStateOf((d ?: p ?: 50).toString())
+    }
     var boolOn by remember(initial) { mutableStateOf(initial?.args?.get("on")?.jsonPrimitive?.booleanOrNull ?: true) }
     var brightAuto by remember(initial) { mutableStateOf(initial?.args?.get("auto")?.jsonPrimitive?.booleanOrNull ?: false) }
     var brightPct by remember(initial) { mutableStateOf((initial?.args?.get("percent")?.jsonPrimitive?.intOrNull ?: 60).toString()) }
+    var sysFeature by remember(initial) { mutableStateOf(initial?.args?.get("feature")?.jsonPrimitive?.contentOrNull ?: "auto_rotate") }
+    var timeoutSec by remember(initial) { mutableStateOf((initial?.args?.get("seconds")?.jsonPrimitive?.intOrNull ?: 60).toString()) }
     var mediaAct by remember(initial) { mutableStateOf(initial?.args?.get("action")?.jsonPrimitive?.contentOrNull ?: "toggle") }
     var launchPkg by remember(initial) { mutableStateOf(initial?.args?.get("package")?.jsonPrimitive?.contentOrNull.orEmpty()) }
+    var linkUrl by remember(initial) { mutableStateOf(initial?.args?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()) }
+    var textTitle by remember(initial) { mutableStateOf(initial?.args?.get("title")?.jsonPrimitive?.contentOrNull.orEmpty()) }
+    var textBody by remember(initial) { mutableStateOf(initial?.args?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()) }
+    var vibMs by remember(initial) { mutableStateOf((initial?.args?.get("ms")?.jsonPrimitive?.longOrNull ?: 250L).toString()) }
+    var vibRepeat by remember(initial) { mutableStateOf((initial?.args?.get("repeat")?.jsonPrimitive?.intOrNull ?: 1).toString()) }
+    var timerSec by remember(initial) { mutableStateOf((initial?.args?.get("timerSeconds")?.jsonPrimitive?.intOrNull ?: 600).toString()) }
+    var stateKey by remember(initial) { mutableStateOf(initial?.args?.get("key")?.jsonPrimitive?.contentOrNull ?: "saved_audio") }
+    var stateKind by remember(initial) { mutableStateOf(initial?.args?.get("kind")?.jsonPrimitive?.contentOrNull ?: "volume") }
+    var stateStream by remember(initial) { mutableStateOf(initial?.args?.get("stream")?.jsonPrimitive?.contentOrNull ?: "ring") }
+    var targetRuleName by remember(initial) { mutableStateOf(initial?.args?.get("ruleName")?.jsonPrimitive?.contentOrNull.orEmpty()) }
+    var targetEnabled by remember(initial) { mutableStateOf(initial?.args?.get("enabled")?.jsonPrimitive?.booleanOrNull ?: true) }
+    var stopCond by remember(initial) {
+        val decoded = initial?.args?.get("condition")?.let {
+            runCatching { RpcJson.decodeFromJsonElement(Condition.serializer(), it) }.getOrNull()
+        } ?: Condition.InCall(true)
+        mutableStateOf(decoded)
+    }
+    var pickingStopCond by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
 
     val customStep = initial?.takeIf { StepKind.entries.none { k -> k.tool == it.tool } }
@@ -1067,12 +1267,24 @@ private fun StepEditDialog(
                 }
                 err = null
                 val built: Step? = when (kind) {
+                    StepKind.Wait -> {
+                        val s = waitSec.trim().toDoubleOrNull()
+                        if (s == null || s < 0.2 || s > 300.0) {
+                            err = if (zh) "等待秒数需在 0.2–300" else "Seconds 0.2–300"; null
+                        } else Step("wait", buildJsonObject { put("seconds", s) })
+                    }
                     StepKind.SoundMode -> Step("sound_mode", buildJsonObject { put("mode", soundMode) })
                     StepKind.Volume -> {
-                        val p = volText.trim().toIntOrNull()
-                        if (p == null || p !in 0..100) {
-                            err = if (zh) "音量需在 0–100" else "Volume 0–100"; null
-                        } else Step("volume_set", buildJsonObject { put("stream", stream); put("percent", p) })
+                        val v = volText.trim().removePrefix("+").toIntOrNull()
+                        if (volRelative) {
+                            if (v == null || v !in -100..100) {
+                                err = if (zh) "变化量需在 -100–100" else "Delta -100..100"; null
+                            } else Step("volume_set", buildJsonObject { put("stream", stream); put("delta", v) })
+                        } else {
+                            if (v == null || v !in 0..100) {
+                                err = if (zh) "音量需在 0–100" else "Volume 0–100"; null
+                            } else Step("volume_set", buildJsonObject { put("stream", stream); put("percent", v) })
+                        }
                     }
                     StepKind.Dnd -> Step("dnd_set", buildJsonObject { put("on", boolOn) })
                     StepKind.Brightness -> if (brightAuto) {
@@ -1087,6 +1299,14 @@ private fun StepEditDialog(
                     StepKind.Wifi -> Step("wifi_toggle", buildJsonObject { put("on", boolOn) })
                     StepKind.Bluetooth -> Step("bluetooth_toggle", buildJsonObject { put("on", boolOn) })
                     StepKind.MobileData -> Step("mobile_data_toggle", buildJsonObject { put("on", boolOn) })
+                    StepKind.SystemToggle -> if (sysFeature == "screen_timeout") {
+                        val sec = timeoutSec.trim().toIntOrNull()
+                        if (sec == null || sec !in 15..1800) {
+                            err = if (zh) "息屏秒数需在 15–1800" else "Timeout 15–1800s"; null
+                        } else Step("system_toggle", buildJsonObject { put("feature", sysFeature); put("seconds", sec) })
+                    } else {
+                        Step("system_toggle", buildJsonObject { put("feature", sysFeature); put("on", boolOn) })
+                    }
                     StepKind.Media -> Step("media_control", buildJsonObject { put("action", mediaAct) })
                     StepKind.AppLaunch -> {
                         val pkg = launchPkg.trim()
@@ -1094,6 +1314,78 @@ private fun StepEditDialog(
                             err = if (zh) "请填写应用包名" else "Package name required"; null
                         } else Step("app_launch", buildJsonObject { put("package", pkg) })
                     }
+                    StepKind.AppOpenLink -> {
+                        val url = linkUrl.trim()
+                        if (url.isEmpty()) {
+                            err = if (zh) "请填写链接 URL" else "URL required"; null
+                        } else Step("app_open_link", buildJsonObject { put("url", url) })
+                    }
+                    StepKind.Notify -> {
+                        val t = textTitle.trim(); val b = textBody.trim()
+                        if (t.isEmpty() && b.isEmpty()) {
+                            err = if (zh) "请填写标题或内容" else "Title or text required"; null
+                        } else Step("notify", buildJsonObject {
+                            if (t.isNotEmpty()) put("title", t)
+                            if (b.isNotEmpty()) put("text", b)
+                        })
+                    }
+                    StepKind.Speak -> {
+                        val b = textBody.trim()
+                        if (b.isEmpty()) {
+                            err = if (zh) "请填写播报文本" else "Text required"; null
+                        } else Step("speak", buildJsonObject { put("text", b) })
+                    }
+                    StepKind.Vibrate -> {
+                        val ms = vibMs.trim().toLongOrNull()
+                        val rep = vibRepeat.trim().toIntOrNull()
+                        if (ms == null || ms !in 20L..5000L || rep == null || rep !in 1..10) {
+                            err = if (zh) "时长 20–5000ms，次数 1–10" else "20–5000ms, repeat 1–10"; null
+                        } else Step("vibrate", buildJsonObject { put("ms", ms); put("repeat", rep) })
+                    }
+                    StepKind.ClipboardSet -> {
+                        val b = textBody.trim()
+                        if (b.isEmpty()) {
+                            err = if (zh) "请填写复制文本" else "Text required"; null
+                        } else Step("clipboard_set", buildJsonObject { put("text", b) })
+                    }
+                    StepKind.NotifDismiss -> Step("notification_dismiss", buildJsonObject {})
+                    StepKind.AlarmSet -> {
+                        val sec = timerSec.trim().toIntOrNull()
+                        if (sec == null || sec !in 1..86_400) {
+                            err = if (zh) "倒计时 1–86400 秒" else "Timer 1–86400s"; null
+                        } else Step("alarm_set", buildJsonObject { put("timerSeconds", sec) })
+                    }
+                    StepKind.StateSave -> {
+                        val k = stateKey.trim()
+                        if (k.isEmpty()) {
+                            err = if (zh) "请填写状态名称" else "Key required"; null
+                        } else Step("state_save", buildJsonObject {
+                            put("key", k)
+                            put("kind", stateKind)
+                            if (stateKind == "volume") put("stream", stateStream)
+                        })
+                    }
+                    StepKind.StateRestore -> {
+                        val k = stateKey.trim()
+                        if (k.isEmpty()) {
+                            err = if (zh) "请填写要恢复的状态名称" else "Key required"; null
+                        } else Step("state_restore", buildJsonObject { put("key", k) })
+                    }
+                    StepKind.CancelRule -> {
+                        val n = targetRuleName.trim()
+                        if (n.isEmpty()) {
+                            err = if (zh) "请填写要中止的规则名称" else "Rule name required"; null
+                        } else Step("cancel_rule", buildJsonObject { put("ruleName", n) })
+                    }
+                    StepKind.RuleToggle -> {
+                        val n = targetRuleName.trim()
+                        if (n.isEmpty()) {
+                            err = if (zh) "请填写规则名称" else "Rule name required"; null
+                        } else Step("rule_toggle", buildJsonObject { put("ruleName", n); put("enabled", targetEnabled) })
+                    }
+                    StepKind.StopIf -> Step("stop_if", buildJsonObject {
+                        put("condition", RpcJson.encodeToJsonElement(Condition.serializer(), stopCond))
+                    })
                 }
                 if (built != null) onConfirm(built)
             }, size = BtnSize.Sm)
@@ -1104,24 +1396,39 @@ private fun StepEditDialog(
             Text(stringResource(R.string.rule_steps_custom_readonly), style = DshType.xxs12, color = c.labelTertiary)
             return@DDialog
         }
-        Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
-                    StepKind.SoundMode to (if (zh) "铃声模式" else "Ringer"),
                     StepKind.Volume to (if (zh) "音量" else "Volume"),
+                    StepKind.Wait to (if (zh) "等待" else "Wait"),
+                    StepKind.SoundMode to (if (zh) "铃声模式" else "Ringer"),
                     StepKind.Dnd to (if (zh) "勿扰" else "DND"),
                     StepKind.Brightness to (if (zh) "亮度" else "Brightness"),
                     StepKind.Flashlight to (if (zh) "手电筒" else "Flashlight"),
                     StepKind.Wifi to "Wi‑Fi",
                     StepKind.Bluetooth to (if (zh) "蓝牙" else "Bluetooth"),
-                    StepKind.MobileData to (if (zh) "移动数据" else "Mobile data"),
+                    StepKind.MobileData to (if (zh) "移动数据" else "Data"),
+                    StepKind.SystemToggle to (if (zh) "系统开关" else "System"),
                     StepKind.Media to (if (zh) "媒体控制" else "Media"),
                     StepKind.AppLaunch to (if (zh) "打开应用" else "Launch app"),
+                    StepKind.AppOpenLink to (if (zh) "打开链接" else "Open URL"),
+                    StepKind.Notify to (if (zh) "发送通知" else "Notify"),
+                    StepKind.Speak to (if (zh) "语音播报" else "Speak"),
+                    StepKind.Vibrate to (if (zh) "震动" else "Vibrate"),
+                    StepKind.ClipboardSet to (if (zh) "剪贴板" else "Clipboard"),
+                    StepKind.NotifDismiss to (if (zh) "清通知" else "Dismiss"),
+                    StepKind.AlarmSet to (if (zh) "倒计时" else "Timer"),
+                    StepKind.StopIf to (if (zh) "条件停止" else "Stop if"),
+                    StepKind.StateSave to (if (zh) "保存状态" else "Save state"),
+                    StepKind.StateRestore to (if (zh) "恢复状态" else "Restore"),
+                    StepKind.CancelRule to (if (zh) "中止规则" else "Cancel rule"),
+                    StepKind.RuleToggle to (if (zh) "开关规则" else "Toggle rule"),
                 ).forEach { (k, label) ->
                     FilterPill(label, kind == k) { kind = k; err = null }
                 }
             }
             when (kind) {
+                StepKind.Wait -> DInput(waitSec, { waitSec = it }, placeholder = if (zh) "等待秒数 (0.2–300)" else "Seconds (0.2–300)", keyboardType = KeyboardType.Decimal, minHeight = 36.dp)
                 StepKind.SoundMode -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterPill(if (zh) "静音" else "Silent", soundMode == "silent") { soundMode = "silent" }
                     FilterPill(if (zh) "震动" else "Vibrate", soundMode == "vibrate") { soundMode = "vibrate" }
@@ -1139,7 +1446,17 @@ private fun StepEditDialog(
                             FilterPill(label, stream == st) { stream = st }
                         }
                     }
-                    DInput(volText, { volText = it }, placeholder = "0–100", keyboardType = KeyboardType.Number, minHeight = 36.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterPill(if (zh) "设到 %" else "Set %", !volRelative) { volRelative = false }
+                        FilterPill(if (zh) "增减 ±%" else "Adjust ±%", volRelative) { volRelative = true }
+                    }
+                    DInput(
+                        volText,
+                        { volText = it },
+                        placeholder = if (volRelative) (if (zh) "如 +20 或 -15" else "e.g. +20 or -15") else "0–100",
+                        keyboardType = if (volRelative) KeyboardType.Text else KeyboardType.Number,
+                        minHeight = 36.dp,
+                    )
                 }
                 StepKind.Brightness -> {
                     SettingsRow(
@@ -1156,6 +1473,27 @@ private fun StepEditDialog(
                         FilterPill(if (zh) "开启" else "On", boolOn) { boolOn = true }
                         FilterPill(if (zh) "关闭" else "Off", !boolOn) { boolOn = false }
                     }
+                StepKind.SystemToggle -> {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "auto_rotate" to (if (zh) "自动旋转" else "Auto-rotate"),
+                            "screen_timeout" to (if (zh) "息屏时间" else "Screen timeout"),
+                            "dark_mode" to (if (zh) "深色模式(Root/Shizuku)" else "Dark mode"),
+                            "power_save" to (if (zh) "省电模式(Root/Shizuku)" else "Power saver"),
+                            "nfc" to "NFC(Root/Shizuku)",
+                        ).forEach { (f, label) ->
+                            FilterPill(label, sysFeature == f) { sysFeature = f }
+                        }
+                    }
+                    if (sysFeature == "screen_timeout") {
+                        DInput(timeoutSec, { timeoutSec = it }, placeholder = if (zh) "息屏秒数 (15–1800)" else "Seconds (15–1800)", keyboardType = KeyboardType.Number, minHeight = 36.dp)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterPill(if (zh) "开启" else "On", boolOn) { boolOn = true }
+                            FilterPill(if (zh) "关闭" else "Off", !boolOn) { boolOn = false }
+                        }
+                    }
+                }
                 StepKind.Media -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "toggle" to (if (zh) "播放/暂停" else "Play/Pause"),
@@ -1170,9 +1508,75 @@ private fun StepEditDialog(
                 }
                 StepKind.AppLaunch ->
                     DInput(launchPkg, { launchPkg = it }, placeholder = if (zh) "应用包名，如 com.netease.cloudmusic" else "Package name", minHeight = 36.dp)
+                StepKind.AppOpenLink ->
+                    DInput(linkUrl, { linkUrl = it }, placeholder = "https://... or scheme://...", minHeight = 36.dp)
+                StepKind.Notify -> {
+                    DInput(textTitle, { textTitle = it }, placeholder = if (zh) "通知标题（可选，支持 {{rule.name}}）" else "Title (optional)", minHeight = 36.dp)
+                    DInput(textBody, { textBody = it }, placeholder = if (zh) "通知正文，可用 {{event.number}} {{event.text}} {{battery}}" else "Body ({{event.number}}, {{time}})", singleLine = false, minHeight = 64.dp)
+                }
+                StepKind.Speak, StepKind.ClipboardSet ->
+                    DInput(textBody, { textBody = it }, placeholder = if (zh) "文本内容，可用 {{event.number}} {{event.sender}} {{event.text}}" else "Text ({{event.number}}, {{event.text}})", singleLine = false, minHeight = 64.dp)
+                StepKind.Vibrate -> {
+                    DInput(vibMs, { vibMs = it }, placeholder = if (zh) "单次时长 ms (20–5000)" else "Duration ms (20–5000)", keyboardType = KeyboardType.Number, minHeight = 36.dp)
+                    DInput(vibRepeat, { vibRepeat = it }, placeholder = if (zh) "重复次数 (1–10)" else "Repeat count (1–10)", keyboardType = KeyboardType.Number, minHeight = 36.dp)
+                }
+                StepKind.NotifDismiss -> Text(
+                    if (zh) "清除当前所有可移除通知（需通知读取权限）。" else "Dismisses all clearable notifications.",
+                    style = DshType.xs13, color = c.labelTertiary,
+                )
+                StepKind.AlarmSet -> DInput(timerSec, { timerSec = it }, placeholder = if (zh) "倒计时秒数 (1–86400)" else "Timer seconds (1–86400)", keyboardType = KeyboardType.Number, minHeight = 36.dp)
+                StepKind.StateSave -> {
+                    DInput(stateKey, { stateKey = it }, placeholder = if (zh) "保存槽位名称，如 pre_game" else "State key, e.g. pre_game", minHeight = 36.dp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "volume" to (if (zh) "音量" else "Volume"),
+                            "sound_mode" to (if (zh) "铃声模式" else "Ringer"),
+                            "dnd" to (if (zh) "勿扰" else "DND"),
+                            "brightness" to (if (zh) "亮度" else "Brightness"),
+                        ).forEach { (k, label) ->
+                            FilterPill(label, stateKind == k) { stateKind = k }
+                        }
+                    }
+                    if (stateKind == "volume") {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("music" to "媒体", "ring" to "铃声", "alarm" to "闹钟", "notification" to "通知", "call" to "通话")
+                                .forEach { (st, l) -> FilterPill(l, stateStream == st) { stateStream = st } }
+                        }
+                    }
+                }
+                StepKind.StateRestore -> DInput(stateKey, { stateKey = it }, placeholder = if (zh) "要恢复的槽位名称" else "State key to restore", minHeight = 36.dp)
+                StepKind.CancelRule -> DInput(targetRuleName, { targetRuleName = it }, placeholder = if (zh) "要中止步骤的目标规则名称" else "Rule name to cancel", minHeight = 36.dp)
+                StepKind.RuleToggle -> {
+                    DInput(targetRuleName, { targetRuleName = it }, placeholder = if (zh) "目标规则名称" else "Target rule name", minHeight = 36.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterPill(if (zh) "启用规则" else "Enable", targetEnabled) { targetEnabled = true }
+                        FilterPill(if (zh) "停用规则" else "Disable", !targetEnabled) { targetEnabled = false }
+                    }
+                }
+                StepKind.StopIf -> {
+                    Text(describeCondition(stopCond, zh), style = DshType.xs13m, color = c.labelPrimary)
+                    DButton(
+                        text = if (zh) "选择或修改条件" else "Pick condition",
+                        onClick = { pickingStopCond = true },
+                        variant = BtnVariant.Outline,
+                        size = BtnSize.Sm,
+                    )
+                }
             }
             err?.let { Text(it, style = DshType.xs13, color = c.error) }
         }
+    }
+
+    if (pickingStopCond) {
+        ConditionEditDialog(
+            initial = stopCond,
+            zh = zh,
+            onDismiss = { pickingStopCond = false },
+            onConfirm = { picked ->
+                stopCond = picked
+                pickingStopCond = false
+            },
+        )
     }
 }
 

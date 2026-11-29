@@ -58,6 +58,7 @@ class RuleMatcherTest {
             action = RuleAction.Agent("summarize"),
         )
         assertEquals(0, RuleMatcher.matchRule(5, spec, DeviceEvent.Time(5, triggerIndex = 0))?.index)
+        assertNull(RuleMatcher.matchRule(5, spec, DeviceEvent.Time(5, triggerIndex = 0, isEnd = true)))
         assertEquals(1, RuleMatcher.matchRule(5, spec, DeviceEvent.Time(5, triggerIndex = 1))?.index)
         assertNull(RuleMatcher.matchRule(5, spec, DeviceEvent.Time(5, triggerIndex = 2)))
         assertEquals(2, RuleMatcher.matchRule(5, spec, DeviceEvent.Notification("com.chat.a", "Urgent", "msg"))?.index)
@@ -129,6 +130,34 @@ class RuleMatcherTest {
         assertTrue(RuleMatcher.holds(Condition.SoundMode("vibrate"), LocalTime.NOON, monday, richState))
         assertTrue(RuleMatcher.holds(Condition.SoundMode("dnd"), LocalTime.NOON, monday, richState))
         assertTrue(RuleMatcher.holds(Condition.Headset(true), LocalTime.NOON, monday, richState))
+    }
+
+    @Test fun matchesEndPairsAndMidnightWrappingTimeWindow() {
+        val callRule = RuleSpec("Crescendo", Trigger.Call("ringing", "138"), action = RuleAction.Steps(listOf(Step("sound_mode"))), revertOnEnd = true)
+        assertTrue(RuleMatcher.matchesEnd(1L, callRule, DeviceEvent.Call("answered", null)))
+        assertTrue(RuleMatcher.matchesEnd(1L, callRule, DeviceEvent.Call("ended", "+8613800138000")))
+        assertTrue(RuleMatcher.matchesEnd(1L, callRule, DeviceEvent.Call("missed", "13800138000")))
+        assertFalse(RuleMatcher.matchesEnd(1L, callRule, DeviceEvent.Call("ended", "10086")))
+        assertFalse(RuleMatcher.matchesEnd(1L, callRule, DeviceEvent.Call("ringing", "13800138000")))
+
+        val wifiRule = RuleSpec("Work WiFi", Trigger.Wifi(true, "Office"), action = RuleAction.Steps(listOf(Step("sound_mode"))), revertOnEnd = true)
+        assertTrue(RuleMatcher.matchesEnd(2L, wifiRule, DeviceEvent.Wifi(false, null)))
+        assertTrue(RuleMatcher.matchesEnd(2L, wifiRule, DeviceEvent.Wifi(true, "Home")))
+        assertFalse(RuleMatcher.matchesEnd(2L, wifiRule, DeviceEvent.Wifi(true, "office")))
+
+        val appRule = RuleSpec("Game", Trigger.AppOpened("com.game"), action = RuleAction.Steps(listOf(Step("sound_mode"))), revertOnEnd = true)
+        assertTrue(RuleMatcher.matchesEnd(3L, appRule, DeviceEvent.AppClosed("com.game")))
+        assertFalse(RuleMatcher.matchesEnd(3L, appRule, DeviceEvent.AppClosed("com.other")))
+
+        val geoRule = RuleSpec("Geo", Trigger.Geofence(31.2, 121.4, enter = true), action = RuleAction.Steps(listOf(Step("sound_mode"))), revertOnEnd = true)
+        assertTrue(RuleMatcher.matchesEnd(4L, geoRule, DeviceEvent.Geofence(4L, entering = false, triggerIndex = 0)))
+
+        // Sunday night 23:00 -> Monday morning 07:00
+        val sundayNight = Trigger.Time(at = "23:00", endAt = "07:00", days = listOf(7))
+        val sun2330 = ZonedDateTime.of(2026, 11, 29, 23, 30, 0, 0, utc).toInstant().toEpochMilli()
+        val expectedMon0700 = ZonedDateTime.of(2026, 11, 30, 7, 0, 0, 0, utc).toInstant().toEpochMilli()
+        assertEquals(expectedMon0700, RuleMatcher.nextEndFire(sundayNight, sun2330, utc))
+        assertTrue(RuleMatcher.matchesEnd(5L, RuleSpec("Bedtime", sundayNight, action = RuleAction.Steps(listOf(Step("sound_mode"))), revertOnEnd = true), DeviceEvent.Time(5L, 0, isEnd = true)))
     }
 
     @Test fun nextFireComputesSingleAndEarliestMultiTimeTrigger() {

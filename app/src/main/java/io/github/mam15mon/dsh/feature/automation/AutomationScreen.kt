@@ -53,6 +53,7 @@ import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.RuleEntity
 import io.github.mam15mon.dsh.core.data.RuleRunEntity
 import io.github.mam15mon.dsh.core.data.SettingsRepository
+import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.designsystem.BtnSize
 import io.github.mam15mon.dsh.core.designsystem.BtnVariant
 import io.github.mam15mon.dsh.core.designsystem.DButton
@@ -84,14 +85,17 @@ import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.Trigger
 import io.github.mam15mon.dsh.core.provider.DEEPSEEK_MODELS
+import io.github.mam15mon.dsh.core.trigger.RuleMatcher
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
 import io.github.mam15mon.dsh.feature.settings.isZh
 import io.github.mam15mon.dsh.nativeextra.NativeRoot
 import io.github.mam15mon.dsh.nativeextra.RootProject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
@@ -612,21 +616,45 @@ fun RuleDetailScreen(
                 }
             }
 
+            if (s != null && RuleMatcher.hasEndBehavior(s)) {
+                SettingsGroupTitle(stringResource(R.string.rule_section_end))
+                SettingsCard {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (s.revertOnEnd) {
+                                if (zh) "结束时自动中止延迟步骤并还原已更改的设置" else "Stops waiting steps and reverts changed settings when ended"
+                            } else {
+                                if (zh) "仅执行下方结束动作（不自动还原）" else "Runs end actions below without auto-revert"
+                            },
+                            style = DshType.xs13,
+                            color = c.labelSecondary,
+                        )
+                        s.endSteps.forEachIndexed { i, st ->
+                            Text("${i + 1}. ${describeStep(st, zh)}", style = DshType.s14, color = c.labelPrimary)
+                        }
+                    }
+                }
+            }
+
             SettingsGroupTitle(stringResource(R.string.rule_recent_runs))
             SettingsCard {
                 if (runs.isEmpty()) SettingsRow(stringResource(R.string.rule_no_runs), divider = false)
                 runs.forEachIndexed { i, run ->
                     val outcome = when {
                         run.outcome == "ok" -> stringResource(R.string.run_outcome_ok)
+                        run.outcome == "ok (stopped)" -> if (zh) "条件满足提前结束" else "Stopped early by condition"
                         run.outcome == "started" -> stringResource(R.string.run_outcome_running)
                         run.outcome == "deferred" -> stringResource(R.string.run_outcome_deferred)
                         run.outcome == "stopped" -> stringResource(R.string.run_outcome_stopped)
+                        run.outcome == "cancelled" -> if (zh) "已被结束事件中断" else "Cancelled when routine ended"
+                        run.outcome == "ended_reverted" -> if (zh) "日常程序结束 · 已还原设置" else "Routine ended · reverted"
+                        run.outcome == "ended" -> if (zh) "日常程序结束" else "Routine ended"
                         run.outcome.startsWith("fail") || run.outcome.startsWith("error") ->
                             stringResource(R.string.run_outcome_failed, run.outcome.substringAfter(':', "").trim().ifEmpty { run.outcome })
                         else -> run.outcome
                     }
                     val dot = when {
-                        run.outcome == "ok" -> DotKind.Done
+                        run.outcome.startsWith("ok") || run.outcome == "ended_reverted" || run.outcome == "ended" -> DotKind.Done
                         run.outcome == "started" -> DotKind.Info
                         run.outcome == "deferred" -> DotKind.Warn
                         run.outcome.startsWith("fail") || run.outcome.startsWith("error") -> DotKind.Error
@@ -673,7 +701,10 @@ fun RuleDetailScreen(
 
 fun describeTrigger(t: Trigger, zh: Boolean): String = when (t) {
     is Trigger.Manual -> if (zh) "手动触发" else "Manual trigger"
-    is Trigger.Time -> t.at?.let { (if (zh) "每天 " else "Daily ") + it + if (t.days.isNotEmpty()) " (${t.days.joinToString(if (zh) "、" else ", ") { weekday(it, zh) }})" else "" }
+    is Trigger.Time -> t.at?.let {
+        val window = if (t.endAt != null) "$it–${t.endAt}" else it
+        (if (zh) "每天 " else "Daily ") + window + if (t.days.isNotEmpty()) " (${t.days.joinToString(if (zh) "、" else ", ") { weekday(it, zh) }})" else ""
+    }
         ?: t.everyMinutes?.let { if (zh) "每 $it 分钟" else "Every $it min" }
         ?: t.onceAtEpochMs?.let { (if (zh) "单次 · " else "Once · ") + Fmt.dateTime(it) } ?: (if (zh) "单次" else "Once")
     is Trigger.Wifi -> (if (t.connected) (if (zh) "连上 Wi‑Fi" else "Wi‑Fi connected") else (if (zh) "断开 Wi‑Fi" else "Wi‑Fi disconnected")) + (t.ssid?.let { " $it" } ?: "")
@@ -763,8 +794,16 @@ internal fun describeStep(step: io.github.mam15mon.dsh.core.model.Step, zh: Bool
                 "call" -> if (zh) "通话" else "Call"
                 else -> if (zh) "媒体" else "Media"
             }
-            val pct = args["percent"]?.jsonPrimitive?.intOrNull ?: 50
-            if (zh) "设置${stream}音量：$pct%" else "Set $stream volume to $pct%"
+            val pct = args["percent"]?.jsonPrimitive?.intOrNull
+            val delta = args["delta"]?.jsonPrimitive?.intOrNull
+            when {
+                pct != null -> if (zh) "设置${stream}音量：$pct%" else "Set $stream volume to $pct%"
+                delta != null -> {
+                    val signed = if (delta >= 0) "+$delta%" else "$delta%"
+                    if (zh) "调整${stream}音量：$signed" else "Adjust $stream volume $signed"
+                }
+                else -> if (zh) "设置${stream}音量" else "Set $stream volume"
+            }
         }
         "dnd_set" -> {
             val on = args["on"]?.jsonPrimitive?.booleanOrNull == true
@@ -810,6 +849,85 @@ internal fun describeStep(step: io.github.mam15mon.dsh.core.model.Step, zh: Bool
         "app_launch" -> {
             val pkg = args["package"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (zh) "打开应用：$pkg" else "Launch $pkg"
+        }
+        "app_open_link" -> {
+            val url = args["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (zh) "打开链接：$url" else "Open $url"
+        }
+        "wait" -> {
+            val sec = args["seconds"]?.jsonPrimitive?.doubleOrNull ?: 1.0
+            val fmt = if (sec % 1.0 == 0.0) sec.toInt().toString() else sec.toString()
+            if (zh) "等待 $fmt 秒" else "Wait ${fmt}s"
+        }
+        "notify" -> {
+            val title = args["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val text = args["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val body = listOfNotNull(title, text).joinToString(" · ")
+            if (zh) "发送通知：$body" else "Notify: $body"
+        }
+        "speak" -> {
+            val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (zh) "语音播报：$text" else "Speak: $text"
+        }
+        "vibrate" -> {
+            val ms = args["ms"]?.jsonPrimitive?.longOrNull ?: 250L
+            val repeat = args["repeat"]?.jsonPrimitive?.intOrNull ?: 1
+            if (repeat > 1) (if (zh) "震动 ${ms}ms × $repeat" else "Vibrate ${ms}ms × $repeat")
+            else (if (zh) "震动 ${ms}ms" else "Vibrate ${ms}ms")
+        }
+        "state_save" -> {
+            val key = args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val kind = args["kind"]?.jsonPrimitive?.contentOrNull ?: "volume"
+            if (zh) "保存状态「$key」($kind)" else "Save state '$key' ($kind)"
+        }
+        "state_restore" -> {
+            val key = args["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (zh) "恢复状态「$key」" else "Restore state '$key'"
+        }
+        "cancel_rule" -> {
+            val target = args["ruleName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: args["ruleId"]?.jsonPrimitive?.longOrNull?.let { "#$it" }.orEmpty()
+            if (zh) "中止规则：$target" else "Cancel rule: $target"
+        }
+        "rule_toggle" -> {
+            val on = args["enabled"]?.jsonPrimitive?.booleanOrNull == true
+            val target = args["ruleName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: args["ruleId"]?.jsonPrimitive?.longOrNull?.let { "#$it" }.orEmpty()
+            if (zh) "${if (on) "开启" else "关闭"}规则：$target" else "${if (on) "Enable" else "Disable"} rule: $target"
+        }
+        "stop_if" -> {
+            val cond = args["condition"]?.let { runCatching { RpcJson.decodeFromJsonElement(Condition.serializer(), it) }.getOrNull() }
+            if (cond != null) (if (zh) "若满足「${describeCondition(cond, zh)}」则停止" else "Stop if ${describeCondition(cond, zh)}")
+            else (if (zh) "条件停止" else "Stop if condition")
+        }
+        "system_toggle" -> {
+            val feat = args["feature"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val on = args["on"]?.jsonPrimitive?.booleanOrNull == true
+            when (feat) {
+                "auto_rotate" -> if (zh) (if (on) "开启自动旋转" else "关闭自动旋转") else "Auto-rotate ${if (on) "on" else "off"}"
+                "screen_timeout" -> {
+                    val sec = args["seconds"]?.jsonPrimitive?.intOrNull ?: 60
+                    if (zh) "息屏时间：${sec}秒" else "Screen timeout: ${sec}s"
+                }
+                "dark_mode" -> if (zh) (if (on) "开启深色模式" else "关闭深色模式") else "Dark mode ${if (on) "on" else "off"}"
+                "power_save" -> if (zh) (if (on) "开启省电模式" else "关闭省电模式") else "Power saver ${if (on) "on" else "off"}"
+                "nfc" -> if (zh) (if (on) "开启 NFC" else "关闭 NFC") else "NFC ${if (on) "on" else "off"}"
+                else -> "$feat"
+            }
+        }
+        "clipboard_set" -> {
+            val text = args["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (zh) "写入剪贴板：$text" else "Copy text: $text"
+        }
+        "notification_dismiss" -> if (zh) "清理可清除通知" else "Dismiss notifications"
+        "alarm_set" -> {
+            val timer = args["timerSeconds"]?.jsonPrimitive?.intOrNull
+            if (timer != null) (if (zh) "启动 ${timer}秒 倒计时" else "Start ${timer}s timer")
+            else {
+                val h = args["hour"]?.jsonPrimitive?.intOrNull ?: 8
+                val m = args["minute"]?.jsonPrimitive?.intOrNull ?: 0
+                if (zh) "设置闹钟 %02d:%02d".format(h, m) else "Set alarm %02d:%02d".format(h, m)
+            }
         }
         else -> "${step.tool} ${step.args}"
     }

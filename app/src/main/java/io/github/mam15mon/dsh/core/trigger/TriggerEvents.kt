@@ -9,7 +9,7 @@ import dagger.hilt.components.SingletonComponent
 /** Raw device events, as seen by receivers/services. */
 sealed interface DeviceEvent {
     data class Manual(val ruleId: Long) : DeviceEvent
-    data class Time(val ruleId: Long, val triggerIndex: Int = 0) : DeviceEvent
+    data class Time(val ruleId: Long, val triggerIndex: Int = 0, val isEnd: Boolean = false) : DeviceEvent
     data class Wifi(val connected: Boolean, val ssid: String?) : DeviceEvent
     data class Bluetooth(val connected: Boolean, val deviceName: String?) : DeviceEvent
     data class Power(val connected: Boolean) : DeviceEvent

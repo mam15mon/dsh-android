@@ -25,7 +25,11 @@ class TriggerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val jobs = runCatching {
             when (intent.action) {
-                ACTION_TIME -> listOf(hub.onEvent(DeviceEvent.Time(intent.getLongExtra("ruleId", -1), intent.getIntExtra("triggerIndex", 0))))
+                ACTION_TIME -> listOf(hub.onEvent(DeviceEvent.Time(
+                    intent.getLongExtra("ruleId", -1),
+                    intent.getIntExtra("triggerIndex", 0),
+                    intent.getBooleanExtra("isEnd", false),
+                )))
                 ACTION_GEOFENCE -> listOf(hub.onEvent(DeviceEvent.Geofence(
                     intent.getLongExtra("ruleId", -1),
                     intent.getBooleanExtra(LocationManager.KEY_PROXIMITY_ENTERING, true),
