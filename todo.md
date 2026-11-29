@@ -74,6 +74,9 @@
   - **删除彻底清理并复用最小空闲 ID（`TriggerHub.kt` / `Database.kt`）**：删除规则时同步清除关联 `auto_<id>_*` 会话与事件、`rule_runs` 与取消闹钟/围栏；新建规则在并发互斥锁下结合 `rules`、`rule_runs` 与 `sessions.ruleId` 分配最小未使用正整数 ID，既防止跨规则串权又避免 ID 不断虚增。
   - **单测**：新增 `RuleSortingTest.kt`。
 
+- [x] **准备并发布 DSH 安卓 0.5.7（`versionCode: 107`）**
+  - 更新 `client.json`（`0.5.7` / `107`）、`README.md` 与 `docs/release-notes-0.5.7.md`，走 GitHub Actions `workflow_dispatch` 签发正式版并同步 `update/latest.json`。
+
 ## 待办 / 需确认项
 
 - [ ] **R8 混淆与资源裁剪真机验证**（`app/build.gradle.kts` 当前保持 `isMinifyEnabled = false` / `isShrinkResources = false`；开启前需在真机上完整验证 JNI、Shizuku、RootService 反射与序列化流程）。
