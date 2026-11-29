@@ -87,6 +87,14 @@
   - 在 `+` / `/` 菜单加入「拍照」（`dsw_camera_outline.xml`）并支持直接输入 `/camera` 拉起系统相机；使用 `rememberSaveable` 保存缓存照片路径，不依赖相机返回值 `ok` 而是以实际文件落盘为准并及时清理缓存，避免 OEM 相机误报取消导致丢图。
   - 在 `loadImage` 解码后读取 `ExifInterface` 旋转与镜像标记并统一摆正输出，补齐 `ComposerPhotoOrientationTest.kt`。
 
+- [x] **全面移植上游 `jackwener/DSH-Android` 新特性（不含重复的 `#79` 引擎核升级）并重编 `engine.zip`**
+  - **`#90` / `#95` / `#91`（输入框、扩展兼容提示与 Token 用量估算）**：`Primitives.kt` 的 `DInput` 改为受控状态同步以修复硬件键盘方向键，补 `TextSyncTest.kt`；插件市场与详情展示 `webOnly` 仅网页端提示（`KNOWN_WEB_ONLY`）；新增 `ModelPrice.kt`、`SessionUsage.kt`、`UsageSheet.kt`、`SessionUsageTest.kt`，在模型设置与 `+`/`/`「用量」中统计并按模型单价估算会话与子代理开销。
+  - **`#93`（规则防抖冷静期、每日上限与多事件合并）**：新增 `RuleGate.kt` / `RuleGateTest.kt`，为自动化规则补齐 `debounceSeconds`、时间窗口合并与 `dailyLimit`，并将定时周期下限放宽至 `MIN_EVERY_MINUTES = 1`，接入 `TriggerHub`、`RuleEditorScreen` 与详情页。
+  - **`#15` / `#2`（思考过程按需翻译与消息编辑/重试/分叉）**：JS `plugin-guard` 新增 `translate.js`（Bing/Google 双通道）与 `session-fork.js`，客户端新增 `ReasoningTranslator.kt`、`Forks.kt` 并升级 Room DB v7（`forkOf`、`forkKind`、`M_6_7`），支持历史消息长按编辑、重试、任意轮次分叉及来源谱系跳转。
+  - **`#76` / `#92` / `#79`（内联 `/` 命令、工作目录与 UI 稳定化融合）**：将 `/` 改为输入框上方内联实时过滤列表，消息流新增状态行 `RunPhase`、跟随底部滚动修复与 `SaveableStateHolder`、超长用户消息默认折叠（`USER_FOLD_LINES = 5`）、`DDialog` 滚动支持；新增 `WorkspaceProvider` 对系统文件管理器暴露 `"DSH"` 根，同时融合非 Root 共享存储目录（`/sdcard` / SD 卡）选择（`Workspace.kt` / `WorkdirAccess.kt`）与原有 Root `NativeRoot`/`SessionWorkspaces`（无锁切换互不冲突），并过滤 `web/deepseek-search-llm-request`。
+  - **`#51`（SSH 远程控制电脑端 dsh）**：新增 `SdkEngine.kt` 与 `core/remote/*`（Apache MINA SSHD 2.20.1 + `eddsa 0.3.0`，主机密钥 TOFU、`RemoteService`、`RemoteEngine` 断线续传、`RemoteUi.kt`、`WorkspaceUi.kt`），升级 Room DB v8（`SessionEntity.hostId`、`M_7_8`）并冻结 v7 schema；对远程会话隔离本机设备能力、文件附件、Root/本地工作目录与分叉操作。
+  - **重编内置引擎包**：在 WSL (`Ubuntu-26.04`, Node `v24.14.1`) 执行 `js/build-engine.sh` 并同步至 `app/src/main/assets/{engine.zip,engine.sha256,engine-version.txt}`（版本 `0.2.2-rc.5-abf6c3705c3`，SHA-256 `d55188c3e85f4fbec01eb91f9633ae3683f0963e32b8000b4af1d8a0b5b45e3c`）；Windows 6 套 JS 单测（119 项）与 WSL stage 5 套 JS 引擎测试（39 项，含 `working-directory-engine.test.mjs`）全部通过。
+
 ## 待办 / 需确认项
 
 - [ ] **R8 混淆与资源裁剪真机验证**（`app/build.gradle.kts` 当前保持 `isMinifyEnabled = false` / `isShrinkResources = false`；开启前需在真机上完整验证 JNI、Shizuku、RootService 反射与序列化流程）。
