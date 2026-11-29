@@ -226,6 +226,17 @@ class SessionStore @Inject constructor(
     suspend fun childEvents(sessionId: String): List<List<LoggedEvent>> =
         dao.children(sessionId).map { c -> flowOf(c.id).value.events }
 
+    /** Every subagent's log under [sessionId], theirs included (a subagent may start its own). */
+    suspend fun subagentEvents(sessionId: String): List<List<LoggedEvent>> {
+        val out = mutableListOf<List<LoggedEvent>>()
+        var level = listOf(sessionId)
+        repeat(8) {
+            level = level.flatMap { dao.children(it) }.map { it.id }.ifEmpty { return out }
+            level.forEach { out += flowOf(it).value.events }
+        }
+        return out
+    }
+
     /** The composer took the [SessionLive.restoredDraft]. */
     fun consumeRestoredDraft(sessionId: String) = scope.launch { mutate(sessionId) { it.copy(restoredDraft = null) } }
 

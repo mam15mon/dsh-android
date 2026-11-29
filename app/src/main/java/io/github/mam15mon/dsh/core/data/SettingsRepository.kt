@@ -17,6 +17,7 @@ import io.github.mam15mon.dsh.core.model.SessionMode
 import io.github.mam15mon.dsh.core.model.SessionModes
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.core.provider.ModelChoice
+import io.github.mam15mon.dsh.core.provider.ModelPrice
 import io.github.mam15mon.dsh.core.provider.ModelReasoning
 import io.github.mam15mon.dsh.core.provider.ReasoningLevels
 import io.github.mam15mon.dsh.core.provider.ProviderConfig
@@ -82,6 +83,8 @@ data class Settings(
     val reasoningChoices: Map<String, String> = emptyMap(),
     /** Each third-party model's levels as the engine last reported them (refreshed at every engine start). */
     val reasoningCatalog: Map<String, ModelReasoning> = emptyMap(),
+    /** The user's prices of the DeepSeek models (#91, by model id); third-party ones live in [ProviderConfig.limits]. */
+    val deepseekPrices: Map<String, ModelPrice> = emptyMap(),
     /** The user's own session modes (设置 → 会话模式); the built-ins live in [SessionModes]. */
     val modes: List<SessionMode> = emptyList(),
     /** 插件下载源 (设置 → 扩展): read by the engine's plugin-manager row at start. */
@@ -122,6 +125,7 @@ private val modeList = ListSerializer(SessionMode.serializer())
 private val mcpList = ListSerializer(McpServer.serializer())
 private val choiceMap = MapSerializer(String.serializer(), String.serializer())
 private val catalogMap = MapSerializer(String.serializer(), ModelReasoning.serializer())
+private val priceMap = MapSerializer(String.serializer(), ModelPrice.serializer())
 
 @Singleton
 class SettingsRepository @Inject constructor(@ApplicationContext private val context: Context) {
@@ -154,6 +158,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val pluginBackgroundSeen = booleanPreferencesKey("plugin_background_seen")
         val reasoningChoices = stringPreferencesKey("reasoning_choices_json")
         val reasoningCatalog = stringPreferencesKey("reasoning_catalog_json")
+        val deepseekPrices = stringPreferencesKey("deepseek_prices_json")
     }
 
     val settings: Flow<Settings> = context.store.data.map { it.toSettings() }
@@ -168,6 +173,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         effort = Effort.of(this[K.effort]),
         reasoningChoices = decodeChoices(this[K.reasoningChoices]),
         reasoningCatalog = this[K.reasoningCatalog]?.let { runCatching { json.decodeFromString(catalogMap, it) }.getOrNull() } ?: emptyMap(),
+        deepseekPrices = this[K.deepseekPrices]?.let { runCatching { json.decodeFromString(priceMap, it) }.getOrNull() } ?: emptyMap(),
         disabledGroups = this[K.disabledGroups]?.mapNotNull(ToolGroup::of)?.toSet() ?: emptySet(),
         notificationBlocked = this[K.notifBlocked] ?: emptySet(),
         floatingBall = this[K.ball] ?: false,
@@ -228,6 +234,8 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     suspend fun setReasoningChoice(provider: String, model: String, level: String?) = context.store.edit {
         it[K.reasoningChoices] = json.encodeToString(choiceMap, withChoice(decodeChoices(it[K.reasoningChoices]), provider, model, level))
     }
+    /** The DeepSeek models' prices (#91); an absent model has none. */
+    suspend fun setDeepSeekPrices(prices: Map<String, ModelPrice>) = context.store.edit { it[K.deepseekPrices] = json.encodeToString(priceMap, prices) }
     suspend fun setReasoningCatalog(catalog: Map<String, ModelReasoning>) = context.store.edit { it[K.reasoningCatalog] = json.encodeToString(catalogMap, catalog) }
     suspend fun setGroupEnabled(group: ToolGroup, enabled: Boolean) = context.store.edit {
         val cur = it[K.disabledGroups] ?: emptySet()

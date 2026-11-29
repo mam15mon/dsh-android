@@ -210,6 +210,7 @@ fun MarketEntryPage(vm: ExtensionsViewModel, url: String, name: String, onInstal
     val c = Dsh.colors
     val market by vm.market.state.collectAsStateWithLifecycle()
     val details by vm.details.collectAsStateWithLifecycle()
+    val list by vm.store.list.collectAsStateWithLifecycle()
     val lang = language()
     val e = market.entries.firstOrNull { it.first == url && it.second.name == name }?.second ?: market.entries.firstOrNull { it.second.name == name }?.second
     LaunchedEffect(name) { vm.loadDetail(name) }
@@ -223,8 +224,11 @@ fun MarketEntryPage(vm: ExtensionsViewModel, url: String, name: String, onInstal
             e?.repository?.let { KeyValue("GitHub", it.url + (it.directory?.let { d -> "/$d" } ?: ""), mono = true) }
             e?.installVersion?.engines?.get("dsh")?.let { KeyValue("engines.dsh", it, mono = true) }
         }
+        val v = e?.installVersion
+        // Said before 安装, like the list's tag (the install sheet still offers 仍要安装).
+        if (v?.compatibility?.compatible == false) Text(stringResource(R.string.ext_incompatible, e.title(lang), v.engines["dsh"] ?: "?",
+            v.compatibility.runtimeVersion ?: list?.dshVersion?.ifBlank { null } ?: "?"), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), style = DshType.xs13, color = c.amber)
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-            val v = e?.installVersion
             DButton(stringResource(R.string.ext_install), { vm.install.start(v?.let { MarketIndex.installSpec(name, it) } ?: name) }, size = BtnSize.Sm)
         }
     }
@@ -239,7 +243,6 @@ fun MarketEntryPage(vm: ExtensionsViewModel, url: String, name: String, onInstal
             }
         }
     }
-    val list by vm.store.list.collectAsStateWithLifecycle()
     LaunchedEffect(list) { if (list?.plugins?.any { it.name == name } == true) onInstalled() }
 }
 

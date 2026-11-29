@@ -1053,4 +1053,33 @@
     <string name="prov_test_model_failed">测试未通过：%1$s — %2$s</string>
     <string name="prov_test_model_skipped">未测试：%1$s（前面的请求遇到密钥、网络或服务异常，已停止后续测试）。</string>
     <string name="prov_test_default">保存后将 %1$s 设为默认模型。</string>
+    <!-- #91: session usage and cost estimate -->
+    <string name="usage_cmd">用量</string>
+    <string name="usage_cmd_desc">本对话 %1$s Token</string>
+    <string name="usage_cmd_desc_cost">本对话 %1$s Token · 估算 %2$s</string>
+    <string name="usage_sheet_title">本对话用量</string>
+    <string name="usage_empty">还没有模型请求。</string>
+    <string name="usage_cache_write">缓存写入 %1$s</string>
+    <string name="usage_reasoning_part">其中推理 %1$s</string>
+    <string name="usage_requests">模型请求 %1$d 次</string>
+    <string name="usage_subagents">含子代理 %1$s</string>
+    <string name="usage_cost_estimate">估算花费</string>
+    <string name="usage_cost_none">还没有设置价格，只统计 Token。</string>
+    <string name="usage_model_tokens">输入 %1$s · 输出 %2$s</string>
+    <string name="usage_unpriced">未设置价格</string>
+    <string name="usage_unknown_model">未知模型</string>
+    <string name="usage_cost_note">按 设置 → 模型服务 中填写的单价估算（不做汇率换算），仅供参考，实际以服务商账单为准。未设置价格的模型不计入。</string>
+    <string name="usage_remote_note">远程对话只按 DeepSeek 模型的价格估算：电脑上的服务商配置不在手机上。</string>
+    <string name="usage_set_prices">设置价格</string>
+    <string name="prov_price">价格（每百万 Token）</string>
+    <string name="prov_price_input">输入</string>
+    <string name="prov_price_cached">缓存命中</string>
+    <string name="prov_price_output">输出</string>
+    <string name="prov_price_currency">货币</string>
+    <string name="prov_price_hint">只用于估算对话花费（对话里的“用量”），不影响请求。缓存命中留空则按输入价计算。</string>
+    <string name="prov_price_hint_listed">只用于估算对话花费（对话里的“用量”），不影响请求。留空则用模型列表给出的价格（灰色提示）。</string>
+    <string name="prov_err_price">价格须为不小于 0 的数字</string>
+    <string name="ds_prices">模型价格</string>
+    <string name="ds_prices_unset">未设置</string>
+    <string name="ds_prices_desc">用于估算对话花费（对话里的“用量”），按官方价格页填写即可；不影响请求，也不会按余额扣费核对。</string>
 </resources>

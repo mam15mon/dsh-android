@@ -206,6 +206,9 @@ data class ComposerActions(
     val onNewSession: (() -> Unit)? = null,
     val onTrajectory: (() -> Unit)? = null,
     val onAutomation: (() -> Unit)? = null,
+    /** 用量 (#91): opens the conversation's usage sheet; [usageSummary] is its line in the menu. */
+    val onUsage: (() -> Unit)? = null,
+    val usageSummary: String? = null,
 )
 
 /**
@@ -440,6 +443,7 @@ fun Composer(
                     }
                     actions.onNewSession?.let { MenuItem(stringResource(R.string.new_session), { close(); it() }, R.drawable.dsw_new_chat_outline) }
                     actions.onTrajectory?.let { MenuItem(stringResource(R.string.view_trajectory), { close(); it() }, R.drawable.dsw_inspect_outline, stringResource(R.string.cmd_trajectory_desc)) }
+                    actions.onUsage?.let { MenuItem(stringResource(R.string.usage_cmd), { close(); it() }, R.drawable.dsw_gauge_outline, actions.usageSummary) }
                     actions.onAutomation?.let { MenuItem(stringResource(R.string.automation), { close(); it() }, R.drawable.dsw_clock_outline) }
                 }
             }

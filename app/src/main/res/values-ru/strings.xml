@@ -1024,4 +1024,33 @@
     <string name="prov_test_model_failed">Не пройдено: %1$s — %2$s</string>
     <string name="prov_test_model_skipped">Не проверено: %1$s (ошибка ключа, сети или сервиса остановила остальные проверки).</string>
     <string name="prov_test_default">После сохранения %1$s станет моделью по умолчанию.</string>
+    <!-- #91: session usage and cost estimate -->
+    <string name="usage_cmd">Расход</string>
+    <string name="usage_cmd_desc">%1$s токенов в этом разговоре</string>
+    <string name="usage_cmd_desc_cost">%1$s токенов · ≈ %2$s</string>
+    <string name="usage_sheet_title">Расход этого разговора</string>
+    <string name="usage_empty">Запросов к модели ещё не было.</string>
+    <string name="usage_cache_write">запись в кеш %1$s</string>
+    <string name="usage_reasoning_part">рассуждения %1$s</string>
+    <string name="usage_requests">запросов к модели: %1$d</string>
+    <string name="usage_subagents">субагенты %1$s</string>
+    <string name="usage_cost_estimate">Оценка стоимости</string>
+    <string name="usage_cost_none">Цены не заданы — считаются только токены.</string>
+    <string name="usage_model_tokens">вход %1$s · выход %2$s</string>
+    <string name="usage_unpriced">нет цены</string>
+    <string name="usage_unknown_model">Неизвестная модель</string>
+    <string name="usage_cost_note">Оценка по ценам из Настройки → Модели (без пересчёта валют). Только для ориентира: решает счёт провайдера. Модели без цены не учитываются.</string>
+    <string name="usage_remote_note">Удалённые разговоры оцениваются только по ценам моделей DeepSeek: настройки провайдеров компьютера на телефоне не хранятся.</string>
+    <string name="usage_set_prices">Задать цены</string>
+    <string name="prov_price">Цена (за 1M токенов)</string>
+    <string name="prov_price_input">Вход</string>
+    <string name="prov_price_cached">Кеш</string>
+    <string name="prov_price_output">Выход</string>
+    <string name="prov_price_currency">Валюта</string>
+    <string name="prov_price_hint">Только для оценки стоимости разговора (Расход); запросы не меняются. Пустая цена кеша = цена входа.</string>
+    <string name="prov_price_hint_listed">Только для оценки стоимости разговора (Расход); запросы не меняются. Пустые поля берут цену из списка моделей (серым).</string>
+    <string name="prov_err_price">Цена — число не меньше 0</string>
+    <string name="ds_prices">Цены моделей</string>
+    <string name="ds_prices_unset">Не заданы</string>
+    <string name="ds_prices_desc">Для оценки стоимости разговора (Расход): перенесите их со страницы официальных цен. Запросы не меняются.</string>
 </resources>
