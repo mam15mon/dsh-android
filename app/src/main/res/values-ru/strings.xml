@@ -448,7 +448,7 @@
     <string name="rule_run_now">Запустить сейчас</string>
     <string name="rule_quick_edit">Изменить</string>
     <string name="rule_edit_in_chat">В чат</string>
-    <string name="rule_edit_chat_prefill">"Измени автоматизацию #%1$d «%2$s»: "</string>
+    <string name="rule_edit_chat_prefill">"Измени автоматизацию «%1$s»: "</string>
     <string name="rule_prereq_title">Нужны разрешения или проверка</string>
     <string name="rule_missing_perm_tag">Не хватает прав: %1$d</string>
     <string name="rule_open_permissions">Открыть права</string>
@@ -492,6 +492,13 @@
     <string name="rule_revert_on_end_sub">Отменяет ожидание и восстанавливает звук, яркость и др. при завершении</string>
     <string name="rule_end_steps_title">Действия при завершении (необяз.)</string>
     <string name="rule_add_end_step">Добавить действие</string>
+    <string name="rule_sort_smart">По ум.</string>
+    <string name="rule_sort_manual">Порядок</string>
+    <string name="rule_sort_recent">Недавние</string>
+    <string name="rule_sort_name">Имя</string>
+    <string name="rule_pin">Закрепить</string>
+    <string name="rule_unpin">Открепить</string>
+    <string name="rule_section_disabled">Выключенные</string>
     <string name="set_general">Общие</string>
     <string name="set_model">Модели</string>
     <string name="set_agent">Возможности</string>

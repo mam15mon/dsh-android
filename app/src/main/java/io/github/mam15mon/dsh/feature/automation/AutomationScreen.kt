@@ -86,7 +86,9 @@ import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.Trigger
 import io.github.mam15mon.dsh.core.provider.DEEPSEEK_MODELS
 import io.github.mam15mon.dsh.core.trigger.RuleMatcher
+import io.github.mam15mon.dsh.core.trigger.RuleSortMode
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
+import io.github.mam15mon.dsh.core.trigger.sortRuleItems
 import io.github.mam15mon.dsh.feature.settings.isZh
 import io.github.mam15mon.dsh.nativeextra.NativeRoot
 import io.github.mam15mon.dsh.nativeextra.RootProject
@@ -98,7 +100,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -117,6 +121,9 @@ class AutomationViewModel @Inject constructor(
 ) : ViewModel() {
     val rules = dao.observe().map { list -> list.map { RuleRow(it, hub.decode(it)) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val uiPrefs = context.getSharedPreferences("dsh_automation_ui", Context.MODE_PRIVATE)
+    private val _sortMode = MutableStateFlow(RuleSortMode.fromPref(uiPrefs.getString("sort_mode", null)))
+    val sortMode: StateFlow<RuleSortMode> = _sortMode
     private val ruleId: Long? = saved.get<String>("id")?.toLongOrNull()
     val editingRuleId: Long? = ruleId
     val templateKey: String? = saved.get<String>("template")
@@ -125,6 +132,13 @@ class AutomationViewModel @Inject constructor(
     val runs: Flow<List<RuleRunEntity>> = ruleId?.let { dao.runs(it) } ?: emptyFlow()
     val settings = settingsRepo.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    fun setSortMode(mode: RuleSortMode) {
+        _sortMode.value = mode
+        uiPrefs.edit().putString("sort_mode", mode.prefKey).apply()
+    }
+
+    fun togglePin(id: Long) = viewModelScope.launch { hub.togglePinned(id) }
+    fun saveSortOrders(orderedIds: List<Long>) = viewModelScope.launch { hub.saveSortOrders(orderedIds) }
     fun toggle(id: Long, on: Boolean) = viewModelScope.launch { hub.setEnabled(id, on) }
     fun delete(id: Long) = viewModelScope.launch { hub.delete(id) }
     fun editableTools() = hub.editableTools()
@@ -199,6 +213,7 @@ fun AutomationScreen(
     val context = LocalContext.current
     val resumeTick = rememberResumeTick()
     val rules by vm.rules.collectAsStateWithLifecycle()
+    val sortMode by vm.sortMode.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(RuleFilter.All) }
     var newChoiceOpen by remember { mutableStateOf(false) }
@@ -206,7 +221,22 @@ fun AutomationScreen(
     var busyRuleId by remember { mutableStateOf<Long?>(null) }
     var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-    val shown = rules.filter { r ->
+    val sortedAll = remember(rules, sortMode) {
+        sortRuleItems(
+            items = rules,
+            mode = sortMode,
+            enabledOf = { it.entity.enabled },
+            pinnedOf = { it.spec?.pinned == true },
+            manualOf = { it.spec?.allTriggers?.all { t -> t is Trigger.Manual } == true },
+            sortOrderOf = { it.spec?.sortOrder },
+            lastFiredOf = { it.entity.lastFiredAt },
+            createdAtOf = { it.entity.createdAt },
+            nameOf = { it.spec?.name.orEmpty() },
+            idOf = { it.entity.id },
+        )
+    }
+
+    val shown = sortedAll.filter { r ->
         when (filter) {
             RuleFilter.All -> true
             RuleFilter.On -> r.entity.enabled
@@ -217,18 +247,37 @@ fun AutomationScreen(
             (r.spec?.name ?: "").contains(query, true) ||
             (r.spec?.allTriggers?.any { describeTrigger(it, zh).contains(query, true) } == true)
     }
+    val canReorder = sortMode == RuleSortMode.Manual && filter == RuleFilter.All && query.isBlank()
+
+    fun isRowActive(r: RuleRow) = r.entity.enabled || r.spec?.allTriggers?.all { it is Trigger.Manual } == true
+    val splitDisabled = filter == RuleFilter.All && sortMode != RuleSortMode.Manual &&
+        shown.any(::isRowActive) && shown.any { !isRowActive(it) }
+    val activeShown = if (splitDisabled) shown.filter(::isRowActive) else shown
+    val disabledShown = if (splitDisabled) shown.filterNot(::isRowActive) else emptyList()
 
     Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().imePadding()) {
         DTopBar(stringResource(R.string.automation), onBack) {
             DButton(stringResource(R.string.rule_templates_btn), { templatesOpen = true }, variant = BtnVariant.Ghost, size = BtnSize.Sm)
             DButton(stringResource(R.string.new_), { newChoiceOpen = true }, size = BtnSize.Sm, icon = R.drawable.dsw_plus_outline, modifier = Modifier.padding(end = 8.dp))
         }
-        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DInput(query, { query = it }, placeholder = stringResource(R.string.search_rules), minHeight = 36.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterPill(stringResource(R.string.filter_all_rules), filter == RuleFilter.All) { filter = RuleFilter.All }
                 FilterPill(stringResource(R.string.filter_on), filter == RuleFilter.On) { filter = RuleFilter.On }
                 FilterPill(stringResource(R.string.filter_off), filter == RuleFilter.Off) { filter = RuleFilter.Off }
+            }
+            if (rules.size > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterPill(stringResource(R.string.rule_sort_smart), sortMode == RuleSortMode.Smart) { vm.setSortMode(RuleSortMode.Smart) }
+                    FilterPill(stringResource(R.string.rule_sort_manual), sortMode == RuleSortMode.Manual) {
+                        filter = RuleFilter.All
+                        query = ""
+                        vm.setSortMode(RuleSortMode.Manual)
+                    }
+                    FilterPill(stringResource(R.string.rule_sort_recent), sortMode == RuleSortMode.Recent) { vm.setSortMode(RuleSortMode.Recent) }
+                    FilterPill(stringResource(R.string.rule_sort_name), sortMode == RuleSortMode.Name) { vm.setSortMode(RuleSortMode.Name) }
+                }
             }
             statusBanner?.let { (ok, text) ->
                 Row(
@@ -283,35 +332,44 @@ fun AutomationScreen(
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (shown.isEmpty()) item { EmptyNote(stringResource(R.string.no_matching_rules)) }
-                items(shown, key = { it.entity.id }) { r ->
-                    val missing = remember(r.entity.enabled, r.entity.specJson, resumeTick) {
-                        if (r.entity.enabled && r.spec != null) vm.missingPrerequisites(r.spec) else emptyList()
-                    }
-                    val nextAt = remember(r.entity.enabled, r.entity.lastFiredAt, r.entity.specJson) { vm.nextFireAt(r) }
-                    RuleCard(
+                items(activeShown, key = { it.entity.id }) { r ->
+                    AutomationRuleItem(
                         r = r,
                         zh = zh,
-                        nextAt = nextAt,
-                        missingCount = missing.size,
-                        busy = busyRuleId == r.entity.id,
-                        onClick = { onOpenRule(r.entity.id) },
-                        onToggle = { vm.toggle(r.entity.id, it) },
-                        onRunManual = {
-                            if (busyRuleId != null) return@RuleCard
-                            busyRuleId = r.entity.id
-                            vm.runNow(r.entity.id) { res ->
-                                busyRuleId = null
-                                if (res.sessionId != null && res.ok) {
-                                    onOpenSession(res.sessionId)
-                                } else {
-                                    val name = r.spec?.name ?: "#${r.entity.id}"
-                                    statusBanner = res.ok to if (res.ok) context.getString(R.string.rule_run_steps_ok, name)
-                                    else context.getString(R.string.rule_run_steps_fail, name, res.message)
-                                }
-                            }
-                        },
-                        onFixPermissions = onOpenPermissions,
+                        resumeTick = resumeTick,
+                        canReorder = canReorder,
+                        shown = shown,
+                        sortedAll = sortedAll,
+                        busyRuleId = busyRuleId,
+                        vm = vm,
+                        onOpenRule = onOpenRule,
+                        onOpenSession = onOpenSession,
+                        onOpenPermissions = onOpenPermissions,
+                        onBusyChange = { busyRuleId = it },
+                        onBanner = { statusBanner = it },
                     )
+                }
+                if (disabledShown.isNotEmpty()) {
+                    item(key = "disabled_header") {
+                        SettingsGroupTitle("${stringResource(R.string.rule_section_disabled)} (${disabledShown.size})")
+                    }
+                    items(disabledShown, key = { it.entity.id }) { r ->
+                        AutomationRuleItem(
+                            r = r,
+                            zh = zh,
+                            resumeTick = resumeTick,
+                            canReorder = canReorder,
+                            shown = shown,
+                            sortedAll = sortedAll,
+                            busyRuleId = busyRuleId,
+                            vm = vm,
+                            onOpenRule = onOpenRule,
+                            onOpenSession = onOpenSession,
+                            onOpenPermissions = onOpenPermissions,
+                            onBusyChange = { busyRuleId = it },
+                            onBanner = { statusBanner = it },
+                        )
+                    }
                 }
                 item { Spacer(Modifier.navigationBarsPadding()) }
             }
@@ -372,20 +430,97 @@ fun AutomationScreen(
 }
 
 @Composable
+private fun AutomationRuleItem(
+    r: RuleRow,
+    zh: Boolean,
+    resumeTick: Int,
+    canReorder: Boolean,
+    shown: List<RuleRow>,
+    sortedAll: List<RuleRow>,
+    busyRuleId: Long?,
+    vm: AutomationViewModel,
+    onOpenRule: (Long) -> Unit,
+    onOpenSession: (String) -> Unit,
+    onOpenPermissions: () -> Unit,
+    onBusyChange: (Long?) -> Unit,
+    onBanner: (Pair<Boolean, String>) -> Unit,
+) {
+    val context = LocalContext.current
+    val missing = remember(r.entity.enabled, r.entity.specJson, resumeTick) {
+        if (r.entity.enabled && r.spec != null) vm.missingPrerequisites(r.spec) else emptyList()
+    }
+    val nextAt = remember(r.entity.enabled, r.entity.lastFiredAt, r.entity.specJson) { vm.nextFireAt(r) }
+    val indexInShown = remember(shown, r.entity.id) { shown.indexOfFirst { it.entity.id == r.entity.id } }
+    val samePinGroupUp = indexInShown > 0 && (shown[indexInShown - 1].spec?.pinned == true) == (r.spec?.pinned == true)
+    val samePinGroupDown = indexInShown in 0 until shown.lastIndex && (shown[indexInShown + 1].spec?.pinned == true) == (r.spec?.pinned == true)
+    RuleCard(
+        r = r,
+        zh = zh,
+        nextAt = nextAt,
+        missingCount = missing.size,
+        busy = busyRuleId == r.entity.id,
+        reorderMode = canReorder,
+        canMoveUp = canReorder && samePinGroupUp,
+        canMoveDown = canReorder && samePinGroupDown,
+        onClick = { onOpenRule(r.entity.id) },
+        onToggle = { vm.toggle(r.entity.id, it) },
+        onMoveUp = {
+            val ids = sortedAll.map { it.entity.id }.toMutableList()
+            val idx = ids.indexOf(r.entity.id)
+            if (idx > 0) {
+                ids.add(idx - 1, ids.removeAt(idx))
+                vm.saveSortOrders(ids)
+            }
+        },
+        onMoveDown = {
+            val ids = sortedAll.map { it.entity.id }.toMutableList()
+            val idx = ids.indexOf(r.entity.id)
+            if (idx in 0 until ids.lastIndex) {
+                ids.add(idx + 1, ids.removeAt(idx))
+                vm.saveSortOrders(ids)
+            }
+        },
+        onRunManual = {
+            if (busyRuleId != null) return@RuleCard
+            onBusyChange(r.entity.id)
+            vm.runNow(r.entity.id) { res ->
+                onBusyChange(null)
+                if (res.sessionId != null && res.ok) {
+                    onOpenSession(res.sessionId)
+                } else {
+                    val name = r.spec?.name ?: context.getString(R.string.automation)
+                    onBanner(
+                        res.ok to if (res.ok) context.getString(R.string.rule_run_steps_ok, name)
+                        else context.getString(R.string.rule_run_steps_fail, name, res.message),
+                    )
+                }
+            }
+        },
+        onFixPermissions = onOpenPermissions,
+    )
+}
+
+@Composable
 private fun RuleCard(
     r: RuleRow,
     zh: Boolean,
     nextAt: Long?,
     missingCount: Int,
     busy: Boolean,
+    reorderMode: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onRunManual: () -> Unit,
     onFixPermissions: () -> Unit,
 ) {
     val c = Dsh.colors
     val context = LocalContext.current
     val allManual = r.spec?.allTriggers?.all { it is Trigger.Manual } == true
+    val isPinned = r.spec?.pinned == true
     Row(
         Modifier.fillMaxWidth().clip(Radius.lg).background(c.bgLayer1).border(Hairline, c.borderL2, Radius.lg).pressable(onClick, Radius.lg)
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
@@ -396,13 +531,18 @@ private fun RuleCard(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                r.spec?.name ?: "#${r.entity.id}",
-                style = DshType.s14m,
-                color = if (r.entity.enabled || allManual) c.labelPrimary else c.labelTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (isPinned) {
+                    DIcon(R.drawable.dsw_pin_fill, size = 13.dp, tint = c.link)
+                }
+                Text(
+                    r.spec?.name ?: stringResource(R.string.automation),
+                    style = DshType.s14m,
+                    color = if (r.entity.enabled || allManual) c.labelPrimary else c.labelTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             r.spec?.let {
                 val base = describeTrigger(it.trigger, zh)
                 val summary = if (it.extraTriggers.isEmpty()) base else "$base · +${it.extraTriggers.size}"
@@ -430,7 +570,26 @@ private fun RuleCard(
             }
             Text(subline, style = DshType.xxs12, color = c.labelCaption, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (allManual) {
+        if (reorderMode) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBtn(
+                    res = R.drawable.dsw_chevron_up_outline,
+                    onClick = onMoveUp,
+                    enabled = canMoveUp,
+                    size = 30.dp,
+                    iconSize = 15.dp,
+                    tint = if (canMoveUp) c.labelSecondary else c.labelCaption,
+                )
+                IconBtn(
+                    res = R.drawable.dsw_chevron_down_outline,
+                    onClick = onMoveDown,
+                    enabled = canMoveDown,
+                    size = 30.dp,
+                    iconSize = 15.dp,
+                    tint = if (canMoveDown) c.labelSecondary else c.labelCaption,
+                )
+            }
+        } else if (allManual) {
             IconBtn(
                 res = R.drawable.dsw_play_outline,
                 onClick = onRunManual,
@@ -483,6 +642,15 @@ fun RuleDetailScreen(
     val r = row
     Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding()) {
         DTopBar(r?.spec?.name ?: stringResource(R.string.automation), onBack) {
+            if (r != null) {
+                val pinned = r.spec?.pinned == true
+                IconBtn(
+                    res = if (pinned) R.drawable.dsw_pin_fill else R.drawable.dsw_pin_outline,
+                    onClick = { vm.togglePin(r.entity.id) },
+                    contentDescription = stringResource(if (pinned) R.string.rule_unpin else R.string.rule_pin),
+                    tint = if (pinned) c.link else c.labelSecondary,
+                )
+            }
             if (r != null && r.spec?.allTriggers?.all { it is Trigger.Manual } != true) {
                 DSwitch(r.entity.enabled, { on -> vm.toggle(r.entity.id, on) })
                 Spacer(Modifier.width(8.dp))
@@ -540,7 +708,7 @@ fun RuleDetailScreen(
                     DButton(stringResource(R.string.rule_edit), { onEdit(r.entity.id) }, variant = BtnVariant.Outline, size = BtnSize.Sm)
                     DButton(
                         stringResource(R.string.rule_edit_in_chat),
-                        { onEditInChat(context.getString(R.string.rule_edit_chat_prefill, r.entity.id, s.name)) },
+                        { onEditInChat(context.getString(R.string.rule_edit_chat_prefill, s.name)) },
                         variant = BtnVariant.Outline,
                         size = BtnSize.Sm,
                     )

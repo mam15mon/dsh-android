@@ -29,6 +29,10 @@ data class RuleSpec(
     val revertOnEnd: Boolean = false,
     /** Optional fixed steps executed when the routine ends (after reverting changed settings). */
     val endSteps: List<Step> = emptyList(),
+    /** Keep pinned near the top of the automation list. */
+    val pinned: Boolean = false,
+    /** Optional user-defined list position (lower = earlier). */
+    val sortOrder: Int? = null,
 ) {
     val allTriggers: List<Trigger> get() = listOf(trigger) + extraTriggers
 }

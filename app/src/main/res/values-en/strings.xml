@@ -451,7 +451,7 @@
     <string name="rule_run_now">Run now</string>
     <string name="rule_quick_edit">Quick edit</string>
     <string name="rule_edit_in_chat">Edit in chat</string>
-    <string name="rule_edit_chat_prefill">"Update automation #%1$d “%2$s”: "</string>
+    <string name="rule_edit_chat_prefill">"Update automation “%1$s”: "</string>
     <string name="rule_prereq_title">Permissions or notes required</string>
     <string name="rule_missing_perm_tag">%1$d permission(s) missing</string>
     <string name="rule_open_permissions">Open Phone permissions</string>
@@ -495,6 +495,13 @@
     <string name="rule_revert_on_end_sub">Stops waiting steps and restores volume, sound mode, DND, or brightness when ended</string>
     <string name="rule_end_steps_title">Extra end actions (optional)</string>
     <string name="rule_add_end_step">Add end action</string>
+    <string name="rule_sort_smart">Smart</string>
+    <string name="rule_sort_manual">Reorder</string>
+    <string name="rule_sort_recent">Recent</string>
+    <string name="rule_sort_name">Name</string>
+    <string name="rule_pin">Pin</string>
+    <string name="rule_unpin">Unpin</string>
+    <string name="rule_section_disabled">Disabled</string>
     <string name="set_general">General</string>
     <string name="set_model">Model services</string>
     <string name="set_agent">Capabilities</string>

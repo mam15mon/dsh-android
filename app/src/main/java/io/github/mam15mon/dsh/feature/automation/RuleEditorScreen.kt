@@ -344,6 +344,8 @@ fun RuleEditorScreen(
             extraTriggers = triggers.drop(1),
             revertOnEnd = revertOnEnd,
             endSteps = endSteps,
+            pinned = existingRow?.spec?.pinned ?: false,
+            sortOrder = existingRow?.spec?.sortOrder,
         )
         saving = true
         error = null

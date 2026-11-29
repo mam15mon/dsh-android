@@ -119,6 +119,10 @@ interface SessionDao {
     suspend fun setRunning(id: String, running: Boolean, now: Long = System.currentTimeMillis())
     @Query("DELETE FROM sessions WHERE id = :id")
     suspend fun delete(id: String)
+    @Query("SELECT DISTINCT ruleId FROM sessions WHERE ruleId IS NOT NULL")
+    suspend fun usedRuleIds(): List<Long>
+    @Query("SELECT id FROM sessions WHERE ruleId = :ruleId")
+    suspend fun sessionIdsForRule(ruleId: Long): List<String>
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEvent(e: EventEntity)
     @Query("SELECT * FROM events WHERE sessionId = :id ORDER BY time, seq")
@@ -136,6 +140,10 @@ interface RuleDao {
     fun observe(): Flow<List<RuleEntity>>
     @Query("SELECT * FROM rules")
     suspend fun all(): List<RuleEntity>
+    @Query("SELECT id FROM rules")
+    suspend fun allIds(): List<Long>
+    @Query("SELECT DISTINCT ruleId FROM rule_runs")
+    suspend fun runRuleIds(): List<Long>
     @Query("SELECT * FROM rules WHERE id = :id")
     suspend fun get(id: Long): RuleEntity?
     @Query("SELECT * FROM rules WHERE id = :id")

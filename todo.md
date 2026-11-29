@@ -69,6 +69,11 @@
   - **内置 0 Token 控制与反馈步骤（`RoutineSteps.kt`）**：新增 `wait`、`notify`、`speak`（TTS 播报）、`vibrate`（震动，Manifest 已声明 `VIBRATE`）、`state_save`/`state_restore`、`cancel_rule`、`rule_toggle`、`stop_if`、`system_toggle`（`auto_rotate`/`screen_timeout`/`dark_mode`/`power_save`/`nfc`）；增强 `volume_set` 支持相对增减 `delta`；支持 `{{event.number|sender|text|app|summary}}` / `{{time}}` / `{{battery}}` / `{{rule.name}}` 文本占位符。
   - **编辑器、模板与单测**：`RuleEditorScreen` 新增「当日常程序结束时」卡片、步骤上下排序按钮、全部 24 种动作弹窗与「来电铃声渐强（接听即还原）」等 6 套模板；新增 `RoutineStepsTest.kt` 并扩充 `RuleValidationTest`、`RuleMatcherTest`。
 
+- [x] **自动化列表排序、置顶与删除后安全回收 ID**
+  - **排序与置顶（`RuleSorting.kt` / `AutomationScreen.kt`）**：`RuleSpec` 新增向后兼容的 `pinned` 与 `sortOrder`；列表支持「默认（置顶→启用/手动→已停用沉底分隔）/ 手动调序（↑↓保存顺序）/ 最近触发 / 名称」4 种模式并记住偏好；列表与详情页均支持置顶且去掉 `#id` 主键外露。
+  - **删除彻底清理并复用最小空闲 ID（`TriggerHub.kt` / `Database.kt`）**：删除规则时同步清除关联 `auto_<id>_*` 会话与事件、`rule_runs` 与取消闹钟/围栏；新建规则在并发互斥锁下结合 `rules`、`rule_runs` 与 `sessions.ruleId` 分配最小未使用正整数 ID，既防止跨规则串权又避免 ID 不断虚增。
+  - **单测**：新增 `RuleSortingTest.kt`。
+
 ## 待办 / 需确认项
 
 - [ ] **R8 混淆与资源裁剪真机验证**（`app/build.gradle.kts` 当前保持 `isMinifyEnabled = false` / `isShrinkResources = false`；开启前需在真机上完整验证 JNI、Shizuku、RootService 反射与序列化流程）。

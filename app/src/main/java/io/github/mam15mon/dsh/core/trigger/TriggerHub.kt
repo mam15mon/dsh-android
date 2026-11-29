@@ -34,6 +34,7 @@ import io.github.mam15mon.dsh.core.capability.ShellGate
 import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.RuleEntity
 import io.github.mam15mon.dsh.core.data.RuleRunEntity
+import io.github.mam15mon.dsh.core.data.SessionDao
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.model.AUTO_SESSION_PREFIX
 import io.github.mam15mon.dsh.core.model.Condition
@@ -89,6 +90,7 @@ import kotlin.math.roundToLong
 class TriggerHub @Inject constructor(
     @ApplicationContext private val context: Context,
     private val rules: RuleDao,
+    private val sessionDao: SessionDao,
     private val capabilities: CapabilityHub,
     private val sessions: dagger.Lazy<SessionStore>,
     private val settings: SettingsRepository,
@@ -101,6 +103,7 @@ class TriggerHub @Inject constructor(
     private val activeStepJobs = ConcurrentHashMap<Long, Job>()
     private val ruleExecLocks = ConcurrentHashMap<Long, Mutex>()
     private val stateStore = RoutineStateStore(context)
+    private val createLock = Mutex()
     private val syncLock = Mutex()
     @Volatile private var cache: List<Pair<RuleEntity, RuleSpec>> = emptyList()
 
@@ -111,7 +114,12 @@ class TriggerHub @Inject constructor(
 
     suspend fun create(spec: RuleSpec): Long {
         val normalized = validate(spec)
-        val id = rules.insert(RuleEntity(specJson = RpcJson.encodeToString(RuleSpec.serializer(), normalized)))
+        val encoded = RpcJson.encodeToString(RuleSpec.serializer(), normalized)
+        val id = createLock.withLock {
+            val used = (rules.allIds() + rules.runRuleIds() + sessionDao.usedRuleIds()).toHashSet()
+            val nextId = allocateNextRuleId(used)
+            rules.insert(RuleEntity(id = nextId, specJson = encoded))
+        }
         sync(); return id
     }
 
@@ -132,14 +140,37 @@ class TriggerHub @Inject constructor(
         rules.setEnabled(id, enabled)
         sync()
     }
+
     suspend fun delete(id: Long) {
         activeStepJobs.remove(id)?.cancel()
         stateStore.clearRule(id)
         runCatching { cancelAlarms(id); cancelGeofences(id) }
+        runCatching {
+            sessionDao.sessionIdsForRule(id).forEach { sid ->
+                sessionDao.deleteEvents(sid)
+                sessionDao.delete(sid)
+            }
+        }
         rules.deleteRuns(id)
         rules.delete(id)
         lastFired.remove(id)
         sync()
+    }
+
+    suspend fun togglePinned(id: Long) {
+        editSpec(id) { it.copy(pinned = !it.pinned) }
+    }
+
+    suspend fun saveSortOrders(orderedIds: List<Long>) {
+        var changed = false
+        orderedIds.forEachIndexed { idx, id ->
+            val row = rules.get(id) ?: return@forEachIndexed
+            val spec = decode(row) ?: return@forEachIndexed
+            if (spec.sortOrder == idx) return@forEachIndexed
+            val updated = RpcJson.encodeToString(RuleSpec.serializer(), spec.copy(sortOrder = idx))
+            if (rules.replaceSpec(id, row.specJson, updated) == 1) changed = true
+        }
+        if (changed) sync()
     }
 
     fun editableTools(): List<String> = capabilities.allTools.keys.sorted()
