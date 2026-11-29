@@ -52,9 +52,9 @@ fun validateRule(spec: RuleSpec, knownTools: Set<String>, now: Long = System.cur
     fun validateTrigger(raw: Trigger, prefix: String): Trigger = when (raw) {
         is Trigger.Time -> {
             val set = listOfNotNull(raw.at, raw.everyMinutes, raw.onceAtEpochMs).size
-            if (set != 1) p += "$prefix time trigger needs exactly one of \"at\" (HH:mm), \"everyMinutes\" (>=15) or \"onceAtEpochMs\""
+            if (set != 1) p += "$prefix time trigger needs exactly one of \"at\" (HH:mm), \"everyMinutes\" (>=${RuleSpec.MIN_EVERY_MINUTES}) or \"onceAtEpochMs\""
             days("$prefix.days", raw.days)
-            if (raw.everyMinutes != null && raw.everyMinutes < 15) p += "$prefix.everyMinutes must be at least 15 (Android limits background alarms), got ${raw.everyMinutes}"
+            if (raw.everyMinutes != null && raw.everyMinutes < RuleSpec.MIN_EVERY_MINUTES) p += "$prefix.everyMinutes must be at least ${RuleSpec.MIN_EVERY_MINUTES}, got ${raw.everyMinutes}"
             if (raw.onceAtEpochMs != null && raw.onceAtEpochMs <= now) p += "$prefix.onceAtEpochMs is in the past"
             if (raw.days.isNotEmpty() && raw.at == null) p += "$prefix \"days\" only applies together with \"at\""
             val normalizedAt = time("$prefix.at", raw.at)
@@ -232,7 +232,8 @@ fun validateRule(spec: RuleSpec, knownTools: Set<String>, now: Long = System.cur
     if (spec.endSteps.isNotEmpty()) {
         validateSteps(spec.endSteps, "endSteps")
     }
-    if (spec.cooldownSeconds !in 0..86_400) p += "cooldownSeconds must be 0..86400, got ${spec.cooldownSeconds}"
+    if (spec.cooldownSeconds !in 0..RuleSpec.MAX_COOLDOWN_SECONDS) p += "cooldownSeconds must be 0..${RuleSpec.MAX_COOLDOWN_SECONDS}, got ${spec.cooldownSeconds}"
+    if (spec.dailyLimit < 0) p += "dailyLimit must be >= 0 (0 = unlimited), got ${spec.dailyLimit}"
     val normalizedWorkspace = spec.workspace?.let { raw ->
         if (raw.isEmpty()) "" else {
             val ws = raw.trim().trimEnd('/').ifEmpty { "/" }

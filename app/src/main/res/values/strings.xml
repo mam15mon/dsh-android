@@ -435,6 +435,20 @@
     <string name="rule_last_trigger">上次触发</string>
     <string name="rule_allowed_tools">无人值守时允许的工具</string>
     <string name="rule_recent_runs">最近运行</string>
+    <string name="rule_limits">运行频率</string>
+    <string name="rule_interval">间隔</string>
+    <string name="rule_interval_value">每 %d 分钟</string>
+    <string name="rule_interval_hint">单位：分钟，至少 1。少于 15 分钟时需要授予“闹钟和提醒”权限才能准时；手机熄屏静置（深度休眠）时，系统仍可能把几次运行合并、推迟。</string>
+    <string name="rule_cooldown">冷却时间</string>
+    <string name="rule_cooldown_value">%d 秒</string>
+    <string name="rule_cooldown_none">无</string>
+    <string name="rule_cooldown_hint">单位：秒，0 表示不冷却。每次运行开始后，这段时间内的同类事件会被忽略（一条消息常带来好几次通知，避免重复运行）。群聊自动回复等需要快速响应的场景可设为 1–5 秒。</string>
+    <string name="rule_daily_limit">每日上限</string>
+    <string name="rule_daily_limit_value">%d 次</string>
+    <string name="rule_unlimited">不限</string>
+    <string name="rule_daily_limit_hint">任意 24 小时内最多运行几次，0 表示不限。智能体运行越频繁，消耗的 token 越多。</string>
+    <string name="rule_overlap_note">同一条规则不会同时运行两次：上一次还在运行时到达的事件，会合并到它结束后的下一次运行里。</string>
+    <string name="rule_limit_invalid">请输入 %1$d–%2$d 之间的整数</string>
     <string name="rule_no_runs">暂无运行记录</string>
     <string name="open_session">打开会话</string>
     <string name="delete_rule">删除自动化任务</string>
@@ -444,7 +458,6 @@
     <string name="rule_templates_subtitle">选一个高频场景，直接让智能体帮你生成并微调</string>
     <string name="rule_next_fire">下次 · %1$s</string>
     <string name="rule_next_trigger">下次预计触发</string>
-    <string name="rule_cooldown">触发冷却</string>
     <string name="rule_cooldown_seconds">%1$d 秒</string>
     <string name="rule_notify_setting">完成提醒</string>
     <string name="rule_notify_on">成功与失败都提醒</string>
@@ -464,7 +477,7 @@
     <string name="rule_manual_badge">手动运行</string>
     <string name="rule_name_label">任务名称</string>
     <string name="rule_time_at_label">触发时间（24 小时制 HH:mm）</string>
-    <string name="rule_interval_label">重复间隔分钟（≥ 15）</string>
+    <string name="rule_interval_label">重复间隔分钟（≥ 1）</string>
     <string name="rule_keyword_label">通知关键词（留空不限）</string>
     <string name="rule_prompt_label">智能体指令</string>
     <string name="rule_cooldown_label">触发防抖冷却秒数（0–86400）</string>

@@ -279,6 +279,7 @@ fun RuleEditorScreen(
     var endSteps by remember { mutableStateOf<List<Step>>(emptyList()) }
     var allowedTools by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cooldownText by remember { mutableStateOf("60") }
+    var dailyLimitText by remember { mutableStateOf("50") }
     var notifyOnSuccess by remember { mutableStateOf(true) }
     var modelProvider by remember { mutableStateOf<String?>(null) }
     var modelId by remember { mutableStateOf<String?>(null) }
@@ -304,6 +305,7 @@ fun RuleEditorScreen(
             endSteps = seedSpec.endSteps
             allowedTools = seedSpec.allowedTools.toSet()
             cooldownText = seedSpec.cooldownSeconds.toString()
+            dailyLimitText = seedSpec.dailyLimit.toString()
             notifyOnSuccess = seedSpec.notifyOnSuccess
             modelProvider = seedSpec.modelProvider
             modelId = seedSpec.modelId
@@ -332,6 +334,11 @@ fun RuleEditorScreen(
             error = if (zh) "冷却秒数必须是数字（0–86400）" else "Cooldown must be a number (0–86400)"
             return
         }
+        val dailyLimit = dailyLimitText.trim().toIntOrNull()
+        if (dailyLimit == null || dailyLimit < 0) {
+            error = if (zh) "每日上限必须是大于等于 0 的整数（0 表示不限）" else "Daily limit must be 0 or greater (0 = unlimited)"
+            return
+        }
         val action = if (useSteps) RuleAction.Steps(steps) else RuleAction.Agent(prompt.trim())
         val stepAllowed = (if (useSteps) steps else emptyList()).map { it.tool }.filter { it !in BUILTIN_STEP_TOOLS }.distinct()
         val spec = RuleSpec(
@@ -341,6 +348,7 @@ fun RuleEditorScreen(
             action = action,
             allowedTools = if (useSteps) stepAllowed else allowedTools.sorted(),
             cooldownSeconds = cooldown,
+            dailyLimit = dailyLimit,
             notifyOnSuccess = notifyOnSuccess,
             modelProvider = if (useSteps) null else modelProvider,
             modelId = if (useSteps) null else modelId,
@@ -575,6 +583,9 @@ fun RuleEditorScreen(
                     if (!allManual) {
                         Text(stringResource(R.string.rule_cooldown_label), style = DshType.xs13m, color = c.labelSecondary)
                         DInput(cooldownText, { cooldownText = it }, keyboardType = KeyboardType.Number, minHeight = 36.dp)
+                        Text(stringResource(R.string.rule_daily_limit), style = DshType.xs13m, color = c.labelSecondary)
+                        DInput(dailyLimitText, { dailyLimitText = it }, keyboardType = KeyboardType.Number, minHeight = 36.dp, placeholder = "50")
+                        Text(stringResource(R.string.rule_daily_limit_hint), style = DshType.xxs12, color = c.labelTertiary)
                     }
                     SettingsRow(
                         title = stringResource(R.string.rule_notify_switch),
@@ -765,8 +776,8 @@ private fun TriggerEditDialog(
                     )
                     TriggerKind.TimeEvery -> {
                         val m = everyText.trim().toIntOrNull()
-                        if (m == null || m < 15) {
-                            err = if (zh) "间隔至少 15 分钟" else "Interval must be at least 15 minutes"; null
+                        if (m == null || m < RuleSpec.MIN_EVERY_MINUTES) {
+                            err = if (zh) "间隔至少 ${RuleSpec.MIN_EVERY_MINUTES} 分钟" else "Interval must be at least ${RuleSpec.MIN_EVERY_MINUTES} minute(s)"; null
                         } else Trigger.Time(everyMinutes = m)
                     }
                     TriggerKind.Manual -> Trigger.Manual

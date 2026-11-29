@@ -235,7 +235,7 @@ object RuleMatcher {
         t.everyMinutes?.let { m ->
             // Anchored to the last run (or creation), so re-syncing on every app start or edit does not
             // keep pushing the next run into the future. A missed run fires a minute from now.
-            val period = m.coerceAtLeast(15) * 60_000L
+            val period = m.coerceAtLeast(RuleSpec.MIN_EVERY_MINUTES) * 60_000L
             val anchor = lastFiredAt ?: createdAt
             val due = anchor + period
             return if (due > nowMs) due else nowMs + 60_000L

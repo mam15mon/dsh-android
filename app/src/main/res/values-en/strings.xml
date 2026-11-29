@@ -435,6 +435,20 @@
     <string name="rule_last_trigger">Last triggered</string>
     <string name="rule_allowed_tools">Tools allowed unattended</string>
     <string name="rule_recent_runs">Recent runs</string>
+    <string name="rule_limits">Run limits</string>
+    <string name="rule_interval">Interval</string>
+    <string name="rule_interval_value">Every %d min</string>
+    <string name="rule_interval_hint">In minutes, at least 1. Below 15 minutes it is only on time with the "Alarms &amp; reminders" permission, and while the phone sleeps (screen off, not moving) Android may still batch runs into fewer, later ones.</string>
+    <string name="rule_cooldown">Cooldown</string>
+    <string name="rule_cooldown_value">%d s</string>
+    <string name="rule_cooldown_none">None</string>
+    <string name="rule_cooldown_hint">In seconds, 0 = none. After a run starts, matching events within this time are ignored (one message often posts several notifications; this keeps it from running twice). For fast reactions such as a group-chat auto-reply, use 1–5 seconds.</string>
+    <string name="rule_daily_limit">Daily limit</string>
+    <string name="rule_daily_limit_value">%d runs</string>
+    <string name="rule_unlimited">Unlimited</string>
+    <string name="rule_daily_limit_hint">Most runs in any 24 hours, 0 = unlimited. More frequent agent runs use more tokens.</string>
+    <string name="rule_overlap_note">A rule never runs twice at once: events that arrive while it is still running are merged into one run right after it.</string>
+    <string name="rule_limit_invalid">Enter a whole number from %1$d to %2$d</string>
     <string name="rule_no_runs">No runs yet</string>
     <string name="open_session">Open session</string>
     <string name="delete_rule">Delete automation</string>
@@ -444,7 +458,6 @@
     <string name="rule_templates_subtitle">Pick a common scenario to create with the agent</string>
     <string name="rule_next_fire">Next · %1$s</string>
     <string name="rule_next_trigger">Next run</string>
-    <string name="rule_cooldown">Cooldown</string>
     <string name="rule_cooldown_seconds">%1$d s</string>
     <string name="rule_notify_setting">Completion notice</string>
     <string name="rule_notify_on">Notify on success and failure</string>
@@ -464,7 +477,7 @@
     <string name="rule_manual_badge">Manual</string>
     <string name="rule_name_label">Name</string>
     <string name="rule_time_at_label">Trigger time (24h HH:mm)</string>
-    <string name="rule_interval_label">Interval in minutes (≥ 15)</string>
+    <string name="rule_interval_label">Interval in minutes (≥ 1)</string>
     <string name="rule_keyword_label">Notification keyword (optional)</string>
     <string name="rule_prompt_label">Agent prompt</string>
     <string name="rule_cooldown_label">Cooldown in seconds (0–86400)</string>
