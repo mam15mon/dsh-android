@@ -127,6 +127,15 @@
     <string name="close">关闭</string>
     <string name="current_page">当前页面：%1$s</string>
     <string name="think">思考</string>
+    <string name="translation_translate">翻译</string>
+    <string name="translation_running">正在翻译…</string>
+    <string name="translation_label">译文（机器翻译）</string>
+    <string name="translation_hide">隐藏译文</string>
+    <string name="translation_show">显示译文</string>
+    <string name="translation_err_unreachable">连不上翻译服务（必应 / 谷歌翻译），请检查网络后重试</string>
+    <string name="translation_err_response">翻译服务返回了无法识别的结果，请稍后重试</string>
+    <string name="translation_err_engine">智能体引擎未就绪，暂时无法翻译</string>
+    <string name="translation_err_other">翻译失败：%1$s</string>
     <string name="inspect">查看</string>
     <string name="copied">已复制</string>
     <string name="screenshot">截图</string>
@@ -1095,4 +1104,25 @@
     <string name="ds_prices">模型价格</string>
     <string name="ds_prices_unset">未设置</string>
     <string name="ds_prices_desc">用于估算对话花费（对话里的“用量”），按官方价格页填写即可；不影响请求，也不会按余额扣费核对。</string>
+
+    <!-- 编辑 / 重试 / 分叉 (#2) -->
+    <string name="msg_edit">编辑</string>
+    <string name="msg_retry">重试</string>
+    <string name="msg_fork">从这里分叉</string>
+    <string name="msg_retry_desc">在新版本里重新生成这条回复</string>
+    <string name="msg_edit_desc">修改后在新版本里重新发送</string>
+    <string name="msg_fork_desc">保留到这一轮为止，另开一个对话</string>
+    <string name="fork_busy">对话正在运行，先停止再编辑、重试或分叉</string>
+    <string name="fork_failed">没能创建新对话：%1$s</string>
+    <string name="fork_title">%1$s（分支）</string>
+    <string name="edit_banner">编辑消息</string>
+    <string name="edit_banner_hint">发送后在新版本里继续，原对话保留</string>
+    <string name="edit_cancel">取消编辑</string>
+    <string name="edit_kept">原有附件 %1$d 个</string>
+    <string name="lineage_edit">这是编辑后重新发送的版本</string>
+    <string name="lineage_retry">这是重新生成的版本</string>
+    <string name="lineage_fork">分叉自「%1$s」</string>
+    <string name="lineage_open_source">查看原对话</string>
+    <string name="lineage_newer">这个对话有更新的版本</string>
+    <string name="lineage_open_newer">查看新版本</string>
 </resources>

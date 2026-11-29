@@ -30,6 +30,7 @@ import { checkCommand, isReadOnlyCommand, refusalText } from './hardline.js'
 import { setupExperience } from './experience.js'
 import { setupContinuation } from './continuation.js'
 import { setupSessionModel } from './session-model.js'
+import { setupSessionFork } from './session-fork.js'
 
 export { checkCommand, isReadOnlyCommand, refusalText } from './hardline.js'
 
@@ -400,6 +401,8 @@ export function apply(ctx, config = {}) {
   ctx.on('sdk-extensions/resolve', method => methods.get(method))
   // ── 8. per-conversation model (#53) ─────────────────────────────────────────
   setupSessionModel(ctx)
+  // ── 9. edit / retry / fork a conversation (#2) ──────────────────────────────
+  setupSessionFork(ctx)
 
   // ── 1. Hardline floor ──────────────────────────────────────────────────────
   const shellCommand = exec => {

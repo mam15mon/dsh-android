@@ -12,6 +12,8 @@
     "./experience": "./experience.js",
     "./continuation": "./continuation.js",
     "./session-model": "./session-model.js",
+    "./session-fork": "./session-fork.js",
+    "./translate": "./translate.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -20,6 +22,8 @@
     "experience.js",
     "continuation.js",
     "session-model.js",
+    "session-fork.js",
+    "translate.js",
     "package.json"
   ],
   "engines": {

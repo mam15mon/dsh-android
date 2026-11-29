@@ -127,6 +127,15 @@
     <string name="close">Close</string>
     <string name="current_page">Current page: %1$s</string>
     <string name="think">Think</string>
+    <string name="translation_translate">Translate</string>
+    <string name="translation_running">Translating…</string>
+    <string name="translation_label">Translation (machine)</string>
+    <string name="translation_hide">Hide translation</string>
+    <string name="translation_show">Show translation</string>
+    <string name="translation_err_unreachable">Couldn\'t reach the translation service (Bing / Google Translate). Check your network and try again.</string>
+    <string name="translation_err_response">The translation service sent an answer that couldn\'t be read. Try again later.</string>
+    <string name="translation_err_engine">The agent engine isn\'t ready, so this can\'t be translated right now.</string>
+    <string name="translation_err_other">Translation failed: %1$s</string>
     <string name="inspect">Inspect</string>
     <string name="copied">Copied</string>
     <string name="screenshot">Screenshot</string>
@@ -1097,4 +1106,25 @@
     <string name="ds_prices">Model prices</string>
     <string name="ds_prices_unset">Not set</string>
     <string name="ds_prices_desc">For the conversation\'s cost estimate (Usage): copy them from the official pricing page. Requests are unchanged.</string>
+
+    <!-- 编辑 / 重试 / 分叉 (#2) -->
+    <string name="msg_edit">Edit</string>
+    <string name="msg_retry">Retry</string>
+    <string name="msg_fork">Fork from here</string>
+    <string name="msg_retry_desc">Regenerate this reply in a new version</string>
+    <string name="msg_edit_desc">Change it and send again in a new version</string>
+    <string name="msg_fork_desc">Keep everything up to this turn in a new conversation</string>
+    <string name="fork_busy">The conversation is running. Stop it before you edit, retry or fork.</string>
+    <string name="fork_failed">Could not create the new conversation: %1$s</string>
+    <string name="fork_title">%1$s (branch)</string>
+    <string name="edit_banner">Editing message</string>
+    <string name="edit_banner_hint">Sending continues in a new version; the original stays</string>
+    <string name="edit_cancel">Cancel editing</string>
+    <string name="edit_kept">%1$d original attachment(s)</string>
+    <string name="lineage_edit">This version was sent again after an edit</string>
+    <string name="lineage_retry">This version is a regenerated reply</string>
+    <string name="lineage_fork">Forked from “%1$s”</string>
+    <string name="lineage_open_source">Open the original</string>
+    <string name="lineage_newer">This conversation has a newer version</string>
+    <string name="lineage_open_newer">Open the newer version</string>
 </resources>
