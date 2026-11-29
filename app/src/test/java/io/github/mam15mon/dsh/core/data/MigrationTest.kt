@@ -160,7 +160,7 @@ class MigrationTest {
             c.exec("INSERT INTO events (sessionId, seq, type, json, time) VALUES ('s1', 0, 'user/message', '{}', 5)")
             Migrations.SQL_6_7.forEach { c.exec(it) }
             for (table in listOf("sessions", "events", "rules", "rule_runs", "usage"))
-                assertEquals("table $table matches the v$DB_VERSION schema", expectedColumns(DB_VERSION, table), c.columns(table))
+                assertEquals("table $table matches the v7 schema", expectedColumns(7, table), c.columns(table))
             c.createStatement().use { st ->
                 st.executeQuery("SELECT title, workspace, forkOf, forkKind FROM sessions").use { rs ->
                     assertTrue(rs.next()); assertEquals("整理下载", rs.getString("title")); assertEquals("/sdcard/proj", rs.getString("workspace"))
@@ -172,10 +172,26 @@ class MigrationTest {
         }
     }
 
+    @Test fun `7 to 8 adds the remote host, unset (this phone) for every existing conversation`() {
+        create(7).use { c ->
+            c.exec("INSERT INTO sessions (id, title, createdAt, updatedAt, ruleId, running, parentId, pinned, archived, unread, preset, modeId, muted, modelProvider, modelId, modelEffort, workspace, forkOf, forkKind) " +
+                "VALUES ('s1', '整理下载', 1, 2, NULL, 0, NULL, 1, 0, 0, 'read-only', 'chat', 1, 'kimi', 'kimi-k3', NULL, '/sdcard/proj', NULL, NULL)")
+            Migrations.SQL_7_8.forEach { c.exec(it) }
+            for (table in listOf("sessions", "events", "rules", "rule_runs", "usage"))
+                assertEquals("table $table matches the v$DB_VERSION schema", expectedColumns(DB_VERSION, table), c.columns(table))
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT title, modelId, hostId FROM sessions").use { rs ->
+                    assertTrue(rs.next()); assertEquals("整理下载", rs.getString("title")); assertEquals("kimi-k3", rs.getString("modelId")); assertNull(rs.getString("hostId"))
+                }
+            }
+            c.exec("UPDATE sessions SET hostId = 'a1b2c3d4' WHERE id = 's1'")
+        }
+    }
+
     @Test fun `a fresh database has the same tables as a migrated one`() {
         create(DB_VERSION).use { fresh ->
             create(2).use { migrated ->
-                (Migrations.SQL_2_3 + Migrations.SQL_3_4 + Migrations.SQL_4_5 + Migrations.SQL_5_6 + Migrations.SQL_6_7).forEach { migrated.exec(it) }
+                (Migrations.SQL_2_3 + Migrations.SQL_3_4 + Migrations.SQL_4_5 + Migrations.SQL_5_6 + Migrations.SQL_6_7 + Migrations.SQL_7_8).forEach { migrated.exec(it) }
                 for (table in listOf("sessions", "events", "rules", "rule_runs", "usage")) assertEquals(table, fresh.columns(table), migrated.columns(table))
             }
         }

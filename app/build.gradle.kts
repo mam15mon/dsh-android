@@ -80,6 +80,8 @@ android {
             // require-builtin is replaced by --expose-internals (js/patches/02); never ship the old addon.
             excludes += "**/libdsh_require_builtin.so"
         }
+        // Apache MINA SSHD (#51): both jars ship the same Maven dependency listing.
+        resources { excludes += "META-INF/DEPENDENCIES" }
     }
 }
 
@@ -134,4 +136,8 @@ dependencies {
     implementation(libs.pdfbox.android) { exclude(group = "org.bouncycastle") }
     // Offline text recognition (Chinese + Latin, bundled model) for custom-drawn screens without readable nodes.
     implementation(libs.mlkit.text.chinese)
+    // Remote mode (#51): SSH client (Apache-2.0) + Ed25519 (CC0); ~2.3 MB, avoids BouncyCastle (~8 MB).
+    // Apache HttpClient / slf4j-jcl are optional in sshd and unused on Android; jcl-over-slf4j collides if pulled in.
+    implementation(libs.sshd.core) { exclude(group = "org.slf4j", module = "jcl-over-slf4j") }
+    implementation(libs.eddsa)
 }

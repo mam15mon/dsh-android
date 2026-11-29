@@ -420,6 +420,7 @@ private fun ErrorRow(e: TurnError, onRetry: (TurnError) -> Unit, onOpenSettings:
         e.kind == io.github.mam15mon.dsh.core.session.WORKDIR_ERROR -> stringResource(R.string.workdir_err_title)
         e.kind == "engine" -> stringResource(R.string.err_engine_title)
         e.kind == "engine_lost" -> stringResource(R.string.err_engine_lost_title)
+        e.kind == io.github.mam15mon.dsh.core.remote.RemoteErrors.KIND -> stringResource(R.string.remote_error_title)
         else -> stringResource(R.string.turn_error_title)
     }
     val message = when {
@@ -463,6 +464,11 @@ private fun ErrorRow(e: TurnError, onRetry: (TurnError) -> Unit, onOpenSettings:
                         if (grantAccess != null && e.code == io.github.mam15mon.dsh.core.platform.Workspace.Unavailable.NeedsAllFilesAccess.name)
                             DButton(stringResource(R.string.go_grant), { grantAccess() }, size = BtnSize.Sm)
                         DButton(stringResource(R.string.retry), { onRetry(e) }, size = BtnSize.Sm, variant = BtnVariant.Outline, icon = R.drawable.dsw_refresh_outline)
+                    }
+                    // Remote mode (#51): the computer could not be reached, refused us, or has no usable dsh.
+                    e.kind == io.github.mam15mon.dsh.core.remote.RemoteErrors.KIND -> {
+                        DButton(stringResource(R.string.retry), { onRetry(e) }, size = BtnSize.Sm, icon = R.drawable.dsw_refresh_outline)
+                        DButton(stringResource(R.string.remote_open_settings), { onOpenSettings("Remote") }, size = BtnSize.Sm, variant = BtnVariant.Outline)
                     }
                     e.kind == "engine" || e.kind == "engine_lost" -> {
                         DButton(stringResource(R.string.restart_engine_retry), { onRetry(e) }, size = BtnSize.Sm, icon = R.drawable.dsw_refresh_outline)

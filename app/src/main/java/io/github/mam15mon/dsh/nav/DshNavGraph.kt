@@ -95,6 +95,7 @@ fun NavGraphBuilder.dshGraph(nav: NavHostController, home: () -> HomeViewModel) 
         composable<ModeRoute> { e ->
             InSettings(nav, e) { ModeScreen(e.toRoute(), onBack = { nav.up(e) }, onReplace = { nav.replaceMode(it) }) }
         }
+        composable<RemoteHostRoute> { e -> InSettings(nav, e) { io.github.mam15mon.dsh.feature.settings.RemoteHostScreen(e.toRoute<RemoteHostRoute>().id, onBack = { nav.up(e) }) } }
         composable<CommandRuleEditRoute> { e ->
             val route = e.toRoute<CommandRuleEditRoute>()
             InSettings(nav, e) { CommandRuleEditor(route.id, route.baseRule, onBack = { nav.up(e) }, vm = hiltViewModel()) }
