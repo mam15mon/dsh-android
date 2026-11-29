@@ -34,7 +34,9 @@ import io.github.mam15mon.dsh.core.designsystem.LocalReducedMotion
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,8 +132,8 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
     val waitingOnUser = live.approval != null || live.question != null || live.permission != null || live.takeover != null
     val context = androidx.compose.ui.platform.LocalContext.current
     val rootVersion by NativeRoot.version.collectAsStateWithLifecycle()
-    val linkBase = remember(live.workspace, rootVersion) {
-        SessionWorkspaces.resolve(live.workspace, NativeRoot.selected(context), NativeRoot.enabled(context), java.io.File(context.filesDir, "home").path)
+    val linkBase = remember(live.workspace, conv.cwd, rootVersion) {
+        conv.cwd ?: SessionWorkspaces.resolve(live.workspace, NativeRoot.selected(context), NativeRoot.enabled(context), java.io.File(context.filesDir, "home").path)
     }
     CompositionLocalProvider(
         LocalReducedMotion provides (LocalReducedMotion.current || waitingOnUser),
@@ -155,14 +157,18 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
         }
         val agentDisplay by vm.agentDisplay.collectAsStateWithLifecycle()
         agentDisplay?.takeIf { live.running }?.let { AgentPreview(vm, it) }
+        // Each conversation's list position and tail-following outlive 轨迹 and switching away (#76).
+        val streams = rememberSaveableStateHolder()
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AnimatedContent(Triple(view, empty, live.sessionId), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "pane") { (v, isEmpty, _) ->
+            AnimatedContent(Triple(view, empty, live.sessionId), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "pane") { (v, isEmpty, sid) ->
                 when {
                     v == SessionView.Trajectory -> TrajectoryView(vm)
                     isEmpty -> EmptyHero(vm, composer, settings, live, conv, onAutomation, onSettings)
-                    // One list state per session (and per crossfading pane), so positions never leak across sessions.
-                    else -> ChatStream(conv, live, settings.workDetails, rememberLazyListState(), onInspect = vm::inspect, onRetry = vm::retry, onContinue = { vm.continueTask() }, onOpenSettings = { onSettings(it) }, modifier = Modifier.fillMaxSize(),
-                        actions = actions, lineage = lineage, onOpenSession = vm::open)
+                    // One list state per session, so positions never leak across sessions.
+                    else -> streams.SaveableStateProvider("chat/$sid") {
+                        ChatStream(conv, live, settings.workDetails, rememberLazyListState(), onInspect = vm::inspect, onRetry = vm::retry, onContinue = { vm.continueTask() }, onOpenSettings = { onSettings(it) }, modifier = Modifier.fillMaxSize(),
+                            actions = actions, lineage = lineage, onOpenSession = vm::open)
+                    }
                 }
             }
         }
@@ -228,6 +234,32 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
     }
     val modelChangePending by vm.modelChangePending.collectAsStateWithLifecycle()
     val model by vm.model.collectAsStateWithLifecycle()
+    // 工作目录 (#76, #92): a folder in DSH, or on shared storage (internal storage, SD card) with all-files access,
+    // picked in the system folder picker.
+    val workingDirectory by vm.workingDirectory.collectAsStateWithLifecycle()
+    val home = remember { io.github.mam15mon.dsh.core.platform.Workspace.home(context) }
+    val toast = { res: Int -> android.widget.Toast.makeText(context, res, android.widget.Toast.LENGTH_LONG).show() }
+    val applyFolder = { dir: java.io.File ->
+        // Unreadable even with access: e.g. another app's Android/data.
+        if (!dir.isDirectory || !dir.canRead()) toast(R.string.workdir_unreadable)
+        else vm.setWorkingDirectory(dir.path) { ok -> if (!ok) toast(R.string.workdir_failed) }
+    }
+    // A shared-storage folder waiting for all-files access (kept across the trip to the settings page).
+    var awaitingAccess by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val requestAccess = rememberAllFilesAccessRequest { granted ->
+        val path = awaitingAccess
+        if (granted && path != null) { awaitingAccess = null; applyFolder(java.io.File(path)) }
+    }
+    val pickFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        when (val picked = io.github.mam15mon.dsh.core.platform.Workspace.pickedDir(context, uri)) {
+            null -> toast(R.string.workdir_outside)
+            is io.github.mam15mon.dsh.core.platform.Workspace.PickedDir.Shared ->
+                if (io.github.mam15mon.dsh.core.capability.tools.hasAllFilesAccess(context)) applyFolder(picked.dir) else awaitingAccess = picked.dir.path
+            else -> applyFolder(picked.dir)
+        }
+    }
+    awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
     val send = {
         val text = prepare(composer.outgoingText(context))
         val images = composer.images.map { it.mime to it.base64 }
@@ -279,6 +311,11 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
                 onTrajectory = if (conv.isEmpty) null else ({ vm.view.value = SessionView.Trajectory }),
                 onUsage = if (usage.usage.isEmpty) null else ({ usageOpen = true }),
                 usageSummary = if (usage.usage.isEmpty) null else usageSummary(usage),
+                onWorkingDirectory = {
+                    runCatching { pickFolder.launch(io.github.mam15mon.dsh.core.platform.Workspace.pickerStart(context, workingDirectory)) }
+                        .onFailure { toast(R.string.workspace_no_files_app) }
+                },
+                workingDirectory = workingDirectory?.let { io.github.mam15mon.dsh.core.platform.Workspace.displayPath(home.path, it) },
                 onAutomation = onAutomation,
             ),
             showChips = showChips,

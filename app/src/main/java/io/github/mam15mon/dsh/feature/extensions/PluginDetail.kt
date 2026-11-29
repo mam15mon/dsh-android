@@ -228,7 +228,9 @@ fun MarketEntryPage(vm: ExtensionsViewModel, url: String, name: String, onInstal
         // Said before 安装, like the list's tag (the install sheet still offers 仍要安装).
         if (v?.compatibility?.compatible == false) Text(stringResource(R.string.ext_incompatible, e.title(lang), v.engines["dsh"] ?: "?",
             v.compatibility.runtimeVersion ?: list?.dshVersion?.ifBlank { null } ?: "?"), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), style = DshType.xs13, color = c.amber)
-        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+        val webOnly = e?.webOnly
+        if (webOnly != null) Text(stringResource(R.string.ext_market_web_only_detail, webOnly.labels), Modifier.padding(16.dp), style = DshType.xs13, color = c.amber)
+        else Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
             DButton(stringResource(R.string.ext_install), { vm.install.start(v?.let { MarketIndex.installSpec(name, it) } ?: name) }, size = BtnSize.Sm)
         }
     }

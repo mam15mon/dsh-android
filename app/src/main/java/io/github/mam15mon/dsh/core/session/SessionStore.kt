@@ -25,10 +25,12 @@ import io.github.mam15mon.dsh.core.model.PermissionPreset
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.ruleIdOfSession
+import io.github.mam15mon.dsh.core.capability.tools.hasAllFilesAccess
 import io.github.mam15mon.dsh.core.platform.AppVisibility
 import io.github.mam15mon.dsh.core.platform.Connectivity
 import io.github.mam15mon.dsh.core.platform.DeferredRuns
 import io.github.mam15mon.dsh.core.platform.Notifications
+import io.github.mam15mon.dsh.core.platform.Workspace
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -114,6 +116,9 @@ class SessionStore @Inject constructor(
     private val sessionGrants = ConcurrentHashMap<String, MutableSet<String>>()
     /** sessionId -> engine generation it was last resumed/created in. */
     private val resumedIn = ConcurrentHashMap<String, Int>()
+    /** 工作目录 chosen for conversations that have not reached the engine yet (#76); sent before their first prompt. */
+    private val _pendingWorkingDirectories = MutableStateFlow<Map<String, String>>(emptyMap())
+    val pendingWorkingDirectories: StateFlow<Map<String, String>> = _pendingWorkingDirectories
     private val logSeqs = LogSeqs()
     private val localSeq = AtomicLong(-System.currentTimeMillis())
     /** Prompt attempts per session; an `app/error` is reported once per attempt (see [appendLocal]). */
@@ -361,6 +366,13 @@ class SessionStore @Inject constructor(
             fail(sessionId, "engine", context.getString(R.string.err_engine_crash_loop), null, retryText)
             return
         }
+        // Checked before the engine sees the prompt (#92): dsh would move an unreachable working directory back
+        // to home for good, and the user's choice would be lost with a missing permission or SD card (non-Root).
+        if (!io.github.mam15mon.dsh.nativeextra.NativeRoot.enabled(context)) workingDirectoryProblem(sessionId)?.let { (path, why) ->
+            val message = context.getString(if (why == Workspace.Unavailable.NeedsAllFilesAccess) R.string.workdir_err_access else R.string.workdir_err_missing, path)
+            fail(sessionId, WORKDIR_ERROR, message, why.name, retryText)
+            return
+        }
         try {
             val model = runModel(sessionId)
             val sdk = engine.sdk(engine.sessionRoute(model))
@@ -428,16 +440,38 @@ class SessionStore @Inject constructor(
      * prompt in this generation instead of being marked resumed.
      */
     private suspend fun applyWorkspace(sdk: io.github.mam15mon.dsh.core.engine.JsonRpcPeer, sessionId: String) {
-        val home = java.io.File(context.filesDir, "home").path
+        val pending = _pendingWorkingDirectories.value[sessionId]
+        if (pending != null) {
+            runCatching {
+                sdk.request("session/working-directory/set", buildJsonObject {
+                    put("sessionId", sessionId)
+                    put("path", pending)
+                })
+            }.onSuccess { _pendingWorkingDirectories.update { it - sessionId } }
+                .onFailure { android.util.Log.w(TAG, "session/working-directory/set before the first prompt of $sessionId", it) }
+            return
+        }
+        val home = Workspace.home(context).path
         val current = flowOf(sessionId).value
         val defaultWorkspace = io.github.mam15mon.dsh.nativeextra.NativeRoot.selected(context)
         val target = SessionWorkspaces.resolve(current.workspace, defaultWorkspace, engine.isRootEngine, home)
-        if (target != home || current.workspace != null || defaultWorkspace.isNotEmpty() || current.events.any { it.seq >= 0 }) {
+        val lastLogged = current.events.lastOrNull { it.type == "working-directory/change" }?.data?.s("cwd")
+        if (lastLogged != target && (target != home || current.workspace != null || (engine.isRootEngine && defaultWorkspace.isNotEmpty()))) {
             sdk.request("session/working-directory/set", buildJsonObject {
                 put("sessionId", sessionId)
                 put("path", target)
             })
         }
+    }
+
+    /** The conversation's working directory (pending, logged, or persisted) when it cannot be used now, and why (#92). */
+    private suspend fun workingDirectoryProblem(sessionId: String): Pair<String, Workspace.Unavailable>? {
+        val current = flowOf(sessionId).value
+        val path = _pendingWorkingDirectories.value[sessionId]
+            ?: current.events.lastOrNull { it.type == "working-directory/change" }?.data?.s("cwd")
+            ?: current.workspace?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return Workspace.unavailable(path, hasAllFilesAccess(context)) { java.io.File(it).isDirectory }?.let { path to it }
     }
 
     private suspend fun resume(sdk: io.github.mam15mon.dsh.core.engine.JsonRpcPeer, sessionId: String): Boolean {
@@ -660,6 +694,7 @@ class SessionStore @Inject constructor(
             else -> path.trimEnd('/').ifEmpty { "/" }
         }
         android.util.Log.i(TAG, "session $sessionId workspace -> ${normalized ?: "<default>"}")
+        _pendingWorkingDirectories.update { it - sessionId }
         if (dao.get(sessionId) != null) dao.setWorkspace(sessionId, normalized)
         mutate(sessionId) { it.copy(workspace = normalized) }
         val sdk = engine.sdkIfReady()
@@ -667,6 +702,33 @@ class SessionStore @Inject constructor(
             runCatching { applyWorkspace(sdk, sessionId) }.onFailure { android.util.Log.w(TAG, "workspace switch of $sessionId failed", it) }
         }
     }
+
+    /**
+     * The conversation's working directory (#76/#92, 工作目录): dsh's per-session directory
+     * (`session/working-directory/set`), kept in both `sessions.workspace` and the session's log so
+     * later turns, engine restarts and app restarts keep it; the agent's `working_directory` tool changes
+     * the same one. A conversation the engine does not have yet gets it right before its first prompt.
+     */
+    suspend fun setWorkingDirectory(sessionId: String, path: String): Result<Unit> = runCatching {
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        if (flowOf(sessionId).value.events.none { it.seq >= 0 }) {
+            _pendingWorkingDirectories.update { it + (sessionId to normalized) }
+            if (dao.get(sessionId) != null) dao.setWorkspace(sessionId, normalized)
+            mutate(sessionId) { it.copy(workspace = normalized) }
+            return@runCatching
+        }
+        val sdk = engine.sdk(engine.sessionRoute(runModel(sessionId)))
+        engine.markSessionOpened()
+        val gen = engine.generation
+        if (resumedIn[sessionId] != gen) {
+            check(resume(sdk, sessionId)) { "session/resume failed" }
+            resumedIn[sessionId] = gen
+        }
+        sdk.request("session/working-directory/set", buildJsonObject { put("sessionId", sessionId); put("path", normalized) })
+        _pendingWorkingDirectories.update { it - sessionId }
+        if (dao.get(sessionId) != null) dao.setWorkspace(sessionId, normalized)
+        mutate(sessionId) { it.copy(workspace = normalized) }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; android.util.Log.w(TAG, "working directory of $sessionId", it) }.map { }
 
     suspend fun setModel(sessionId: String, m: SessionModel) {
         android.util.Log.i(TAG, "session $sessionId model -> $m")
@@ -1266,6 +1328,8 @@ class SessionStore @Inject constructor(
 
         /** Log-only records the phone UI never shows; they carry the whole prompt and tool schema. */
         val UNLOGGED = setOf("request/header", "request/context", "system/message", "developer/message", "session/end-seed",
+            // A web search's DeepSeek Messages request (dsh 0.2.2, #79); the web_search call and result show it.
+            "web/deepseek-search-llm-request",
             // plugin-mode's selection record; the session row already holds the mode.
             "plugin:android-mode/selected")
 

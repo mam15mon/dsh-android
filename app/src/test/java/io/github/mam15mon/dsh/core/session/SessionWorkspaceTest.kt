@@ -10,6 +10,8 @@ class SessionWorkspaceTest {
     @Test fun `resolve falls back to app home whenever root is disabled`() {
         assertEquals(home, SessionWorkspaces.resolve("/data/media/0/proj", "/data/media/0/other", rootEnabled = false, appHome = home))
         assertEquals(home, SessionWorkspaces.resolve(null, "/data/media/0/other", rootEnabled = false, appHome = home))
+        assertEquals("$home/blog", SessionWorkspaces.resolve("$home/blog", "", rootEnabled = false, appHome = home))
+        assertEquals("/storage/emulated/0/Projects", SessionWorkspaces.resolve("/storage/emulated/0/Projects", "", rootEnabled = false, appHome = home))
     }
 
     @Test fun `resolve honors explicit session workspace over global default`() {

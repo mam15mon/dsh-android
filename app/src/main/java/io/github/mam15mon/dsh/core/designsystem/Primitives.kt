@@ -15,6 +15,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -419,7 +421,10 @@ fun DDialog(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(title, style = DshType.l20, color = c.labelPrimary)
-            CompositionLocalProvider(LocalContentColor provides c.labelSecondary) { content() }
+            // Long content (e.g. the skills found in a repository, #76) scrolls between the fixed title and buttons.
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                CompositionLocalProvider(LocalContentColor provides c.labelSecondary) { content() }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), content = buttons)
         }
     }

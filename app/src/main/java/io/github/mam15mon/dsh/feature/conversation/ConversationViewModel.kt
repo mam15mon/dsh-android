@@ -197,6 +197,13 @@ open class ConversationController(
 
     fun inspect(callId: String) { view.value = SessionView.Trajectory; focusRecord.value = "k$callId" }
 
+    /** The conversation's working directory (#76/#92): pending pick, logged cwd, or persisted Root/session workspace; null = home. */
+    val workingDirectory: StateFlow<String?> = combine(currentId, conversation, live, store.pendingWorkingDirectories) { id, c, l, p ->
+        p[id] ?: c.cwd ?: l.workspace?.takeIf { it.isNotEmpty() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun setWorkingDirectory(path: String, onDone: (Boolean) -> Unit) = viewModelScope.launch { onDone(store.setWorkingDirectory(sessionId.value, path).isSuccess) }
+
     override fun onCleared() { store.setViewing(this, null) }
 }
 

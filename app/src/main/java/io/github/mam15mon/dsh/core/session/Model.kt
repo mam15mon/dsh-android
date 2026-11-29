@@ -186,12 +186,22 @@ data class SessionLive(
 /** What the sidebar status slot shows (dsh StateDot precedence). */
 enum class RowStatus { Approval, Question, Running, Idle }
 
-/** Resolves a conversation's effective working directory under Root or ordinary App identity. */
+/** Resolves a conversation's effective working directory under Root or ordinary App identity (#76/#92). */
 object SessionWorkspaces {
+    /** Under [appHome] ("DSH" root, #76) or shared storage (#92): reachable without Root. */
+    fun isUserReachable(path: String, appHome: String): Boolean {
+        val home = appHome.trimEnd('/')
+        val clean = path.trimEnd('/')
+        return clean == home || clean.startsWith("$home/") || io.github.mam15mon.dsh.core.platform.Workspace.onSharedStorage(path)
+    }
+
     fun resolve(sessionWorkspace: String?, defaultWorkspace: String, rootEnabled: Boolean, appHome: String): String {
+        if (sessionWorkspace != null) {
+            if (sessionWorkspace.isEmpty()) return appHome
+            return if (rootEnabled || isUserReachable(sessionWorkspace, appHome)) sessionWorkspace else appHome
+        }
         if (!rootEnabled) return appHome
-        val chosen = sessionWorkspace ?: defaultWorkspace
-        return chosen.ifEmpty { appHome }
+        return defaultWorkspace.ifEmpty { appHome }
     }
 
     fun initial(picked: String?, defaultWorkspace: String, rootEnabled: Boolean): String? = when {
