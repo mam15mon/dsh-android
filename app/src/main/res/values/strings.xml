@@ -21,6 +21,9 @@
     <string name="channel_tasks">任务结果</string>
     <string name="channel_attention">需要你处理</string>
     <string name="channel_monitor">后台监听</string>
+    <string name="notif_hide_channel">隐藏此通知</string>
+    <string name="notif_hide_ongoing_title">隐藏后台常驻通知</string>
+    <string name="notif_hide_ongoing_desc">在系统通知类别里关闭「后台监听 / Agent 引擎」显示即可清净，不影响后台运行与任务提醒</string>
     <string name="notif_approval_title">等待审批</string>
     <string name="notif_approval_text">智能体想使用 %1$s</string>
     <string name="notif_question_title">等待回答</string>
@@ -502,6 +505,9 @@
     <string name="rule_pin">置顶任务</string>
     <string name="rule_unpin">取消置顶</string>
     <string name="rule_section_disabled">已停用</string>
+    <string name="rule_pin_to_home">添加到桌面</string>
+    <string name="rule_pin_requested">已向系统桌面请求添加快捷方式</string>
+    <string name="rule_shortcut_started">已启动「%1$s」</string>
     <string name="set_general">通用</string>
     <string name="set_model">模型服务</string>
     <string name="set_agent">能力</string>

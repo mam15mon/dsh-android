@@ -1,3 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="shortcut_start_conversation">开始对话</string>
+    <string name="shortcut_voice_ask">语音提问</string>
+    <string name="shortcut_automations">自动化任务</string>
 </resources>

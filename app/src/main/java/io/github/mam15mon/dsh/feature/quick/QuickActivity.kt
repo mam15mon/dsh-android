@@ -212,6 +212,11 @@ class QuickActivity : ComponentActivity() {
     private fun handleIntent(i: Intent, freshPanel: Boolean, reopened: Boolean) {
         // The floating ball / capsule during a run started here: exactly that conversation (#39).
         i.getStringExtra(EXTRA_SESSION)?.let { id -> if (id != vm.id) vm.open(id); return }
+        if (i.action == ACTION_VOICE_ASK) {
+            freshSessionIfUsed()
+            listenRequest++
+            return
+        }
         if (i.getBooleanExtra(EXTRA_VOICE, false)) listenRequest++
         else if (i.getBooleanExtra(EXTRA_FROM_ASSIST, false)) lifecycleScope.launch { if (settingsRepo.current().voiceOnAssist) listenRequest++ }
         if (i.getBooleanExtra(EXTRA_SCREEN, false)) return attachScreen(reopened)
@@ -268,6 +273,7 @@ class QuickActivity : ComponentActivity() {
         const val EXTRA_SCREEN = "screen"
         /** Open listening (floating ball long-press). */
         const val EXTRA_VOICE = "voice"
+        const val ACTION_VOICE_ASK = "io.github.mam15mon.dsh.VOICE_ASK"
         const val ACTION_RUN_TASK = "io.github.mam15mon.dsh.RUN_TASK"
         const val EXTRA_TASK = "task"
         /** Open this panel conversation (the floating ball while a run started here goes on). */

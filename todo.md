@@ -77,6 +77,12 @@
 - [x] **准备并发布 DSH 安卓 0.5.7（`versionCode: 107`）**
   - 更新 `client.json`（`0.5.7` / `107`）、`README.md` 与 `docs/release-notes-0.5.7.md`，走 GitHub Actions `workflow_dispatch` 签发正式版并同步 `update/latest.json`。
 
+- [x] **常驻通知治理、长按快捷方式/桌面固定与编辑器可视化选择器**
+  - **常驻通知治理**：`Trigger.Call` 从 `RuleMonitorService` 迁移至静态清单接收器 `CallReceiver`（`android.intent.action.PHONE_STATE`），仅开来电/短信/定时/应用/通知/开机规则不再挂出后台监听常驻通知；`EngineService`、`FloatingBallService`、`RuleMonitorService` 统一隐藏时间戳、设最低优先级并附带「隐藏提示」直达系统对应通知渠道设置（`Notifications.openChannelSettings`），「设置 → 手机权限」新增「隐藏后台常驻通知」入口。
+  - **长按快捷入口与规则钉选桌面**：`shortcuts.xml` 从 1 项扩展至 3 项（「开始对话」「语音提问」「自动化任务」）；`AppShortcuts` 基于 `ShortcutManagerCompat` 动态同步最多 2 条置顶/手动规则并在 `RuleDetailScreen` 提供「添加到桌面」固定快捷方式；`ShortcutRunActivity` 校验每机随机令牌后静默触发并弹 Toast。
+  - **编辑器可视化选择器（`AutomationPickers.kt` / `RuleEditorScreen.kt`）**：为应用选择、通知、前台应用与启动应用补充带图标与搜索的已安装应用弹窗，并为 Wi‑Fi、蓝牙、地理围栏补充一键填入当前连接、已配对设备与当前位置按钮。
+  - **单测**：更新 `RuleMatcherTest.kt` 并新增 `AppShortcutsAndNotificationsTest.kt`。
+
 ## 待办 / 需确认项
 
 - [ ] **R8 混淆与资源裁剪真机验证**（`app/build.gradle.kts` 当前保持 `isMinifyEnabled = false` / `isShrinkResources = false`；开启前需在真机上完整验证 JNI、Shizuku、RootService 反射与序列化流程）。

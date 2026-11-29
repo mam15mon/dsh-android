@@ -219,6 +219,22 @@ class TriggerHub @Inject constructor(
         return fire(e, s, DeviceEvent.Manual(id), manual = true)
     }
 
+    /**
+     * Launcher shortcut entry point: runs agent automations in the foreground window so `EngineService`
+     * may start safely, while launching multi-step pipelines asynchronously to avoid blocking the UI.
+     */
+    suspend fun runFromShortcut(id: Long): Pair<String, ManualRunResult> {
+        val e = rules.get(id) ?: return "" to ManualRunResult(false, message = "Automation not found")
+        val s = decode(e) ?: return "" to ManualRunResult(false, message = "Invalid automation")
+        return when (s.action) {
+            is RuleAction.Agent -> s.name to fire(e, s, DeviceEvent.Manual(id), manual = true)
+            is RuleAction.Steps -> {
+                scope.launch { fire(e, s, DeviceEvent.Manual(id), manual = true) }
+                s.name to ManualRunResult(true, null, "started")
+            }
+        }
+    }
+
     fun nextFireAt(e: RuleEntity, s: RuleSpec, nowMs: Long = System.currentTimeMillis()): Long? {
         if (!e.enabled) return null
         return RuleMatcher.nextFire(s, e.createdAt, e.lastFiredAt, nowMs)
@@ -326,6 +342,11 @@ class TriggerHub @Inject constructor(
             .onFailure { Log.w(TAG, "geofence sync failed", it) }
         val mask = RuleMatcher.monitorMask(cache.map { it.second })
         runCatching { RuleMonitorService.setRunning(context, mask) }
+        val shortcutCandidates = all.mapNotNull { e ->
+            val s = decode(e) ?: return@mapNotNull null
+            if (e.enabled || s.allTriggers.all { it is Trigger.Manual }) e to s else null
+        }
+        AppShortcuts.syncDynamicShortcuts(context, shortcutCandidates)
     }
 
     /**

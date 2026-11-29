@@ -17,7 +17,6 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
-import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -38,10 +37,7 @@ class RuleMonitorService : Service() {
     private var stdMask = 0
     private var btRegistered = false
     private var wifiRegistered = false
-    private var callRegistered = false
     private var netRegistered = false
-    private var lastCallState = TelephonyManager.CALL_STATE_IDLE
-    private var lastCallNumber: String? = null
     private var lastNetType: String? = null
 
     private val receiver = object : BroadcastReceiver() {
@@ -69,46 +65,6 @@ class RuleMonitorService : Service() {
                 else -> return
             }
             TriggerEvents.emit(ev)
-        }
-    }
-
-    /** Phone state broadcasts come from the telephony stack; guarded by READ_PHONE_STATE. */
-    private val callReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            if (i.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
-            val stateStr = i.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-            @Suppress("DEPRECATION")
-            val num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.trim()?.takeIf { it.isNotEmpty() }
-            if (num != null) lastCallNumber = num
-            when (stateStr) {
-                TelephonyManager.EXTRA_STATE_RINGING -> {
-                    if (lastCallState != TelephonyManager.CALL_STATE_RINGING) {
-                        lastCallState = TelephonyManager.CALL_STATE_RINGING
-                        TriggerEvents.emit(DeviceEvent.Call("ringing", lastCallNumber))
-                    } else if (num != null) {
-                        TriggerEvents.emit(DeviceEvent.Call("ringing", num))
-                    }
-                }
-                TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                    if (lastCallState != TelephonyManager.CALL_STATE_OFFHOOK) {
-                        lastCallState = TelephonyManager.CALL_STATE_OFFHOOK
-                        TriggerEvents.emit(DeviceEvent.Call("answered", lastCallNumber))
-                    }
-                }
-                TelephonyManager.EXTRA_STATE_IDLE -> {
-                    when (lastCallState) {
-                        TelephonyManager.CALL_STATE_RINGING -> {
-                            TriggerEvents.emit(DeviceEvent.Call("missed", lastCallNumber))
-                            TriggerEvents.emit(DeviceEvent.Call("ended", lastCallNumber))
-                        }
-                        TelephonyManager.CALL_STATE_OFFHOOK -> {
-                            TriggerEvents.emit(DeviceEvent.Call("ended", lastCallNumber))
-                        }
-                    }
-                    lastCallState = TelephonyManager.CALL_STATE_IDLE
-                    lastCallNumber = null
-                }
-            }
         }
     }
 
@@ -189,7 +145,11 @@ class RuleMonitorService : Service() {
         running = true
         runCatching {
             startForeground(Notifications.ID_MONITOR, NotificationCompat.Builder(this, Notifications.CHANNEL_MONITOR)
-                .setSmallIcon(R.drawable.ic_stat_dsh).setContentTitle(getString(R.string.monitor_running)).setOngoing(true).setSilent(true).build(),
+                .setSmallIcon(R.drawable.ic_stat_dsh).setContentTitle(getString(R.string.monitor_running)).setOngoing(true).setSilent(true)
+                .setShowWhen(false).setPriority(NotificationCompat.PRIORITY_MIN)
+                .setContentIntent(Notifications.openAutomations(this))
+                .addAction(0, getString(R.string.notif_hide_channel), Notifications.openChannelSettings(this, Notifications.CHANNEL_MONITOR))
+                .build(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         }.onFailure { android.util.Log.w("RuleMonitorService", "startForeground refused", it); lastStartRefused = true; running = false; stopSelf(); return }
     }
@@ -270,21 +230,6 @@ class RuleMonitorService : Service() {
             }
         }
 
-        val wantCall = (mask and RuleMatcher.FLAG_CALL) != 0
-        if (wantCall != callRegistered) {
-            if (wantCall) {
-                lastCallState = TelephonyManager.CALL_STATE_IDLE
-                lastCallNumber = null
-                ContextCompat.registerReceiver(this, callReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED)
-                callRegistered = true
-            } else {
-                runCatching { unregisterReceiver(callReceiver) }
-                callRegistered = false
-                lastCallState = TelephonyManager.CALL_STATE_IDLE
-                lastCallNumber = null
-            }
-        }
-
         val wantNet = (mask and RuleMatcher.FLAG_NETWORK) != 0
         if (wantNet != netRegistered) {
             if (wantNet) {
@@ -308,12 +253,10 @@ class RuleMonitorService : Service() {
         if (stdMask != 0) runCatching { unregisterReceiver(receiver) }
         if (btRegistered) runCatching { unregisterReceiver(btReceiver) }
         if (wifiRegistered) runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
-        if (callRegistered) runCatching { unregisterReceiver(callReceiver) }
         if (netRegistered) runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(defaultNetCallback) }
         stdMask = 0
         btRegistered = false
         wifiRegistered = false
-        callRegistered = false
         netRegistered = false
         activeMask = 0
         super.onDestroy()

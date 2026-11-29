@@ -26,10 +26,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 internal data class RuleTemplate(
     val key: String,
@@ -704,7 +708,14 @@ private fun TriggerEditDialog(
     onConfirm: (Trigger) -> Unit,
 ) {
     val c = Dsh.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var kind by remember(initial) { mutableStateOf(initial?.let(::kindOf) ?: TriggerKind.TimeAt) }
+    var pickingApp by remember { mutableStateOf(false) }
+    var wifiHint by remember { mutableStateOf<String?>(null) }
+    var btDevices by remember { mutableStateOf<List<String>?>(null) }
+    var locatingGeo by remember { mutableStateOf(false) }
+    var geoAddr by remember { mutableStateOf<String?>(null) }
     var at by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.at ?: "08:00") }
     var endAt by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.endAt.orEmpty()) }
     var days by remember(initial) { mutableStateOf((initial as? Trigger.Time)?.days?.toSet() ?: emptySet()) }
@@ -881,7 +892,21 @@ private fun TriggerEditDialog(
                         FilterPill(if (zh) "连上 Wi‑Fi" else "Connected", wifiConn) { wifiConn = true }
                         FilterPill(if (zh) "断开 Wi‑Fi" else "Disconnected", !wifiConn) { wifiConn = false }
                     }
-                    DInput(wifiSsid, { wifiSsid = it }, placeholder = if (zh) "Wi‑Fi 名称 SSID（留空不限）" else "SSID (optional)", minHeight = 36.dp)
+                    DInput(wifiSsid, { wifiSsid = it; wifiHint = null }, placeholder = if (zh) "Wi‑Fi 名称 SSID（留空不限）" else "SSID (optional)", minHeight = 36.dp)
+                    DButton(
+                        text = if (zh) "填入当前 Wi‑Fi" else "Use current Wi‑Fi",
+                        onClick = {
+                            wifiHint = null
+                            when (val res = RuleDevicePickers.readCurrentWifi(context)) {
+                                is WifiReadResult.Connected -> wifiSsid = res.ssid
+                                WifiReadResult.ConnectedHidden -> wifiHint = if (zh) "已连接 Wi‑Fi，但需授予精准和后台定位权限才能读取名称" else "Wi‑Fi name hidden without location permission"
+                                WifiReadResult.NotConnected -> wifiHint = if (zh) "当前未连接 Wi‑Fi" else "Not connected to Wi‑Fi"
+                            }
+                        },
+                        variant = BtnVariant.Outline,
+                        size = BtnSize.Sm,
+                    )
+                    wifiHint?.let { Text(it, style = DshType.xxs12, color = c.warn) }
                 }
                 TriggerKind.Bluetooth -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -889,6 +914,29 @@ private fun TriggerEditDialog(
                         FilterPill(if (zh) "蓝牙断开" else "Disconnected", !btConn) { btConn = false }
                     }
                     DInput(btName, { btName = it }, placeholder = if (zh) "设备名称关键字（留空不限）" else "Device name (optional)", minHeight = 36.dp)
+                    DButton(
+                        text = if (zh) "选择已配对设备" else "Pick paired device",
+                        onClick = {
+                            err = null
+                            when (val res = RuleDevicePickers.readPairedBluetooth(context)) {
+                                is BtReadResult.Ok -> {
+                                    btDevices = res.names
+                                    if (res.names.isEmpty()) err = if (zh) "没有已配对的蓝牙设备" else "No paired Bluetooth devices"
+                                }
+                                BtReadResult.PermissionMissing -> err = if (zh) "请先授予「附近设备（蓝牙）」权限" else "Grant Nearby devices (Bluetooth) permission first"
+                                BtReadResult.Unavailable -> err = if (zh) "当前无法读取蓝牙适配器" else "Bluetooth adapter unavailable"
+                            }
+                        },
+                        variant = BtnVariant.Outline,
+                        size = BtnSize.Sm,
+                    )
+                    btDevices?.takeIf { it.isNotEmpty() }?.let { list ->
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            list.forEach { dev ->
+                                FilterPill(dev, btName == dev) { btName = dev }
+                            }
+                        }
+                    }
                 }
                 TriggerKind.Network -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterPill("Wi‑Fi", netType == "wifi") { netType = "wifi" }
@@ -920,16 +968,46 @@ private fun TriggerEditDialog(
                 )
                 TriggerKind.Notification -> {
                     DInput(notifPkg, { notifPkg = it }, placeholder = if (zh) "应用包名（留空匹配所有 App）" else "Package name (optional)", minHeight = 36.dp)
+                    DButton(if (zh) "选择应用" else "Pick app", { pickingApp = true }, variant = BtnVariant.Outline, size = BtnSize.Sm)
                     DInput(notifKey, { notifKey = it }, placeholder = if (zh) "必须包含的关键词（可选）" else "Must contain keyword (optional)", minHeight = 36.dp)
                     DInput(notifEx, { notifEx = it }, placeholder = if (zh) "排除包含此词的通知（可选）" else "Exclude keyword (optional)", minHeight = 36.dp)
                 }
-                TriggerKind.AppOpened, TriggerKind.AppClosed ->
+                TriggerKind.AppOpened, TriggerKind.AppClosed -> {
                     DInput(appPkg, { appPkg = it }, placeholder = if (zh) "应用包名，如 com.tencent.mm" else "Package name, e.g. com.example.app", minHeight = 36.dp)
+                    DButton(if (zh) "选择应用" else "Pick app", { pickingApp = true }, variant = BtnVariant.Outline, size = BtnSize.Sm)
+                }
                 TriggerKind.Geofence -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterPill(if (zh) "到达地点" else "Enter", geoEnter) { geoEnter = true }
                         FilterPill(if (zh) "离开地点" else "Exit", !geoEnter) { geoEnter = false }
                     }
+                    DButton(
+                        text = if (locatingGeo) (if (zh) "正在定位…" else "Locating…") else (if (zh) "使用当前位置" else "Use current location"),
+                        onClick = {
+                            if (locatingGeo) return@DButton
+                            err = null
+                            if (!RuleDevicePickers.hasLocationPermission(context)) {
+                                err = if (zh) "请先在「手机权限」授予精确位置权限" else "Grant location permission in Phone permissions first"
+                                return@DButton
+                            }
+                            locatingGeo = true
+                            scope.launch {
+                                val fix = RuleDevicePickers.fetchCurrentLocation(context)
+                                locatingGeo = false
+                                if (fix == null) {
+                                    err = if (zh) "未能获取当前位置，请确认定位开关已打开" else "Could not obtain current location"
+                                } else {
+                                    geoLat = String.format(Locale.US, "%.6f", fix.lat)
+                                    geoLng = String.format(Locale.US, "%.6f", fix.lng)
+                                    geoAddr = fix.address
+                                }
+                            }
+                        },
+                        enabled = !locatingGeo,
+                        variant = BtnVariant.Outline,
+                        size = BtnSize.Sm,
+                    )
+                    geoAddr?.let { Text(it, style = DshType.xxs12, color = c.labelSecondary) }
                     DInput(geoLat, { geoLat = it }, placeholder = if (zh) "纬度 (lat)" else "Latitude", keyboardType = KeyboardType.Decimal, minHeight = 36.dp)
                     DInput(geoLng, { geoLng = it }, placeholder = if (zh) "经度 (lng)" else "Longitude", keyboardType = KeyboardType.Decimal, minHeight = 36.dp)
                     DInput(geoRad, { geoRad = it }, placeholder = if (zh) "半径米（50–100000）" else "Radius m (50–100000)", keyboardType = KeyboardType.Number, minHeight = 36.dp)
@@ -937,6 +1015,18 @@ private fun TriggerEditDialog(
             }
             err?.let { Text(it, style = DshType.xs13, color = c.error) }
         }
+    }
+
+    if (pickingApp) {
+        RuleAppPickerDialog(
+            zh = zh,
+            onDismiss = { pickingApp = false },
+            onSelect = { pkg, _ ->
+                if (kind == TriggerKind.Notification) notifPkg = pkg else appPkg = pkg
+                pickingApp = false
+                err = null
+            },
+        )
     }
 }
 
@@ -968,7 +1058,10 @@ private fun ConditionEditDialog(
     onConfirm: (Condition) -> Unit,
 ) {
     val c = Dsh.colors
+    val context = LocalContext.current
     var kind by remember(initial) { mutableStateOf(initial?.let(::condKindOf) ?: CondKind.TimeRange) }
+    var pickingApp by remember { mutableStateOf(false) }
+    var wifiHint by remember { mutableStateOf<String?>(null) }
     var fromTime by remember(initial) { mutableStateOf((initial as? Condition.TimeRange)?.from ?: "09:00") }
     var toTime by remember(initial) { mutableStateOf((initial as? Condition.TimeRange)?.to ?: "18:00") }
     var days by remember(initial) { mutableStateOf((initial as? Condition.Days)?.days?.toSet() ?: setOf(1, 2, 3, 4, 5)) }
@@ -1063,7 +1156,21 @@ private fun ConditionEditDialog(
                         FilterPill(if (zh) "已连 Wi‑Fi" else "On Wi‑Fi", wifiConn) { wifiConn = true }
                         FilterPill(if (zh) "未连 Wi‑Fi" else "Off Wi‑Fi", !wifiConn) { wifiConn = false }
                     }
-                    DInput(wifiSsid, { wifiSsid = it }, placeholder = if (zh) "指定 SSID（留空匹配任意）" else "SSID (optional)", minHeight = 36.dp)
+                    DInput(wifiSsid, { wifiSsid = it; wifiHint = null }, placeholder = if (zh) "指定 SSID（留空匹配任意）" else "SSID (optional)", minHeight = 36.dp)
+                    DButton(
+                        text = if (zh) "填入当前 Wi‑Fi" else "Use current Wi‑Fi",
+                        onClick = {
+                            wifiHint = null
+                            when (val res = RuleDevicePickers.readCurrentWifi(context)) {
+                                is WifiReadResult.Connected -> wifiSsid = res.ssid
+                                WifiReadResult.ConnectedHidden -> wifiHint = if (zh) "已连接 Wi‑Fi，但需授予精准和后台定位权限才能读取名称" else "Wi‑Fi name hidden without location permission"
+                                WifiReadResult.NotConnected -> wifiHint = if (zh) "当前未连接 Wi‑Fi" else "Not connected to Wi‑Fi"
+                            }
+                        },
+                        variant = BtnVariant.Outline,
+                        size = BtnSize.Sm,
+                    )
+                    wifiHint?.let { Text(it, style = DshType.xxs12, color = c.warn) }
                 }
                 CondKind.Network -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterPill("Wi‑Fi", netType == "wifi") { netType = "wifi" }
@@ -1108,10 +1215,23 @@ private fun ConditionEditDialog(
                         FilterPill(if (zh) "排除该应用" else "Not in app", fgInvert) { fgInvert = true }
                     }
                     DInput(fgPkg, { fgPkg = it }, placeholder = if (zh) "应用包名，如 com.tencent.mm" else "Package name", minHeight = 36.dp)
+                    DButton(if (zh) "选择应用" else "Pick app", { pickingApp = true }, variant = BtnVariant.Outline, size = BtnSize.Sm)
                 }
             }
             err?.let { Text(it, style = DshType.xs13, color = c.error) }
         }
+    }
+
+    if (pickingApp) {
+        RuleAppPickerDialog(
+            zh = zh,
+            onDismiss = { pickingApp = false },
+            onSelect = { pkg, _ ->
+                fgPkg = pkg
+                pickingApp = false
+                err = null
+            },
+        )
     }
 }
 
@@ -1253,6 +1373,7 @@ private fun StepEditDialog(
         mutableStateOf(decoded)
     }
     var pickingStopCond by remember { mutableStateOf(false) }
+    var pickingApp by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
 
     val customStep = initial?.takeIf { StepKind.entries.none { k -> k.tool == it.tool } }
@@ -1508,8 +1629,10 @@ private fun StepEditDialog(
                         FilterPill(label, mediaAct == a) { mediaAct = a }
                     }
                 }
-                StepKind.AppLaunch ->
+                StepKind.AppLaunch -> {
                     DInput(launchPkg, { launchPkg = it }, placeholder = if (zh) "应用包名，如 com.netease.cloudmusic" else "Package name", minHeight = 36.dp)
+                    DButton(if (zh) "选择应用" else "Pick app", { pickingApp = true }, variant = BtnVariant.Outline, size = BtnSize.Sm)
+                }
                 StepKind.AppOpenLink ->
                     DInput(linkUrl, { linkUrl = it }, placeholder = "https://... or scheme://...", minHeight = 36.dp)
                 StepKind.Notify -> {
@@ -1577,6 +1700,18 @@ private fun StepEditDialog(
             onConfirm = { picked ->
                 stopCond = picked
                 pickingStopCond = false
+            },
+        )
+    }
+
+    if (pickingApp) {
+        RuleAppPickerDialog(
+            zh = zh,
+            onDismiss = { pickingApp = false },
+            onSelect = { pkg, _ ->
+                launchPkg = pkg
+                pickingApp = false
+                err = null
             },
         )
     }

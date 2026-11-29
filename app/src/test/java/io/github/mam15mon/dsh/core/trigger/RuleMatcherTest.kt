@@ -197,9 +197,10 @@ class RuleMatcherTest {
             RuleSpec("t", Trigger.Time(at = "07:00"), action = stepAction),
             RuleSpec("m", Trigger.Manual, action = stepAction),
             RuleSpec("n", Trigger.Notification(), action = stepAction),
+            RuleSpec("c", Trigger.Call("ringing"), action = stepAction),
         )))
         val expected = RuleMatcher.FLAG_WIFI or RuleMatcher.FLAG_POWER or RuleMatcher.FLAG_HEADSET or
-            RuleMatcher.FLAG_CALL or RuleMatcher.FLAG_NETWORK or RuleMatcher.FLAG_AIRPLANE or RuleMatcher.FLAG_BATTERY
+            RuleMatcher.FLAG_NETWORK or RuleMatcher.FLAG_AIRPLANE or RuleMatcher.FLAG_BATTERY
         assertEquals(expected, RuleMatcher.monitorMask(listOf(
             RuleSpec("w", Trigger.Wifi(true), extraTriggers = listOf(Trigger.Headset(true), Trigger.Call("ringing")), action = stepAction),
             RuleSpec("p", Trigger.Power(false), extraTriggers = listOf(Trigger.Network("wifi"), Trigger.AirplaneMode(true), Trigger.BatteryHigh(80)), action = stepAction),

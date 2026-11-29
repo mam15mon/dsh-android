@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.location.LocationManager
 import android.provider.Telephony
+import android.telephony.TelephonyManager
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
 import dagger.hilt.android.AndroidEntryPoint
@@ -120,5 +121,72 @@ class SmsReceiver : BroadcastReceiver() {
                 pending.finish()
             }
         }
+    }
+}
+
+/**
+ * Static manifest receiver for [TelephonyManager.ACTION_PHONE_STATE_CHANGED] (an Android implicit
+ * broadcast exception). Avoids keeping [RuleMonitorService] alive just for incoming-call triggers.
+ */
+@AndroidEntryPoint
+class CallReceiver : BroadcastReceiver() {
+    @Inject lateinit var hub: TriggerHub
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+        val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
+        @Suppress("DEPRECATION")
+        val num = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.trim()?.takeIf { it.isNotEmpty() }
+        val events = synchronized(stateLock) {
+            if (num != null) lastCallNumber = num
+            buildList {
+                when (stateStr) {
+                    TelephonyManager.EXTRA_STATE_RINGING -> {
+                        if (lastCallState != TelephonyManager.CALL_STATE_RINGING) {
+                            lastCallState = TelephonyManager.CALL_STATE_RINGING
+                            add(DeviceEvent.Call("ringing", lastCallNumber))
+                        } else if (num != null) {
+                            add(DeviceEvent.Call("ringing", num))
+                        }
+                    }
+                    TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                        if (lastCallState != TelephonyManager.CALL_STATE_OFFHOOK) {
+                            lastCallState = TelephonyManager.CALL_STATE_OFFHOOK
+                            add(DeviceEvent.Call("answered", lastCallNumber))
+                        }
+                    }
+                    TelephonyManager.EXTRA_STATE_IDLE -> {
+                        when (lastCallState) {
+                            TelephonyManager.CALL_STATE_RINGING -> {
+                                add(DeviceEvent.Call("missed", lastCallNumber))
+                                add(DeviceEvent.Call("ended", lastCallNumber))
+                            }
+                            TelephonyManager.CALL_STATE_OFFHOOK -> {
+                                add(DeviceEvent.Call("ended", lastCallNumber))
+                            }
+                        }
+                        lastCallState = TelephonyManager.CALL_STATE_IDLE
+                        lastCallNumber = null
+                    }
+                }
+            }
+        }
+        if (events.isEmpty()) return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                withTimeoutOrNull(8_000) {
+                    events.forEach { hub.onEvent(it).join() }
+                }
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private companion object {
+        val stateLock = Any()
+        var lastCallState = TelephonyManager.CALL_STATE_IDLE
+        var lastCallNumber: String? = null
     }
 }

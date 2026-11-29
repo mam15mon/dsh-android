@@ -46,6 +46,7 @@ import io.github.mam15mon.dsh.core.designsystem.DshTheme
 import io.github.mam15mon.dsh.feature.conversation.HomeViewModel
 import io.github.mam15mon.dsh.feature.settings.SettingsSection
 import io.github.mam15mon.dsh.core.account.PlatformPage
+import io.github.mam15mon.dsh.nav.AutomationRoute
 import io.github.mam15mon.dsh.nav.HomeRoute
 import io.github.mam15mon.dsh.nav.OnboardingKeyRoute
 import io.github.mam15mon.dsh.nav.PlatformWebRoute
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSession by mutableStateOf<String?>(null)
     /** Settings section to open (EXTRA_SECTION, e.g. the quick panel's 登录 / 添加 API Key / 打开自检). */
     private var pendingSection by mutableStateOf<String?>(null)
+    private var pendingAutomation by mutableStateOf(false)
     private var navReady by mutableStateOf(false)
 
     /** Android 10–12: the in-app language (AppLanguage); 13+ does it itself. */
@@ -99,6 +101,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             pendingSession = sessionOf(intent)
             pendingSection = intent.getStringExtra(EXTRA_SECTION)
+            pendingAutomation = isAutomationIntent(intent)
         }
         handleAppLink(intent)
         if (savedInstanceState == null) handleExtensionShare(intent)
@@ -141,9 +144,13 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         pendingSession = sessionOf(intent)
         pendingSection = intent.getStringExtra(EXTRA_SECTION)
+        if (isAutomationIntent(intent)) pendingAutomation = true
         handleAppLink(intent)
         handleExtensionShare(intent)
     }
+
+    private fun isAutomationIntent(intent: Intent?): Boolean =
+        intent?.action == ACTION_OPEN_AUTOMATIONS || intent?.getBooleanExtra(EXTRA_AUTOMATIONS, false) == true
 
     /** The conversation to show: EXTRA_SESSION, or for EXTRA_OPEN_RUNNING the one running / waiting now (null: leave the page as it is). */
     private fun sessionOf(intent: Intent): String? =
@@ -198,6 +205,13 @@ class MainActivity : ComponentActivity() {
             // Ignored during onboarding (home is not on the stack yet), as before.
             pendingSection?.let { sec -> pendingSection = null; nav.openSettings(sec) }
         }
+        LaunchedEffect(pendingAutomation) {
+            if (pendingAutomation && !nav.onboardingOnStack()) {
+                pendingAutomation = false
+                nav.toHome()
+                nav.navigate(AutomationRoute) { launchSingleTop = true }
+            }
+        }
         PlatformPageSync(nav, platformPage)
         // The dialog is a window of its own: hidden while the Platform screen is up.
         if (accountState.loginVisible && platformPage == null) SignInDialog(account, onUseApiKey = {
@@ -234,5 +248,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_SECTION = "settings_section"
         /** The ongoing notifications' tap (Notifications.openRunning): the conversation running at tap time. */
         const val EXTRA_OPEN_RUNNING = "open_running"
+        const val EXTRA_AUTOMATIONS = "open_automations"
+        const val ACTION_OPEN_AUTOMATIONS = "io.github.mam15mon.dsh.OPEN_AUTOMATIONS"
     }
 }

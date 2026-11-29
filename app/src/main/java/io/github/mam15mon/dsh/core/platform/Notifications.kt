@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.github.mam15mon.dsh.MainActivity
@@ -80,6 +81,37 @@ object Notifications {
             Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_SECTION, section)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    fun openAutomations(context: Context): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            "open_automations".hashCode(),
+            Intent(context, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_OPEN_AUTOMATIONS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+    fun channelSettingsIntent(context: Context, channelId: String): Intent =
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun openChannelSettings(context: Context, channelId: String): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            "channel:$channelId".hashCode(),
+            channelSettingsIntent(context, channelId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+    fun isChannelEnabled(context: Context, channelId: String): Boolean {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val ch = nm.getNotificationChannel(channelId) ?: return true
+        return ch.importance != NotificationManager.IMPORTANCE_NONE
+    }
 
     /** [open] overrides the tap target ([sessionId]'s conversation otherwise). */
     fun post(context: Context, channel: String, id: Int, title: String, text: String, sessionId: String?, open: PendingIntent? = null) {

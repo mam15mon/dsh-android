@@ -112,7 +112,10 @@ class FloatingBallService : Service() {
         super.onCreate()
         startForeground(Notifications.ID_BALL, NotificationCompat.Builder(this, Notifications.CHANNEL_MONITOR)
             .setSmallIcon(R.drawable.ic_stat_dsh).setContentTitle(getString(R.string.ball_running)).setOngoing(true).setSilent(true)
-            .setContentIntent(Notifications.openRunning(this)).build(),
+            .setShowWhen(false).setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(Notifications.openRunning(this))
+            .addAction(0, getString(R.string.notif_hide_channel), Notifications.openChannelSettings(this, Notifications.CHANNEL_MONITOR))
+            .build(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
         wm = getSystemService(WindowManager::class.java)

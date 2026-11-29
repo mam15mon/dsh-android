@@ -42,8 +42,11 @@ class EngineService : Service() {
             .setContentTitle(getString(R.string.engine_running))
             .setOngoing(true)
             .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             // Without a content intent a tap did nothing (#39): open the running conversation.
             .setContentIntent(Notifications.openRunning(this))
+            .addAction(0, getString(R.string.notif_hide_channel), Notifications.openChannelSettings(this, Notifications.CHANNEL_ENGINE))
             .build()
         // Background-start denials surface in EngineManager.bind(); never crash the process here.
         runCatching { startForeground(Notifications.ID_ENGINE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }

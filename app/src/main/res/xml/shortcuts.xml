@@ -7,4 +7,18 @@
             android:targetPackage="com.dsh.android"
             android:targetClass="io.github.mam15mon.dsh.feature.quick.QuickActivity" />
     </shortcut>
+    <shortcut android:shortcutId="voice_ask" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_voice_ask">
+        <intent android:action="io.github.mam15mon.dsh.VOICE_ASK"
+            android:targetPackage="com.dsh.android"
+            android:targetClass="io.github.mam15mon.dsh.feature.quick.QuickActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="open_automations" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_automations">
+        <intent android:action="io.github.mam15mon.dsh.OPEN_AUTOMATIONS"
+            android:targetPackage="com.dsh.android"
+            android:targetClass="io.github.mam15mon.dsh.MainActivity" />
+    </shortcut>
 </shortcuts>

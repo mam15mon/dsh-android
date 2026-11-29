@@ -77,8 +77,9 @@ object RuleMatcher {
                     is Trigger.Wifi -> FLAG_WIFI
                     is Trigger.Network -> FLAG_NETWORK
                     is Trigger.AirplaneMode -> FLAG_AIRPLANE
-                    is Trigger.Call -> FLAG_CALL
-                    is Trigger.Time, is Trigger.Geofence, is Trigger.Notification,
+                    // Trigger.Call uses static CallReceiver on ACTION_PHONE_STATE_CHANGED (implicit-broadcast exempt),
+                    // so incoming call rules require zero persistent monitor notification.
+                    is Trigger.Call, is Trigger.Time, is Trigger.Geofence, is Trigger.Notification,
                     is Trigger.AppOpened, is Trigger.AppClosed, is Trigger.Sms,
                     is Trigger.Boot, is Trigger.Manual -> 0
                 }

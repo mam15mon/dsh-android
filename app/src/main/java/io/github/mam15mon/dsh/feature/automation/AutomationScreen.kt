@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -85,6 +87,7 @@ import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.Trigger
 import io.github.mam15mon.dsh.core.provider.DEEPSEEK_MODELS
+import io.github.mam15mon.dsh.core.trigger.AppShortcuts
 import io.github.mam15mon.dsh.core.trigger.RuleMatcher
 import io.github.mam15mon.dsh.core.trigger.RuleSortMode
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
@@ -147,6 +150,8 @@ class AutomationViewModel @Inject constructor(
     fun nextFireAt(row: RuleRow): Long? = row.spec?.let { hub.nextFireAt(row.entity, it) }
     fun rootEnabled(): Boolean = NativeRoot.enabled(context)
     fun rootProjects(): List<RootProject> = NativeRoot.projects(context)
+    fun canPinShortcut(): Boolean = AppShortcuts.canPinShortcut(context)
+    fun pinShortcut(id: Long, name: String): Boolean = AppShortcuts.pinRuleShortcut(context, id, name)
 
     fun saveAllowedTools(id: Long, added: Set<String>, removed: Set<String>, result: (Boolean) -> Unit) = viewModelScope.launch {
         val saved = try { hub.editAllowedTools(id, added, removed) } catch (e: Exception) {
@@ -616,7 +621,8 @@ internal fun triggerIcon(t: Trigger?): Int = when (t) {
     else -> R.drawable.dsw_clock_outline
 }
 
-/** Rule detail: prerequisites, one-tap run & full visual edit, trigger/conditions, action, tools, runs, delete. */
+/** Rule detail: prerequisites, one-tap run, full visual edit, desktop pin, triggers, action, runs. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RuleDetailScreen(
     onBack: () -> Unit,
@@ -681,9 +687,10 @@ fun RuleDetailScreen(
             }
 
             if (s != null) {
-                Row(
+                FlowRow(
                     Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DButton(
                         text = stringResource(R.string.rule_run_now),
@@ -712,6 +719,18 @@ fun RuleDetailScreen(
                         variant = BtnVariant.Outline,
                         size = BtnSize.Sm,
                     )
+                    if (vm.canPinShortcut()) {
+                        DButton(
+                            stringResource(R.string.rule_pin_to_home),
+                            {
+                                val ok = vm.pinShortcut(r.entity.id, s.name)
+                                runNotice = ok to if (ok) context.getString(R.string.rule_pin_requested)
+                                else if (zh) "当前桌面不支持固定快捷方式" else "Launcher does not support pinned shortcuts"
+                            },
+                            variant = BtnVariant.Outline,
+                            size = BtnSize.Sm,
+                        )
+                    }
                 }
             }
 

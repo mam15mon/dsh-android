@@ -64,6 +64,7 @@ import io.github.mam15mon.dsh.core.designsystem.findActivity
 import io.github.mam15mon.dsh.core.designsystem.BtnVariant
 import io.github.mam15mon.dsh.core.designsystem.CodeCard
 import io.github.mam15mon.dsh.core.designsystem.DButton
+import io.github.mam15mon.dsh.core.designsystem.DDialog
 import io.github.mam15mon.dsh.core.designsystem.DIcon
 import io.github.mam15mon.dsh.core.designsystem.DInput
 import io.github.mam15mon.dsh.core.designsystem.DSwitch
@@ -464,13 +465,53 @@ private fun PhoneSection(vm: SettingsViewModel, onNotificationApps: () -> Unit) 
         }
     }
     Text(stringResource(R.string.restricted_hint), Modifier.padding(start = 4.dp, top = 8.dp), style = DshType.xxs12, color = c.labelTertiary)
+    var hideNotifOpen by remember { mutableStateOf(false) }
     SettingsGroupTitle(stringResource(R.string.set_more))
     SettingsCard {
         SettingsRow(stringResource(R.string.notification_apps), stringResource(R.string.notification_apps_desc), divider = false, onClick = onNotificationApps,
             trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) })
+        SettingsRow(
+            stringResource(R.string.notif_hide_ongoing_title),
+            stringResource(R.string.notif_hide_ongoing_desc),
+            onClick = { hideNotifOpen = true },
+            trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) },
+        )
         val kind = remember { RomKeepAlive.kinds(KeepAliveLauncher.rom.vendor).first() }
         SettingsRow(stringResource(R.string.keep_alive), keepAliveHint(kind, zh), onClick = { KeepAliveLauncher.open(context, kind) },
             trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) })
+    }
+    if (hideNotifOpen) {
+        val monOn = io.github.mam15mon.dsh.core.platform.Notifications.isChannelEnabled(context, io.github.mam15mon.dsh.core.platform.Notifications.CHANNEL_MONITOR)
+        val engOn = io.github.mam15mon.dsh.core.platform.Notifications.isChannelEnabled(context, io.github.mam15mon.dsh.core.platform.Notifications.CHANNEL_ENGINE)
+        DDialog(
+            onDismiss = { hideNotifOpen = false },
+            title = stringResource(R.string.notif_hide_ongoing_title),
+            buttons = { DButton(stringResource(R.string.close), { hideNotifOpen = false }, variant = BtnVariant.Outline, size = BtnSize.Sm) },
+        ) {
+            Text(stringResource(R.string.notif_hide_ongoing_desc), style = DshType.xs13, color = c.labelSecondary)
+            SettingsCard {
+                SettingsRow(
+                    title = stringResource(R.string.channel_monitor),
+                    description = if (monOn) (if (zh) "当前显示中 · 点此进系统类别关掉开关" else "Visible · tap to turn off in system settings") else (if (zh) "已隐藏（不影响后台监听与悬浮球）" else "Hidden"),
+                    divider = false,
+                    onClick = {
+                        hideNotifOpen = false
+                        runCatching { context.startActivity(io.github.mam15mon.dsh.core.platform.Notifications.channelSettingsIntent(context, io.github.mam15mon.dsh.core.platform.Notifications.CHANNEL_MONITOR)) }
+                    },
+                    trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) },
+                )
+                SettingsRow(
+                    title = stringResource(R.string.channel_engine),
+                    description = if (engOn) (if (zh) "当前显示中 · 点此进系统类别关掉开关" else "Visible · tap to turn off in system settings") else (if (zh) "已隐藏（不影响引擎与任务结果通知）" else "Hidden"),
+                    divider = true,
+                    onClick = {
+                        hideNotifOpen = false
+                        runCatching { context.startActivity(io.github.mam15mon.dsh.core.platform.Notifications.channelSettingsIntent(context, io.github.mam15mon.dsh.core.platform.Notifications.CHANNEL_ENGINE)) }
+                    },
+                    trailing = { DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = c.labelTertiary) },
+                )
+            }
+        }
     }
 }
 
