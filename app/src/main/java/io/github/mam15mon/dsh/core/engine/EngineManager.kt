@@ -15,6 +15,7 @@ import io.github.mam15mon.dsh.core.capability.CapabilityHub
 import io.github.mam15mon.dsh.core.data.CommandPolicyRepository
 import io.github.mam15mon.dsh.core.data.SecretStore
 import io.github.mam15mon.dsh.core.data.SettingsRepository
+import io.github.mam15mon.dsh.core.platform.AppVisibility
 import io.github.mam15mon.dsh.core.provider.ReasoningLevels
 import io.github.mam15mon.dsh.core.provider.renderProfilePatch
 import io.github.mam15mon.dsh.core.session.SessionModel
@@ -409,11 +410,17 @@ class EngineManager @Inject constructor(
         EngineDiagnostics.logTail(context, 600)
     }.getOrNull()
 
-    /** Called when there is no running work; stops the engine after [IDLE_MS] (never with 引擎常驻). */
-    override fun scheduleIdleShutdown() {
+    /** Called when idle; the timeout depends on app visibility and 引擎常驻 disables it. */
+    @Synchronized override fun scheduleIdleShutdown() {
         idleJob?.cancel()
         idleJob = scope.launch {
-            delay(IDLE_MS)
+            if (settings.current().engineKeepAlive) return@launch
+            val foreground = withContext(Dispatchers.Main.immediate) { AppVisibility.isForeground }
+            val timeout = EngineKeepAlive.idleDelayMs(foreground)
+            delay(timeout)
+            if (!foreground && withContext(Dispatchers.Main.immediate) { AppVisibility.isForeground }) {
+                delay(EngineKeepAlive.idleDelayMs(isForeground = true) - timeout)
+            }
             if (!EngineKeepAlive.mayStopWhenIdle(settings.current().engineKeepAlive, sessions.get().hasRunning(null), account.get().busy)) return@launch
             stop()
         }
@@ -442,10 +449,10 @@ class EngineManager @Inject constructor(
     /** The 引擎常驻 switch: on starts the engine now; off lets it stop after the usual idle time. */
     suspend fun setKeepAlive(on: Boolean) {
         settings.setEngineKeepAlive(on)
-        if (on) { idleJob?.cancel(); keepAlive() } else if (_state.value == EngineState.Ready) scheduleIdleShutdown()
+        if (on) { cancelIdleShutdown(); keepAlive() } else if (_state.value == EngineState.Ready) scheduleIdleShutdown()
     }
 
-    override fun cancelIdleShutdown() { idleJob?.cancel() }
+    @Synchronized override fun cancelIdleShutdown() { idleJob?.cancel() }
 
     /** Hard stop: the SDK has no cancel method, so stopping a turn means stopping the process. */
     override suspend fun stop() {
@@ -625,6 +632,5 @@ class EngineManager @Inject constructor(
 
     private companion object {
         const val TAG = "EngineManager"
-        const val IDLE_MS = 5 * 60_000L
     }
 }

@@ -39,7 +39,7 @@ class TurnWakeLock @Inject constructor(@ApplicationContext context: Context) {
     val isHeld: Boolean get() = lock.isHeld
 
     private companion object {
-        const val TIMEOUT_MS = 10 * 60_000L
+        const val TIMEOUT_MS = 3 * 60_000L
         const val RENEW_MS = 30_000L
     }
 }

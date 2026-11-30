@@ -30,26 +30,80 @@ enum class BallVisualState {
  * - [BallSkin.PET]: draws transparent WebP pet stickers (`dsh_pet_*`) with contain scaling and
  *   subtle pose animations ported from main's BallView.
  */
-class PetBallView(context: Context) : View(context) {
+class PetBallView(context: Context, private val onOverlayVisibilityChanged: () -> Unit = {}) : View(context) {
+    internal var overlayVisible = false
+        private set
+    internal val isWorking: Boolean get() = visualState == BallVisualState.WORKING
+
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val box = RectF()
     private val bitmaps = HashMap<String, Bitmap?>()
 
     private var skin: BallSkin = BallSkin.DEFAULT
     private var visualState: BallVisualState = BallVisualState.IDLE
-    private var poseStartedAt: Long = SystemClock.uptimeMillis()
+    private var poseStartedAt: Long = SystemClock.elapsedRealtime()
+
+    private var screenInteractive = false
+    private val redraw = Runnable { if (canAnimate()) invalidate() }
+
+    fun setScreenInteractive(interactive: Boolean) {
+        if (screenInteractive == interactive) return
+        screenInteractive = interactive
+        refreshAnimation()
+    }
+
+    private fun canAnimate(): Boolean =
+        isAttachedToWindow && isShown && windowVisibility == VISIBLE && screenInteractive
+
+    private fun refreshAnimation() {
+        removeCallbacks(redraw)
+        if (canAnimate() && skin == BallSkin.PET && petFrameDelayMs(visualState, 0L) != null) {
+            // DONE may have expired while hidden; draw its resting pose on return.
+            invalidate()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refreshAnimation()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        overlayVisible = isVisible
+        onOverlayVisibilityChanged()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(redraw)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        refreshAnimation()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        refreshAnimation()
+    }
 
     fun setSkin(newSkin: BallSkin) {
         if (skin == newSkin) return
         skin = newSkin
-        poseStartedAt = SystemClock.uptimeMillis()
-        invalidate()
+        restartPose()
     }
 
     fun setVisualState(newState: BallVisualState) {
         if (visualState == newState) return
         visualState = newState
-        poseStartedAt = SystemClock.uptimeMillis()
+        restartPose()
+    }
+
+    private fun restartPose() {
+        removeCallbacks(redraw)
+        poseStartedAt = SystemClock.elapsedRealtime()
         invalidate()
     }
 
@@ -66,7 +120,7 @@ class PetBallView(context: Context) : View(context) {
                 val dw = bmp.width * scale
                 val dh = bmp.height * scale
                 box.set((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
-                drawPetSticker(canvas, bmp, pose, w, h)
+                drawPetSticker(canvas, bmp, w, h)
                 return
             }
         }
@@ -82,28 +136,25 @@ class PetBallView(context: Context) : View(context) {
         }
     }
 
-    private fun drawPetSticker(canvas: Canvas, bmp: Bitmap, pose: String, w: Int, h: Int) {
-        val age = SystemClock.uptimeMillis() - poseStartedAt
+    private fun drawPetSticker(canvas: Canvas, bmp: Bitmap, w: Int, h: Int) {
+        val age = SystemClock.elapsedRealtime() - poseStartedAt
         var lift = 0f
         var tilt = 0f
-        if (pose == "dsh_pet_done") {
-            if (age < 650L) {
-                val t = age / 650f
+        val frameDelay = petFrameDelayMs(visualState, age)
+        if (frameDelay != null && canAnimate()) {
+            if (visualState == BallVisualState.DONE) {
+                val t = age / DONE_DURATION_MS.toFloat()
                 val ease = 1f - (1f - t) * (1f - t)
-                lift = -(sin(PI * ease).toFloat()) * h * 0.055f
-                postInvalidateOnAnimation()
+                lift = -sin(PI * ease).toFloat() * h * 0.055f
+            } else {
+                val waiting = visualState == BallVisualState.WAITING
+                val period = if (waiting) 1300L else 420L
+                val phase = 2.0 * PI * (age % period) / period
+                lift = (cos(phase) - 1.0).toFloat() * h * 0.012f
+                tilt = sin(phase).toFloat() * if (waiting) 2f else 0.8f
             }
-        } else {
-            val period = when (pose) {
-                "dsh_pet_work" -> 420L
-                "dsh_pet_wait" -> 1300L
-                else -> 2400L
-            }
-            val phase = 2.0 * PI * (age % period) / period
-            lift = (cos(phase) - 1.0).toFloat() * h * 0.012f
-            tilt = sin(phase).toFloat() * if (pose == "dsh_pet_wait") 2f else 0.8f
-            if (pose == "dsh_pet_work") postInvalidateOnAnimation()
-            else postInvalidateDelayed(33L)
+            removeCallbacks(redraw)
+            postDelayed(redraw, frameDelay)
         }
         canvas.save()
         canvas.translate(0f, lift)
@@ -127,4 +178,13 @@ class PetBallView(context: Context) : View(context) {
             resources.openRawResource(resId).use { BitmapFactory.decodeStream(it) }
         }.getOrNull()
     }
+}
+
+private const val PET_FRAME_MS = 66L
+private const val DONE_DURATION_MS = 650L
+
+internal fun petFrameDelayMs(state: BallVisualState, ageMs: Long): Long? = when (state) {
+    BallVisualState.IDLE, BallVisualState.ERROR -> null
+    BallVisualState.WORKING, BallVisualState.WAITING -> PET_FRAME_MS
+    BallVisualState.DONE -> (DONE_DURATION_MS - ageMs).takeIf { it > 0 }?.coerceAtMost(PET_FRAME_MS)
 }

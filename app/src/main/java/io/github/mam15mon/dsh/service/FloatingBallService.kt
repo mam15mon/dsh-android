@@ -4,8 +4,10 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
@@ -15,6 +17,7 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
@@ -29,6 +32,7 @@ import io.github.mam15mon.dsh.nativeextra.*
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -102,6 +106,15 @@ class FloatingBallService : Service() {
     private var shotHides = 0
     private var hiddenAt = 0L
     private var destroyed = false
+    private var screenOn = false
+    private var screenReceiverRegistered = false
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            screenOn = intent.action == Intent.ACTION_SCREEN_ON
+            view?.setScreenInteractive(screenOn)
+            updateOverlayAnimations()
+        }
+    }
     private val appInFront = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) { inFront = true; render() }
         override fun onStop(owner: LifecycleOwner) { inFront = false; render() }
@@ -118,6 +131,12 @@ class FloatingBallService : Service() {
             .build(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return }
+        ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenReceiverRegistered = true
+        screenOn = getSystemService(PowerManager::class.java).isInteractive
         wm = getSystemService(WindowManager::class.java)
         ballConfig = BallPrefs.read(this)
         val size = dp(ballConfig.sizeDp)
@@ -127,8 +146,9 @@ class FloatingBallService : Service() {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
         }
-        val v = PetBallView(this).apply {
+        val v = PetBallView(this, ::updateOverlayAnimations).apply {
             setSkin(ballConfig.skin)
+            setScreenInteractive(screenOn)
             alpha = 0.85f
             contentDescription = getString(R.string.app_name)
         }
@@ -201,9 +221,7 @@ class FloatingBallService : Service() {
         capsule?.visibility = if (statusOn && (!inFront || ballConfig.keepInApp) && !shooting && !dragging && capsuleSession != null) View.VISIBLE else View.GONE
         val showBorder = statusOn && controlling && !shooting && (border != null || addBorder())
         border?.visibility = if (showBorder) View.VISIBLE else View.GONE
-        if (showBorder && borderPulse == null) borderPulse = ObjectAnimator.ofFloat(border, View.ALPHA, 1f, 0.45f).apply {
-            duration = 1200; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE; start()
-        } else if (!showBorder) { borderPulse?.cancel(); borderPulse = null }
+        updateOverlayAnimations()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -277,7 +295,7 @@ class FloatingBallService : Service() {
             // Android 12+ passes touches through another app's overlay only when it is at most this opaque.
             if (Build.VERSION.SDK_INT >= 31) alpha = getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
         }
-        val b = ControlBorder(this).apply { visibility = View.GONE }
+        val b = ControlBorder(this, ::updateOverlayAnimations).apply { visibility = View.GONE }
         if (runCatching { wm.addView(b, lp) }.isFailure) { stopSelf(); return false }
         border = b
         return true
@@ -414,11 +432,31 @@ class FloatingBallService : Service() {
             BallVisualState.WORKING -> R.string.ball_working
             else -> R.string.app_name
         })
-        if (state == BallVisualState.WORKING && ballConfig.skin == BallSkin.DEFAULT) {
+        updateOverlayAnimations()
+    }
+
+    private fun updateOverlayAnimations() {
+        if (destroyed) return
+        val v = view
+        if (screenOn && v != null && v.overlayVisible && v.isWorking && ballConfig.skin == BallSkin.DEFAULT) {
             if (pulse == null) pulse = ObjectAnimator.ofFloat(v, View.ALPHA, 0.85f, 0.45f).apply {
                 duration = 900; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE; start()
             }
-        } else { pulse?.cancel(); pulse = null; v.alpha = if (ballConfig.skin == BallSkin.PET) 1f else 0.85f }
+        } else {
+            pulse?.cancel()
+            pulse = null
+            v?.alpha = if (ballConfig.skin == BallSkin.PET) 1f else 0.85f
+        }
+        val b = border
+        if (screenOn && b != null && b.overlayVisible) {
+            if (borderPulse == null) borderPulse = ObjectAnimator.ofFloat(b, View.ALPHA, 1f, 0.45f).apply {
+                duration = 1200; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE; start()
+            }
+        } else {
+            borderPulse?.cancel()
+            borderPulse = null
+            b?.alpha = 1f
+        }
     }
 
     /** Captures the main screen (screenshot without the ball, plus its text) and opens the quick panel with it attached. */
@@ -465,6 +503,7 @@ class FloatingBallService : Service() {
         destroyed = true
         if (active === this) active = null
         scope.cancel()
+        if (screenReceiverRegistered) unregisterReceiver(screenReceiver)
         pulse?.cancel(); pulse = null
         borderPulse?.cancel(); borderPulse = null
         ProcessLifecycleOwner.get().lifecycle.removeObserver(appInFront)
@@ -477,7 +516,19 @@ class FloatingBallService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** Thin glowing frame along the screen edges; draws only, never takes input or accessibility focus. */
-    private class ControlBorder(context: Context) : View(context) {
+    private class ControlBorder(
+        context: Context,
+        private val onOverlayVisibilityChanged: () -> Unit,
+    ) : View(context) {
+        var overlayVisible = false
+            private set
+
+        override fun onVisibilityAggregated(isVisible: Boolean) {
+            super.onVisibilityAggregated(isVisible)
+            overlayVisible = isVisible
+            onOverlayVisibilityChanged()
+        }
+
         private val density = resources.displayMetrics.density
         private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE; strokeWidth = 10 * density; color = COLOR_WORKING; alpha = 120

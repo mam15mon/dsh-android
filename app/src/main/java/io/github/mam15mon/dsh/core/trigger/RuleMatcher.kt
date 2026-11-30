@@ -40,6 +40,7 @@ object RuleMatcher {
     const val FLAG_NETWORK = 1 shl 6
     const val FLAG_AIRPLANE = 1 shl 7
     const val FLAG_CALL = 1 shl 8
+    const val FLAG_WIFI_SSID = 1 shl 9
 
     fun alarmRequestCode(ruleId: Long, triggerIndex: Int): Int =
         ((ruleId.toInt() and 0xFFFF) shl 4) or (triggerIndex and 0xF)
@@ -74,7 +75,7 @@ object RuleMatcher {
                     is Trigger.Headset -> FLAG_HEADSET
                     is Trigger.Screen -> FLAG_SCREEN
                     is Trigger.Bluetooth -> FLAG_BLUETOOTH
-                    is Trigger.Wifi -> FLAG_WIFI
+                    is Trigger.Wifi -> if (trigger.ssid == null) FLAG_WIFI else FLAG_WIFI or FLAG_WIFI_SSID
                     is Trigger.Network -> FLAG_NETWORK
                     is Trigger.AirplaneMode -> FLAG_AIRPLANE
                     // Trigger.Call uses static CallReceiver on ACTION_PHONE_STATE_CHANGED (implicit-broadcast exempt),
@@ -193,6 +194,12 @@ object RuleMatcher {
         is Trigger.BatteryHigh -> ev is DeviceEvent.Battery && (!ev.charging || ev.percent < t.percent)
         is Trigger.Manual, is Trigger.Notification, is Trigger.Sms, is Trigger.Boot -> false
     }
+
+    fun periodicAlarmWindowMs(everyMinutes: Int): Long =
+        (everyMinutes * 6_000L).coerceIn(60_000L, 5 * 60_000L)
+
+    internal fun oneShotAlarmAt(onceAt: Long, registeredAt: Long?, nowMs: Long): Long? =
+        onceAt.takeIf { it > nowMs || it == registeredAt }
 
     fun nextEndFire(
         t: Trigger.Time,

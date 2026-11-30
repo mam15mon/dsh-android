@@ -13,6 +13,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.annotation.RequiresApi
+import dagger.hilt.android.AndroidEntryPoint
+import io.github.mam15mon.dsh.core.capability.AgentScreen
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.UiElement
 import io.github.mam15mon.dsh.core.capability.WheelItem
@@ -22,18 +24,28 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.Executors
+import javax.inject.Inject
 import kotlin.coroutines.resume
 
 /**
  * Screen reading and input. Also reports foreground-app changes for "app opened" automations
  * and for the quick panel's "current page" context.
  */
+@AndroidEntryPoint
 class DshAccessibilityService : AccessibilityService() {
+    @Inject lateinit var agentScreen: dagger.Lazy<AgentScreen>
+
+    private var cachedImePackages = emptySet<String>()
+    private var imePackagesExpireAt = 0L
 
     /** One shared thread for screenshot callbacks (a new executor per capture leaked a thread each time). */
     private val shotExecutor = Executors.newSingleThreadExecutor()
 
-    override fun onServiceConnected() { instance = this }
+    override fun onServiceConnected() {
+        cachedImePackages = emptySet()
+        imePackagesExpireAt = 0L
+        instance = this
+    }
     override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onDestroy() { if (instance === this) instance = null; shotExecutor.shutdown(); super.onDestroy() }
     override fun onInterrupt() {}
@@ -41,8 +53,11 @@ class DshAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         // A click on the user's own screen: what opens there next is the user's doing (AgentScreen.pullBack).
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-            val pkg = event.packageName?.toString()
-            if (pkg != packageName && clickedOnMain(event, pkg)) lastMainClickAt = android.os.SystemClock.elapsedRealtime()
+            if (Build.VERSION.SDK_INT >= 33 && event.displayId == Display.DEFAULT_DISPLAY &&
+                event.packageName?.toString() != packageName && agentScreen.get().hasActiveDisplays
+            ) {
+                lastMainClickAt = android.os.SystemClock.elapsedRealtime()
+            }
             return
         }
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
@@ -55,22 +70,22 @@ class DshAccessibilityService : AccessibilityService() {
         if (activePkg != null && activePkg != pkg) return
         val prev = _foreground.value
         _foreground.value = pkg
-        if (prev != null && prev != pkg) TriggerEvents.appClosed(prev)
-        TriggerEvents.appOpened(pkg)
+        if (TriggerEvents.needsAppEvents) {
+            if (prev != null) TriggerEvents.appClosed(prev)
+            TriggerEvents.appOpened(pkg)
+        }
     }
 
-    /** The event's display is API 33+; before that, a click counts as the user's when its app has a window on the main screen. */
-    private fun clickedOnMain(event: AccessibilityEvent, pkg: String?): Boolean = when {
-        Build.VERSION.SDK_INT >= 33 -> event.displayId == Display.DEFAULT_DISPLAY
-        Build.VERSION.SDK_INT >= 30 -> runCatching {
-            windowsOnAllDisplays.get(Display.DEFAULT_DISPLAY).orEmpty().any { it.root?.packageName?.toString() == pkg }
-        }.getOrDefault(false)
-        else -> false
+    private fun imePackages(): Set<String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now >= imePackagesExpireAt) {
+            cachedImePackages = runCatching {
+                getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName }.toSet()
+            }.getOrDefault(cachedImePackages)
+            imePackagesExpireAt = now + IME_CACHE_MS
+        }
+        return cachedImePackages
     }
-
-    private fun imePackages(): Set<String> = runCatching {
-        getSystemService(InputMethodManager::class.java).enabledInputMethodList.map { it.packageName }.toSet()
-    }.getOrDefault(emptySet())
 
     /**
      * Snapshot of a screen as a flat element list (parallel to the live nodes). App windows come first
@@ -267,8 +282,9 @@ class DshAccessibilityService : AccessibilityService() {
         @Volatile var instance: DshAccessibilityService? = null
             private set
         private const val SYSTEM_UI = "com.android.systemui"
+        private const val IME_CACHE_MS = 60_000L
         private val _foreground = MutableStateFlow<String?>(null)
-        /** elapsedRealtime of the user's last click on the main screen (Android 11+). */
+        /** elapsedRealtime of the user's last click on the main screen while an agent display exists (Android 13+). */
         @Volatile var lastMainClickAt = 0L
             private set
         val foregroundPackage: StateFlow<String?> = _foreground

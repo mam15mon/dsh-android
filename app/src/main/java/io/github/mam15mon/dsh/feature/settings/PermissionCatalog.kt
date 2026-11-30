@@ -1,9 +1,7 @@
 package io.github.mam15mon.dsh.feature.settings
 
 import io.github.mam15mon.dsh.core.capability.tools.hasAllFilesAccess
-import io.github.mam15mon.dsh.core.trigger.canExact
 import android.Manifest
-import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -75,10 +73,6 @@ object PermissionCatalog {
             intent = { c -> if (Build.VERSION.SDK_INT >= 30) Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(c, DshNotificationListener::class.java).flattenToString())
                 else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }),
-        PermissionItem("exact_alarm", "闹钟和提醒", "Alarms & reminders", "定时自动化准点执行", "Run timed automations on time",
-            setOf(ToolGroup.Rules),
-            check = { it.getSystemService(AlarmManager::class.java).canExact() },
-            intent = { if (Build.VERSION.SDK_INT >= 31) Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkgUri(it)) else null }),
         PermissionItem("dnd", "勿扰模式权限", "Do Not Disturb access", "切换静音和勿扰", "Switch silent mode and Do Not Disturb",
             setOf(ToolGroup.System),
             check = { it.getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted },

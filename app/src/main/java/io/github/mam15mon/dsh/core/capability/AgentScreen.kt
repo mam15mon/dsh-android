@@ -14,18 +14,19 @@ import io.github.mam15mon.dsh.nativeextra.PhoneShell
 import io.github.mam15mon.dsh.service.DshAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -84,7 +85,7 @@ class AgentScreen @Inject constructor(
         val ownGroup: Boolean? get() = flags?.let(DisplayTiers::ownGroup)
         @Volatile var lastUsed = SystemClock.elapsedRealtime()
         /** Waits that need the display kept (a takeover card): it is not released as idle meanwhile. */
-        val holds = AtomicInteger()
+        var holds = 0
         val muted: MutableSet<String> = ConcurrentHashMap.newKeySet()
         /** The task given to the user (hand_to_user / 我来接管), while it is on the main screen. */
         @Volatile var handedOver: TaskRow? = null
@@ -94,6 +95,8 @@ class AgentScreen @Inject constructor(
 
     private val slots = ConcurrentHashMap<String, Slot>()
     private val mutex = Mutex()
+    private val slotLock = Any()
+    private var reaper: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _displays = MutableStateFlow<Map<String, Int>>(emptyMap())
     /** Conversation (root session id) → its agent display, for the live preview. */
@@ -101,13 +104,31 @@ class AgentScreen @Inject constructor(
     /** Set while some app may be muted, so a DSH killed meanwhile gives the sound back on its next start. */
     private val prefs by lazy { context.getSharedPreferences("agent_screen", Context.MODE_PRIVATE) }
 
-    init {
-        scope.launch {
-            while (true) {
-                delay(TICK_MS)
-                val now = SystemClock.elapsedRealtime()
-                slots.entries.filter { now - it.value.lastUsed > IDLE_MS && it.value.holds.get() == 0 }.forEach { release(it.key) }
-                unmuteOnMain()
+    internal val hasActiveDisplays: Boolean get() = slots.isNotEmpty()
+
+    private fun ensureReaper(): Unit = synchronized(slotLock) {
+        if (reaper != null || slots.isEmpty()) return@synchronized
+        reaper = scope.launch {
+            try {
+                while (awaitReaperTick(displays, TICK_MS)) {
+                    val now = SystemClock.elapsedRealtime()
+                    for (sessionId in slots.keys) {
+                        val expired = mutex.withLock {
+                            synchronized(slotLock) {
+                                val s = slots[sessionId] ?: return@synchronized null
+                                if (s.holds == 0 && now - s.lastUsed > IDLE_MS) removeSlot(sessionId) else null
+                            }
+                        }
+                        if (expired != null) releaseSlot(expired)
+                    }
+                    unmuteOnMain()
+                }
+            } finally {
+                synchronized(slotLock) {
+                    reaper = null
+                    // A slot may have been added while the previous reaper was exiting.
+                    ensureReaper()
+                }
             }
         }
     }
@@ -139,9 +160,14 @@ class AgentScreen @Inject constructor(
     fun current(sessionId: String): Int? {
         val k = key(sessionId)
         val s = slots[k] ?: return null
-        if (alive(s.displayId)) return s.displayId
-        slots.remove(k, s); publish()
-        return null
+        val id = s.displayId
+        if (alive(id)) return id
+        return synchronized(slotLock) {
+            if (slots[k] !== s) return@synchronized null
+            if (s.displayId != id) return@synchronized s.displayId
+            removeSlot(k)
+            null
+        }
     }
 
     /**
@@ -164,8 +190,12 @@ class AgentScreen @Inject constructor(
     private suspend fun ensure(sessionId: String): Int? = mutex.withLock {
         current(sessionId)?.let { return it }
         val id = create() ?: return null
-        slots[key(sessionId)] = Slot(id, flagsOf(id))
-        publish()
+        val slot = Slot(id, flagsOf(id))
+        synchronized(slotLock) {
+            slots[key(sessionId)] = slot
+            publish()
+            ensureReaper()
+        }
         id
     }
 
@@ -223,21 +253,29 @@ class AgentScreen @Inject constructor(
                 }
             }
             if (!shouldRecreate(Build.VERSION.SDK_INT, state(Display.DEFAULT_DISPLAY), s.ownGroup)) return@withLock ScreenTarget(s.displayId, true, off = offMessage(null, mainOff = true))
-            recreate(s)
+            recreate(key(sessionId), s)
         }
     }
 
     /** Replaces [s]'s display with a new one; its tasks are moved over (keeping their state) or, failing that, relaunched. */
-    private suspend fun recreate(s: Slot): ScreenTarget {
+    private suspend fun recreate(sessionKey: String, s: Slot): ScreenTarget {
         val old = s.displayId
         val carried = carryOver(tasks(), old)
         val id = create() ?: return ScreenTarget(old, true, off = offMessage(lastCreateError))
-        s.displayId = id
+        val installed = synchronized(slotLock) {
+            if (slots[sessionKey] !== s) return@synchronized false
+            s.displayId = id
+            publish()
+            true
+        }
+        if (!installed) {
+            releaseDisplay(id)
+            return ScreenTarget(old, true, off = offMessage(null))
+        }
         s.flags = flagsOf(id)
-        publish()
         val stuck = carried.filterNot { move(it.taskId, id) }
         // Content left on the old display goes with it (DESTROY_CONTENT_ON_REMOVAL); relaunched below.
-        runCatching { withContext(Dispatchers.IO) { shizuku.service().releaseDisplay(old) } }.onFailure { Log.w(TAG, "release failed", it) }
+        releaseDisplay(old)
         stuck.map { it.packageName }.distinct().forEach { pkg ->
             val c = runCatching { context.packageManager.getLaunchIntentForPackage(pkg)?.component }.getOrNull() ?: return@forEach
             shizuku.exec("am start --display $id -n ${c.flattenToShortString()}")
@@ -246,28 +284,46 @@ class AgentScreen @Inject constructor(
         return ScreenTarget(id, true, recoveredNote(carried.map { label(it.packageName) }.distinct()))
     }
 
-    fun touch(sessionId: String) { slots[key(sessionId)]?.lastUsed = SystemClock.elapsedRealtime() }
+    fun touch(sessionId: String) {
+        synchronized(slotLock) { slots[key(sessionId)]?.lastUsed = SystemClock.elapsedRealtime() }
+    }
 
     /** Runs [block] (a wait for the user) with the session's agent screen kept from idle release. */
     suspend fun <T> holding(sessionId: String, block: suspend () -> T): T {
-        val s = slots[key(sessionId)] ?: return block()
-        s.holds.incrementAndGet()
+        val s = synchronized(slotLock) { slots[key(sessionId)]?.also { it.holds++ } } ?: return block()
         try {
             return block()
         } finally {
-            s.holds.decrementAndGet()
-            s.lastUsed = SystemClock.elapsedRealtime()
+            synchronized(slotLock) {
+                s.holds--
+                s.lastUsed = SystemClock.elapsedRealtime()
+            }
         }
     }
 
     suspend fun release(sessionId: String) {
-        val s = slots.remove(key(sessionId)) ?: return
-        publish()
-        s.muted.toList().forEach { unmute(s, it) }
-        runCatching { withContext(Dispatchers.IO) { shizuku.service().releaseDisplay(s.displayId) } }.onFailure { Log.w(TAG, "release failed", it) }
+        val s = mutex.withLock { synchronized(slotLock) { removeSlot(key(sessionId)) } } ?: return
+        releaseSlot(s)
     }
 
-    private fun publish() = _displays.update { slots.mapValues { it.value.displayId } }
+    // Caller holds slotLock so removing the last slot and publishing empty are atomic.
+    private fun removeSlot(sessionId: String): Slot? {
+        val slot = slots.remove(sessionId) ?: return null
+        publish()
+        return slot
+    }
+
+    private suspend fun releaseSlot(s: Slot) {
+        s.muted.toList().forEach { unmute(s, it) }
+        releaseDisplay(s.displayId)
+    }
+
+    private suspend fun releaseDisplay(displayId: Int) {
+        runCatching { withContext(Dispatchers.IO) { shizuku.service().releaseDisplay(displayId) } }
+            .onFailure { Log.w(TAG, "release failed", it) }
+    }
+
+    private fun publish() { _displays.value = slots.mapValues { it.value.displayId } }
 
     // ---- sound ---------------------------------------------------------------------------------
 
@@ -328,7 +384,7 @@ class AgentScreen @Inject constructor(
         val s = slots[key(sessionId)] ?: return false
         val t = s.handedOver ?: return false
         s.handedOver = null
-        s.lastUsed = SystemClock.elapsedRealtime()
+        touch(sessionId)
         if (tasks().none { it.taskId == t.taskId } || !move(t.taskId, s.displayId)) return false
         mute(sessionId, t.packageName)
         return true
@@ -409,6 +465,13 @@ class AgentScreen @Inject constructor(
         const val DEGRADED = "degraded"
         const val SPILL_WINDOW_MS = 3_000L
         const val SYSTEM_UI = "com.android.systemui"
+
+        /** A disappearing last display ends the wait immediately, including during a timeout. */
+        suspend fun awaitReaperTick(displays: StateFlow<Map<String, Int>>, tickMs: Long): Boolean {
+            if (displays.value.isEmpty()) return false
+            val emptied = withTimeoutOrNull(tickMs) { displays.first { it.isEmpty() } }
+            return emptied == null && displays.value.isNotEmpty()
+        }
 
         /** The reason for the app (Doctor, diagnostics, logs): the service's own, else the call's exception. */
         fun createFailure(serviceReason: String?, callError: Throwable?): String = when {

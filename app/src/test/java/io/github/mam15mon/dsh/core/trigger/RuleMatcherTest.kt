@@ -191,6 +191,34 @@ class RuleMatcherTest {
         )
     }
 
+    @Test fun onlyRegisteredOverdueOneShotsStayScheduled() {
+        assertEquals(20L, RuleMatcher.oneShotAlarmAt(20L, null, 10L))
+        assertEquals(20L, RuleMatcher.oneShotAlarmAt(20L, 20L, 25L))
+        assertEquals(20L, RuleMatcher.oneShotAlarmAt(20L, 20L, 20L))
+        assertNull(RuleMatcher.oneShotAlarmAt(20L, null, 25L))
+        assertNull(RuleMatcher.oneShotAlarmAt(20L, 19L, 25L))
+    }
+
+    @Test fun periodicAlarmWindowClampsTenPercentOfTheInterval() {
+        assertEquals(60_000L, RuleMatcher.periodicAlarmWindowMs(RuleSpec.MIN_EVERY_MINUTES))
+        assertEquals(60_000L, RuleMatcher.periodicAlarmWindowMs(10))
+        assertEquals(90_000L, RuleMatcher.periodicAlarmWindowMs(15))
+        assertEquals(300_000L, RuleMatcher.periodicAlarmWindowMs(50))
+        assertEquals(300_000L, RuleMatcher.periodicAlarmWindowMs(Int.MAX_VALUE))
+    }
+
+    @Test fun namedWifiTriggersRequestSsidMonitoringInEitherDirection() {
+        val spec = RuleSpec("Wi-Fi", Trigger.Wifi(true), action = RuleAction.Agent("go"))
+        val withSsid = RuleMatcher.FLAG_WIFI or RuleMatcher.FLAG_WIFI_SSID
+        assertEquals(RuleMatcher.FLAG_WIFI, RuleMatcher.monitorMask(listOf(spec)))
+        assertEquals(withSsid, RuleMatcher.monitorMask(listOf(spec.copy(trigger = Trigger.Wifi(true, "Home")))))
+        assertEquals(withSsid, RuleMatcher.monitorMask(listOf(spec.copy(extraTriggers = listOf(Trigger.Wifi(false, "Home"))))))
+        assertEquals(0, RuleMatcher.monitorMask(listOf(spec.copy(
+            trigger = Trigger.Manual,
+            conditions = listOf(Condition.Wifi(true, "Home")),
+        ))))
+    }
+
     @Test fun monitorMaskCoversPrimaryAndExtraTriggers() {
         val stepAction = RuleAction.Steps(listOf(Step("sound_mode")))
         assertEquals(0, RuleMatcher.monitorMask(listOf(

@@ -10,7 +10,7 @@ class DshNotificationListener : NotificationListenerService() {
     override fun onListenerDisconnected() { instance = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName) return
+        if (!TriggerEvents.needsNotificationEvents || sbn.packageName == packageName) return
         val extras = sbn.notification.extras
         TriggerEvents.notificationPosted(
             sbn.packageName,

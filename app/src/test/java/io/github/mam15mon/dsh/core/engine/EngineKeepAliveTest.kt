@@ -9,6 +9,11 @@ import org.junit.Test
 
 /** #52: 引擎常驻 keeps the engine (and the plugins' background work in it) running. */
 class EngineKeepAliveTest {
+    @Test fun idleDelayIsShorterInTheBackground() {
+        assertEquals(30_000L, EngineKeepAlive.idleDelayMs(isForeground = false))
+        assertEquals(300_000L, EngineKeepAlive.idleDelayMs(isForeground = true))
+    }
+
     @Test fun idleStopOnlyWithoutKeepAliveAndWithoutWork() {
         assertTrue(EngineKeepAlive.mayStopWhenIdle(keepAlive = false, running = false, accountBusy = false))
         assertFalse(EngineKeepAlive.mayStopWhenIdle(keepAlive = true, running = false, accountBusy = false))

@@ -107,7 +107,20 @@ class TriggerHub @Inject constructor(
     private val stateStore = RoutineStateStore(context)
     private val createLock = Mutex()
     private val syncLock = Mutex()
-    @Volatile private var cache: List<Pair<RuleEntity, RuleSpec>> = emptyList()
+    // An inexact alarm may still be waiting when a cold start or an edit reloads the rules.
+    private val pendingOneShots by lazy {
+        context.getSharedPreferences("automation_one_shots", Context.MODE_PRIVATE)
+    }
+    private class EnabledRules(val entries: List<Pair<RuleEntity, RuleSpec>>) {
+        val hasNotificationRules = entries.any { (_, spec) -> spec.allTriggers.any { it is Trigger.Notification } }
+        val hasAppRules = entries.any { (_, spec) -> spec.allTriggers.any { it is Trigger.AppOpened || it is Trigger.AppClosed } }
+    }
+
+    @Volatile private var cache = EnabledRules(emptyList())
+    @Volatile private var synced = false
+
+    internal val needsNotificationEvents: Boolean get() = !synced || cache.hasNotificationRules
+    internal val needsAppEvents: Boolean get() = !synced || cache.hasAppRules
 
     fun decode(e: RuleEntity): RuleSpec? = runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), e.specJson) }.getOrNull()
 
@@ -299,9 +312,14 @@ class TriggerHub @Inject constructor(
 
     /** Non-blocking caveats (e.g. inexact alarms) to mention when a rule is created. */
     fun caveats(spec: RuleSpec): List<String> = linkedSetOf<String>().apply {
-        if (spec.allTriggers.any { it is Trigger.Time } && !context.getSystemService(AlarmManager::class.java).canExact())
-            add("exact alarms are not allowed for DSH, so this time rule may fire several minutes late (grant 'Alarms & reminders' to fix)")
-        val minInterval = spec.allTriggers.filterIsInstance<Trigger.Time>().mapNotNull { it.everyMinutes }.minOrNull()
+        if (spec.allTriggers.any { it is Trigger.Time }) {
+            add("Android may delay time rules to save battery, especially while the phone is idle")
+            if (spec.action is RuleAction.Agent && Build.VERSION.SDK_INT >= 31) {
+                add("if Android blocks the engine from starting in the background, DSH can post a Tap to run notification")
+            }
+        }
+        val minInterval = spec.allTriggers.filterIsInstance<Trigger.Time>()
+            .mapNotNull { it.everyMinutes }.filter { it >= RuleSpec.MIN_EVERY_MINUTES }.minOrNull()
         if (minInterval != null && minInterval < 15) {
             add("while the phone sleeps (screen off, not moving), Android may batch runs more often than every 15 minutes into fewer, later ones")
             if (spec.dailyLimit in 1 until 1440 / minInterval) {
@@ -312,32 +330,51 @@ class TriggerHub @Inject constructor(
             add("no Google Play services: the geofence uses the platform location service and may fire minutes late")
     }.toList()
 
+    private fun nextOneShot(ruleId: Long, index: Int, onceAt: Long, nowMs: Long): Long? {
+        val registeredAt = pendingOneShots.getLong(oneShotKey(ruleId, index), 0L).takeIf { it != 0L }
+        return RuleMatcher.oneShotAlarmAt(onceAt, registeredAt, nowMs)
+    }
+
+    private fun oneShotKey(ruleId: Long, index: Int) = "$ruleId:$index"
+
     private fun hasLiveTriggers(e: RuleEntity, s: RuleSpec, nowMs: Long): Boolean =
-        s.allTriggers.any { t ->
-            t !is Trigger.Time || t.onceAtEpochMs == null || RuleMatcher.nextFire(t, e.createdAt, e.lastFiredAt, nowMs) != null
+        s.allTriggers.withIndex().any { (index, trigger) ->
+            val onceAt = (trigger as? Trigger.Time)?.onceAtEpochMs
+            onceAt == null || nextOneShot(e.id, index, onceAt, nowMs) != null
         }
 
     /** Re-registers OS hooks for all enabled rules. Call at boot and after any change. Never throws. */
-    suspend fun sync() = syncLock.withLock {
+    suspend fun sync() = sync(onlyIfNeeded = false)
+
+    private suspend fun sync(onlyIfNeeded: Boolean) = syncLock.withLock {
+        if (onlyIfNeeded && synced) return@withLock
         val all = runCatching { rules.all() }.getOrElse { Log.e(TAG, "cannot read rules", it); return@withLock }
         val now = System.currentTimeMillis()
-        val expiredOneShots = mutableSetOf<Long>()
-        cache = all.filter { it.enabled }.mapNotNull { e ->
+        val expiredOneShots = mutableListOf<RuleEntity>()
+        val enabled = all.filter { it.enabled }.mapNotNull { e ->
             val spec = decode(e) ?: return@mapNotNull null
             if (!hasLiveTriggers(e, spec, now)) {
-                expiredOneShots += e.id
+                expiredOneShots += e
                 null
             } else {
                 e to spec
             }
         }
-        expiredOneShots.forEach { id -> runCatching { rules.setEnabled(id, false) } }
+        cache = EnabledRules(enabled)
+        synced = true
+        expiredOneShots.forEach { e ->
+            runCatching { rules.replaceSpec(e.id, e.specJson, e.specJson, enabled = false) }
+        }
         all.forEach { e -> runCatching { cancelAlarms(e.id) } }
         val fences = mutableListOf<Triple<Long, Int, Trigger.Geofence>>()
-        cache.forEach { (e, s) ->
+        val oneShotKeys = mutableSetOf<String>()
+        enabled.forEach { (e, s) ->
             s.allTriggers.forEachIndexed { idx, t ->
                 when (t) {
                     is Trigger.Time -> {
+                        t.onceAtEpochMs?.let { onceAt ->
+                            if (nextOneShot(e.id, idx, onceAt, now) != null) oneShotKeys += oneShotKey(e.id, idx)
+                        }
                         runCatching { scheduleAlarm(e, t, idx, now) }.onFailure { Log.w(TAG, "rule ${e.id}[$idx]: cannot schedule", it) }
                         if (t.endAt != null && RuleMatcher.hasEndBehavior(s)) {
                             runCatching { scheduleEndAlarm(e, t, idx, now) }.onFailure { Log.w(TAG, "rule ${e.id}[$idx]: cannot schedule end", it) }
@@ -348,9 +385,13 @@ class TriggerHub @Inject constructor(
                 }
             }
         }
+        val obsoleteOneShots = pendingOneShots.all.keys - oneShotKeys
+        if (obsoleteOneShots.isNotEmpty()) {
+            pendingOneShots.edit().apply { obsoleteOneShots.forEach { remove(it) } }.apply()
+        }
         runCatching { syncGeofences(all.map { it.id }, fences) }
             .onFailure { Log.w(TAG, "geofence sync failed", it) }
-        val mask = RuleMatcher.monitorMask(cache.map { it.second })
+        val mask = RuleMatcher.monitorMask(enabled.map { it.second })
         runCatching { RuleMonitorService.setRunning(context, mask) }
         val shortcutCandidates = all.mapNotNull { e ->
             val s = decode(e) ?: return@mapNotNull null
@@ -364,32 +405,8 @@ class TriggerHub @Inject constructor(
      * timers auto-disabled when no live trigger remains), then each matching rule fires in its own job.
      */
     fun onEvent(event: DeviceEvent): Job = scope.launch {
-        if (cache.isEmpty()) sync()
-        var oneShotMatch: Pair<RuleEntity, RuleSpec>? = null
-        if (event is DeviceEvent.Time) rules.get(event.ruleId)?.let { e ->
-            val s = decode(e)
-            val t = s?.allTriggers?.getOrNull(event.triggerIndex) as? Trigger.Time
-            if (t != null && e.enabled) {
-                if (event.isEnd) {
-                    if (t.endAt != null && RuleMatcher.hasEndBehavior(s)) {
-                        runCatching { scheduleEndAlarm(e, t, event.triggerIndex) }
-                    }
-                } else if (t.onceAtEpochMs != null) {
-                    oneShotMatch = e to s
-                    val otherLive = s.allTriggers.withIndex().any { (idx, tr) ->
-                        idx != event.triggerIndex && (tr !is Trigger.Time || tr.onceAtEpochMs == null ||
-                            RuleMatcher.nextFire(tr, e.createdAt, e.lastFiredAt, System.currentTimeMillis()) != null)
-                    }
-                    if (!otherLive) {
-                        runCatching { rules.setEnabled(e.id, false) }
-                        cache = cache.filterNot { it.first.id == e.id }
-                    }
-                } else {
-                    runCatching { scheduleAlarm(e.copy(lastFiredAt = System.currentTimeMillis()), t, event.triggerIndex) }
-                }
-            }
-        }
-        val candidates = (cache + listOfNotNull(oneShotMatch)).distinctBy { it.first.id }
+        if (!synced) sync(onlyIfNeeded = true)
+        val candidates = if (event is DeviceEvent.Time) listOfNotNull(handleTimeAlarm(event)) else cache.entries
         // Samsung Routines behavior: end any active rule matching its closing trigger first (bypassing cooldown).
         val toEnd = candidates.filter { (e, s) ->
             RuleMatcher.hasEndBehavior(s) &&
@@ -400,16 +417,47 @@ class TriggerHub @Inject constructor(
             activeStepJobs.remove(e.id)?.cancel()
             scope.launch { endRule(e, s, event) }
         }
-        val allConds = candidates.flatMap { it.second.conditions }
-        val state = if (allConds.isEmpty()) DeviceState() else collectDeviceState(allConds)
+        val matched = candidates.mapNotNull { (e, spec) ->
+            runCatching { RuleMatcher.matchRule(e.id, spec, event) }
+                .onFailure { Log.w(TAG, "rule ${e.id}: cannot match trigger", it) }
+                .getOrNull()?.let { Triple(e, spec, it.value) }
+        }
+        if (matched.isEmpty()) return@launch
+
+        val conditions = matched.flatMap { it.second.conditions }
+        val state = if (conditions.isEmpty()) DeviceState() else collectDeviceState(conditions)
         val nowTime = LocalTime.now()
         val nowDate = LocalDate.now()
-        candidates.mapNotNull { (e, s) ->
-            runCatching {
-                val hit = RuleMatcher.matchRule(e.id, s, event) ?: return@mapNotNull null
-                if (s.conditions.all { RuleMatcher.holds(it, nowTime, nowDate, state) }) Triple(e, s, hit.value) else null
-            }.onFailure { Log.w(TAG, "rule ${e.id}: cannot evaluate", it) }.getOrNull()
-        }.forEach { (e, s, matchedTrigger) -> scope.launch { fire(e, s, event, matchedTrigger = matchedTrigger) } }
+        for ((e, spec, trigger) in matched) {
+            val holds = runCatching { spec.conditions.all { RuleMatcher.holds(it, nowTime, nowDate, state) } }
+                .onFailure { Log.w(TAG, "rule ${e.id}: cannot evaluate conditions", it) }.getOrDefault(false)
+            if (holds) scope.launch { fire(e, spec, event, matchedTrigger = trigger) }
+        }
+    }
+
+    private suspend fun handleTimeAlarm(event: DeviceEvent.Time): Pair<RuleEntity, RuleSpec>? = syncLock.withLock {
+        val e = rules.get(event.ruleId)?.takeIf { it.enabled } ?: return@withLock null
+        val spec = decode(e) ?: return@withLock null
+        val t = spec.allTriggers.getOrNull(event.triggerIndex) as? Trigger.Time ?: return@withLock null
+        val now = System.currentTimeMillis()
+        val onceAt = t.onceAtEpochMs
+        when {
+            event.isEnd -> {
+                if (t.endAt == null || !RuleMatcher.hasEndBehavior(spec)) return@withLock null
+                runCatching { scheduleEndAlarm(e, t, event.triggerIndex, now) }
+            }
+            onceAt != null -> {
+                val key = oneShotKey(e.id, event.triggerIndex)
+                if (onceAt <= 0L || onceAt > now || pendingOneShots.getLong(key, 0L) != onceAt) return@withLock null
+                pendingOneShots.edit().remove(key).apply()
+                if (!hasLiveTriggers(e, spec, now)) {
+                    runCatching { rules.replaceSpec(e.id, e.specJson, e.specJson, enabled = false) }
+                    cache = EnabledRules(cache.entries.filterNot { it.first.id == e.id })
+                }
+            }
+            else -> runCatching { scheduleAlarm(e.copy(lastFiredAt = now), t, event.triggerIndex, now) }
+        }
+        e to spec
     }
 
     private fun collectDeviceState(conditions: List<Condition>): DeviceState {
@@ -877,19 +925,31 @@ class TriggerHub @Inject constructor(
     }
 
     private fun scheduleAlarm(e: RuleEntity, t: Trigger.Time, triggerIndex: Int, nowMs: Long = System.currentTimeMillis()) {
-        val next = RuleMatcher.nextFire(t, e.createdAt, e.lastFiredAt, nowMs) ?: return
+        val onceAt = t.onceAtEpochMs
+        val next = if (onceAt == null) RuleMatcher.nextFire(t, e.createdAt, e.lastFiredAt, nowMs)
+            else nextOneShot(e.id, triggerIndex, onceAt, nowMs)
+        if (next == null) return
         val am = context.getSystemService(AlarmManager::class.java)
         val pi = alarmIntent(e.id, triggerIndex, isEnd = false)
-        if (am.canExact()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
-        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+        val interval = t.everyMinutes
+        if (interval != null && onceAt == null) {
+            am.setWindow(AlarmManager.RTC_WAKEUP, next, RuleMatcher.periodicAlarmWindowMs(interval), pi)
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+            if (onceAt != null) {
+                val key = oneShotKey(e.id, triggerIndex)
+                if (pendingOneShots.getLong(key, 0L) != onceAt) {
+                    pendingOneShots.edit().putLong(key, onceAt).apply()
+                }
+            }
+        }
     }
 
     private fun scheduleEndAlarm(e: RuleEntity, t: Trigger.Time, triggerIndex: Int, nowMs: Long = System.currentTimeMillis()) {
         val next = RuleMatcher.nextEndFire(t, nowMs) ?: return
         val am = context.getSystemService(AlarmManager::class.java)
         val pi = alarmIntent(e.id, triggerIndex, isEnd = true)
-        if (am.canExact()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
-        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
     }
 
     // ---- geofence ------------------------------------------------------------------------------
@@ -937,6 +997,7 @@ class TriggerHub @Inject constructor(
                 fences.forEach { (id, idx, g) ->
                     addGeofence(Geofence.Builder().setRequestId(RuleMatcher.geofenceRequestId(id, idx)).setCircularRegion(g.lat, g.lng, g.radiusM)
                         .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                        .setNotificationResponsiveness(GEOFENCE_RESPONSIVENESS_MS)
                         .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT).build())
                 }
             }.build()
@@ -981,10 +1042,8 @@ class TriggerHub @Inject constructor(
 
     private companion object {
         const val TAG = "TriggerHub"
+        const val GEOFENCE_RESPONSIVENESS_MS = 120_000
         /** A stuck agent run stops holding back the rule's next run after this long. */
         const val AGENT_RUN_MAX_MS = 30 * 60_000L
     }
 }
-
-/** Exact alarms need no grant before Android 12, where `canScheduleExactAlarms()` does not exist (#8). */
-fun AlarmManager.canExact(): Boolean = android.os.Build.VERSION.SDK_INT < 31 || canScheduleExactAlarms()

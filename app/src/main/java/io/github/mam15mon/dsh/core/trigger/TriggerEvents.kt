@@ -38,6 +38,9 @@ object TriggerEvents {
 
     fun init(context: Context) { hub = EntryPointAccessors.fromApplication(context, TriggerEntryPoint::class.java).triggerHub() }
 
+    val needsNotificationEvents: Boolean get() = hub?.needsNotificationEvents == true
+    val needsAppEvents: Boolean get() = hub?.needsAppEvents == true
+
     fun emit(event: DeviceEvent) { runCatching { hub?.onEvent(event) } }
     fun appOpened(pkg: String) = emit(DeviceEvent.AppOpened(pkg))
     fun appClosed(pkg: String) = emit(DeviceEvent.AppClosed(pkg))

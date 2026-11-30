@@ -18,7 +18,10 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.platform.Notifications
@@ -29,16 +32,18 @@ import io.github.mam15mon.dsh.core.platform.Notifications
  */
 class RuleMonitorService : Service() {
     private var lastBattery: Int? = null
-    private var lastSsid: String? = null
-    private var wifiConnected = false
-    /** False until the first network callback: the current Wi-Fi is the baseline, not a "connected" event. */
-    private var wifiSeeded = false
+    // Deliver callbacks on the service thread so a mask change and a callback cannot interleave.
+    private val callbackHandler = Handler(Looper.getMainLooper())
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiMode = 0
     private var activeMask = 0
     private var stdMask = 0
     private var btRegistered = false
-    private var wifiRegistered = false
-    private var netRegistered = false
-    private var lastNetType: String? = null
+    private val wifiNetworks = linkedMapOf<Network, String?>()
+    private var wifiSeeded = false
+    private var wifiConnected = false
+    private var lastSsid: String? = null
+    private var defaultNetCallback: ConnectivityManager.NetworkCallback? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -68,27 +73,39 @@ class RuleMonitorService : Service() {
         }
     }
 
-    private fun currentNetType(cm: ConnectivityManager): String {
-        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return "offline"
-        return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-            else -> "offline"
+    private fun netType(caps: NetworkCapabilities?): String = when {
+        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+        caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+        else -> "offline"
+    }
+
+    private fun currentNetType(cm: ConnectivityManager): String =
+        netType(cm.activeNetwork?.let(cm::getNetworkCapabilities))
+
+    private fun defaultNetCallback(cm: ConnectivityManager) = object : ConnectivityManager.NetworkCallback() {
+        private var lastType = currentNetType(cm)
+        private var currentNetwork: Network? = null
+
+        override fun onAvailable(network: Network) {
+            if (this !== defaultNetCallback) return
+            currentNetwork = network
+            // Android follows onAvailable with onCapabilitiesChanged for this network.
         }
-    }
 
-    private val defaultNetCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = checkNetChange()
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = checkNetChange()
-        override fun onLost(network: Network) = checkNetChange()
-    }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (this === defaultNetCallback && network == currentNetwork) emitChange(netType(caps))
+        }
 
-    private fun checkNetChange() {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val next = currentNetType(cm)
-        if (next != lastNetType) {
-            lastNetType = next
-            TriggerEvents.emit(DeviceEvent.Network(next))
+        override fun onLost(network: Network) {
+            if (this !== defaultNetCallback || network != currentNetwork) return
+            currentNetwork = null
+            emitChange(currentNetType(cm))
+        }
+
+        private fun emitChange(type: String) {
+            if (type == lastType) return
+            lastType = type
+            TriggerEvents.emit(DeviceEvent.Network(type))
         }
     }
 
@@ -107,30 +124,68 @@ class RuleMonitorService : Service() {
         }
     }
 
-    private fun onWifi(caps: NetworkCapabilities) {
-        @Suppress("DEPRECATION")
+    private fun wifiSsid(caps: NetworkCapabilities): String? {
         val info = if (Build.VERSION.SDK_INT >= 31) caps.transportInfo as? WifiInfo
-            else runCatching { getSystemService(WifiManager::class.java).connectionInfo }.getOrNull()
-        val ssid = info?.ssid?.trim('"')?.takeIf { it != "<unknown ssid>" && it.isNotEmpty() }
-        if (!wifiSeeded) { wifiSeeded = true; wifiConnected = true; lastSsid = ssid; return }
-        if (!wifiConnected || (ssid != null && ssid != lastSsid)) {
+            else legacyWifiInfo()
+        return info?.ssid?.trim('"')?.takeIf { it != "<unknown ssid>" && it.isNotEmpty() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyWifiInfo(): WifiInfo? =
+        runCatching { getSystemService(WifiManager::class.java).connectionInfo }.getOrNull()
+
+    private fun onWifiConnected(ssid: String?) {
+        if (!wifiSeeded) {
+            wifiSeeded = true
             wifiConnected = true
             lastSsid = ssid
-            TriggerEvents.emit(DeviceEvent.Wifi(true, ssid))
+            return
+        }
+        if (wifiConnected && (ssid == null || ssid == lastSsid)) return
+        wifiConnected = true
+        lastSsid = ssid
+        TriggerEvents.emit(DeviceEvent.Wifi(true, ssid))
+    }
+
+    private fun connectionOnlyCallback() = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (this !== wifiCallback) return
+            wifiNetworks.putIfAbsent(network, null)
+            onWifiConnected(null)
+        }
+
+        override fun onLost(network: Network) {
+            if (this === wifiCallback) onWifiLost(network)
         }
     }
 
-    // NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) is API 31+; constructing it on 29/30 crashed the service.
-    private val netCallback: ConnectivityManager.NetworkCallback =
-        if (Build.VERSION.SDK_INT >= 31) object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = onWifi(caps)
-            override fun onLost(network: Network) = onWifiLost()
-        } else object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = onWifi(caps)
-            override fun onLost(network: Network) = onWifiLost()
+    private inner class SsidCallback : ConnectivityManager.NetworkCallback {
+        constructor() : super()
+
+        @RequiresApi(31)
+        constructor(flags: Int) : super(flags)
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (this !== wifiCallback) return
+            val ssid = wifiSsid(caps)
+            wifiNetworks[network] = ssid ?: wifiNetworks[network]
+            // With overlapping Wi-Fi networks, updates from the older one do not change the current SSID.
+            if (wifiNetworks.keys.last() == network) onWifiConnected(wifiNetworks[network])
         }
 
-    private fun onWifiLost() {
+        override fun onLost(network: Network) {
+            if (this === wifiCallback) onWifiLost(network)
+        }
+    }
+
+    private fun onWifiLost(network: Network) {
+        if (!wifiNetworks.containsKey(network)) return
+        val current = wifiNetworks.keys.last() == network
+        wifiNetworks.remove(network)
+        if (wifiNetworks.isNotEmpty()) {
+            if (current) onWifiConnected(wifiNetworks.values.last())
+            return
+        }
         if (!wifiSeeded || wifiConnected) {
             wifiSeeded = true
             wifiConnected = false
@@ -207,57 +262,75 @@ class RuleMonitorService : Service() {
             }
         }
 
-        val wantWifi = (mask and RuleMatcher.FLAG_WIFI) != 0
-        if (wantWifi != wifiRegistered) {
-            if (wantWifi) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val nextWifiMode = mask and (RuleMatcher.FLAG_WIFI or RuleMatcher.FLAG_WIFI_SSID)
+        if (nextWifiMode != wifiMode) {
+            stopWifiCallback(cm)
+            if ((nextWifiMode and RuleMatcher.FLAG_WIFI) != 0) {
                 runCatching {
-                    val cm = getSystemService(ConnectivityManager::class.java)
-                    @Suppress("DEPRECATION")
-                    val alreadyOnWifi = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-                    wifiConnected = alreadyOnWifi
-                    wifiSeeded = !alreadyOnWifi
-                    lastSsid = null
-                    cm.registerNetworkCallback(
-                        NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), netCallback)
-                    wifiRegistered = true
+                    startWifiCallback(cm, includeSsid = (nextWifiMode and RuleMatcher.FLAG_WIFI_SSID) != 0)
+                    wifiMode = nextWifiMode
                 }.onFailure { android.util.Log.w("RuleMonitorService", "network callback", it) }
-            } else {
-                runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
-                wifiRegistered = false
-                wifiConnected = false
-                wifiSeeded = false
-                lastSsid = null
             }
         }
 
         val wantNet = (mask and RuleMatcher.FLAG_NETWORK) != 0
-        if (wantNet != netRegistered) {
+        if (wantNet != (defaultNetCallback != null)) {
             if (wantNet) {
                 runCatching {
-                    val cm = getSystemService(ConnectivityManager::class.java)
-                    lastNetType = currentNetType(cm)
-                    cm.registerDefaultNetworkCallback(defaultNetCallback)
-                    netRegistered = true
+                    val callback = defaultNetCallback(cm)
+                    cm.registerDefaultNetworkCallback(callback, callbackHandler)
+                    defaultNetCallback = callback
                 }.onFailure { android.util.Log.w("RuleMonitorService", "default network callback", it) }
             } else {
-                runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(defaultNetCallback) }
-                netRegistered = false
-                lastNetType = null
+                stopDefaultNetCallback(cm)
             }
         }
-        activeMask = mask
+        if (wifiMode == nextWifiMode && wantNet == (defaultNetCallback != null)) activeMask = mask
+        else activeMask = 0
+    }
+
+    private fun startWifiCallback(cm: ConnectivityManager, includeSsid: Boolean) {
+        @Suppress("DEPRECATION")
+        val connected = cm.allNetworks.any {
+            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        wifiSeeded = !connected
+        wifiConnected = connected
+        val callback = when {
+            !includeSsid -> connectionOnlyCallback()
+            Build.VERSION.SDK_INT >= 31 -> SsidCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO)
+            else -> SsidCallback()
+        }
+        cm.registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+            callback, callbackHandler,
+        )
+        wifiCallback = callback
+    }
+
+    private fun stopWifiCallback(cm: ConnectivityManager) {
+        wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        wifiCallback = null
+        wifiMode = 0
+        wifiNetworks.clear()
+        lastSsid = null
+    }
+
+    private fun stopDefaultNetCallback(cm: ConnectivityManager) {
+        defaultNetCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        defaultNetCallback = null
     }
 
     override fun onDestroy() {
         running = false
         if (stdMask != 0) runCatching { unregisterReceiver(receiver) }
         if (btRegistered) runCatching { unregisterReceiver(btReceiver) }
-        if (wifiRegistered) runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCallback) }
-        if (netRegistered) runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(defaultNetCallback) }
+        val cm = getSystemService(ConnectivityManager::class.java)
+        stopWifiCallback(cm)
+        stopDefaultNetCallback(cm)
         stdMask = 0
         btRegistered = false
-        wifiRegistered = false
-        netRegistered = false
         activeMask = 0
         super.onDestroy()
     }
