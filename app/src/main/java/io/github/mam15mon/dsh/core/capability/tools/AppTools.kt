@@ -66,7 +66,7 @@ class AppTools @Inject constructor(
             }
         },
         object : Tool("app_info", ToolGroup.Apps, Risk.read, false,
-            "Details of an installed app: version, install/update time, size, and its exported activities (full names usable as app_launch activity).", {
+            "Details of an installed app: version, install/update time, size, default launch activity, and exported activities (usable as app_launch activity).", {
             string("package", "Package name", required = true)
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
@@ -74,19 +74,23 @@ class AppTools @Inject constructor(
                 val info = try { pm.getPackageInfo(p, PackageManager.GET_ACTIVITIES) } catch (e: PackageManager.NameNotFoundException) {
                     throw InvalidArgsException("Not installed: $p") }
                 val ai = info.applicationInfo!!
+                val launchActivity = pm.getLaunchIntentForPackage(p)?.component?.className
                 return ToolResult.text(buildString {
                     appendLine("${label(ai)} ($p) ${info.versionName}")
                     appendLine("installed ${java.util.Date(info.firstInstallTime)}, updated ${java.util.Date(info.lastUpdateTime)}")
                     appendLine("apk ${File(ai.sourceDir).length() / 1024 / 1024} MB, system=${(ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0}")
+                    if (launchActivity != null) appendLine("launch activity: $launchActivity")
                     append("exported activities: ${info.activities?.filter { it.exported }?.take(30)?.joinToString { it.name } ?: "-"}")
                 })
             }
         },
         object : Tool("app_launch", ToolGroup.Apps, Risk.write, true,
             "Open an app by package name (optionally a specific exported activity). With Shizuku it opens on your own background screen, " +
-                "so the user keeps using their phone; the screen_* tools then act there. The result says which screen was used.", {
+                "so the user keeps using their phone; the screen_* tools then act there. The result says which screen was used. " +
+                "If a system \"Open with\" chooser appears: tap the target app if listed (do not dismiss it); if only unrelated apps appear or the app fails to open, " +
+                "call app_info to get its launch/exported activity and retry with explicit activity (or screen: \"main\" if the background screen fails).", {
             string("package", "Package name", required = true)
-            string("activity", "Fully-qualified exported activity (optional)")
+            string("activity", "Fully-qualified exported activity (optional; use from app_info if package-only launch fails)")
             string(SCREEN, SCREEN_DESC, enum = listOf("agent", "main"))
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {

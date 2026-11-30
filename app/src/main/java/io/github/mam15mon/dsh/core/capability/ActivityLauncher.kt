@@ -52,18 +52,7 @@ class ActivityLauncher @Inject constructor(
     }
 
     private suspend fun viaShell(intent: Intent, displayId: Int?, expect: String?): String {
-        // An intent: URI keeps only scalar extras; integer lists (alarm repeat days) go as `--eial`.
-        val lists = intent.extras?.keySet().orEmpty().mapNotNull { k ->
-            @Suppress("DEPRECATION") (intent.extras?.get(k) as? ArrayList<*>)?.takeIf { l -> l.all { it is Int } }?.let { k to it }
-        }
-        val plain = Intent(intent).apply { lists.forEach { removeExtra(it.first) } }
-        val uri = plain.toUri(Intent.URI_INTENT_SCHEME)
-        val r = shizuku.exec(buildString {
-            append("am start -W")
-            if (displayId != null) append(" --display $displayId")
-            lists.forEach { (k, l) -> if (l.isNotEmpty()) append(" --eial ${shellQuote(k)} ${l.joinToString(",")}") }
-            append(" ${shellQuote(uri)}")
-        })
+        val r = shizuku.exec(buildShellCommand(intent, displayId))
         // `am start` exits 0 on several Android versions even after "Error: Activity not started".
         val out = r.output
         if (r.code != 0 || out.contains("Error") || (out.contains("Status:") && !out.contains("Status: ok")))
@@ -71,19 +60,89 @@ class ActivityLauncher @Inject constructor(
         return "ok (via ${shizuku.label})" + if (displayId == null) confirm(expect) else confirmOn(displayId, expect)
     }
 
-    private fun shellQuote(s: String) = "'" + s.replace("'", "'\\''") + "'"
-
     private suspend fun confirm(expect: String?): String {
         if (expect == null || DshAccessibilityService.instance == null) return ""
-        repeat(10) { if (DshAccessibilityService.foregroundPackage.value == expect) return ""; kotlinx.coroutines.delay(250) }
-        return " — but $expect is not in front yet (it may still be loading, or Android blocked it); check with screen_read"
+        var front: String? = null
+        repeat(10) {
+            front = DshAccessibilityService.foregroundPackage.value
+            if (front == expect) return ""
+            kotlinx.coroutines.delay(250)
+        }
+        return notInFrontNote(expect, front, onAgentScreen = false)
     }
 
     private suspend fun confirmOn(displayId: Int, expect: String?): String {
         val svc = DshAccessibilityService.instance ?: return ""
         if (expect == null) return ""
-        repeat(10) { if (runCatching { svc.snapshot(displayId).packageName }.getOrNull() == expect) return ""; kotlinx.coroutines.delay(250) }
-        return " — but $expect is not in front of the agent screen yet (it may still be loading); check with screen_read"
+        var front: String? = null
+        repeat(10) {
+            front = runCatching { svc.snapshot(displayId).packageName }.getOrNull()
+            if (front == expect) return ""
+            kotlinx.coroutines.delay(250)
+        }
+        return notInFrontNote(expect, front, onAgentScreen = true)
+    }
+
+    internal companion object {
+        private fun shellQuote(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+        /**
+         * Builds the `am start` command for [intent]. Plain explicit-component launches (e.g. `app_launch`)
+         * use `-n pkg/cls` flags directly instead of an `intent:` URI so OEM `am` parsers cannot drop the
+         * component and fall back to a broad implicit chooser.
+         */
+        internal fun buildShellCommand(intent: Intent, displayId: Int?): String {
+            val component = intent.component
+            val hasExtras = intent.extras?.isEmpty == false
+            if (component != null && intent.data == null && intent.type == null && !hasExtras && intent.selector == null) {
+                return buildString {
+                    append("am start -W")
+                    if (displayId != null) append(" --display $displayId")
+                    intent.action?.let { append(" -a ${shellQuote(it)}") }
+                    intent.categories?.forEach { append(" -c ${shellQuote(it)}") }
+                    if (intent.flags != 0) {
+                        val f = if (intent.flags > 0) "0x${intent.flags.toString(16)}" else intent.flags.toString()
+                        append(" -f $f")
+                    }
+                    append(" -n ${shellQuote(component.flattenToString())}")
+                }
+            }
+            // An intent: URI keeps only scalar extras; integer lists (alarm repeat days) go as `--eial`.
+            val lists = intent.extras?.keySet().orEmpty().mapNotNull { k ->
+                @Suppress("DEPRECATION") (intent.extras?.get(k) as? ArrayList<*>)?.takeIf { l -> l.all { it is Int } }?.let { k to it }
+            }
+            val plain = Intent(intent).apply { lists.forEach { removeExtra(it.first) } }
+            val uri = plain.toUri(Intent.URI_INTENT_SCHEME)
+            return buildString {
+                append("am start -W")
+                if (displayId != null) append(" --display $displayId")
+                lists.forEach { (k, l) -> if (l.isNotEmpty()) append(" --eial ${shellQuote(k)} ${l.joinToString(",")}") }
+                append(" ${shellQuote(uri)}")
+            }
+        }
+
+        internal fun isChooserPackage(pkg: String?): Boolean {
+            if (pkg.isNullOrBlank()) return false
+            val lower = pkg.lowercase()
+            return lower == "android" || "intentresolver" in lower || "resolver" in lower || "chooser" in lower
+        }
+
+        internal fun notInFrontNote(expect: String, front: String?, onAgentScreen: Boolean): String {
+            if (isChooserPackage(front)) {
+                val mainHint = if (onAgentScreen) " (or screen: \"main\" if the agent screen still fails)" else ""
+                return " — but a system chooser ($front, \"Open with…\") appeared instead of $expect. " +
+                    "Check with screen_read: if $expect is listed, tap it (closing the chooser cancels the launch); " +
+                    "if only unrelated apps appear, dismiss it, check app_info for the launch/exported activity, and retry app_launch with explicit activity$mainHint."
+            }
+            val cur = front?.takeIf { it.isNotBlank() }?.let { " (current: $it)" } ?: ""
+            return if (onAgentScreen) {
+                " — but $expect is not in front of the agent screen yet$cur (it may still be loading). " +
+                    "Check with screen_read; if it did not open, get its activity via app_info and retry app_launch with explicit activity, or try screen: \"main\"."
+            } else {
+                " — but $expect is not in front yet$cur (it may still be loading, or Android blocked it). " +
+                    "Check with screen_read; if it did not open, get its activity via app_info and retry app_launch with explicit activity."
+            }
+        }
     }
 
     suspend fun launchResult(prefix: String, intent: Intent, displayId: Int? = null, expect: String? = null): ToolResult =
