@@ -94,6 +94,7 @@ class DshAccessibilityService : AccessibilityService() {
      * unless DSH is the only app on screen.
      */
     fun snapshot(displayId: Int = Display.DEFAULT_DISPLAY): ScreenSnapshot {
+        if (Build.VERSION.SDK_INT >= 33) runCatching { clearCache() }
         val nodes = ArrayList<AccessibilityNodeInfo>()
         val elements = ArrayList<UiElement>()
         if (Build.VERSION.SDK_INT < 30) {
@@ -106,9 +107,12 @@ class DshAccessibilityService : AccessibilityService() {
         val others = apps.filter { it.second.packageName?.toString() != packageName }
         val shownApps = (others.ifEmpty { apps }).sortedByDescending { it.first.isActive || it.first.isFocused }
         val system = wins.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.second.packageName?.toString() != packageName }
+        val activeRoot = if (displayId == Display.DEFAULT_DISPLAY && shownApps.isEmpty()) rootInActiveWindow else null
         shownApps.forEach { (_, root) -> walk(root, 0, false, nodes, elements) }
+        activeRoot?.let { walk(it, 0, false, nodes, elements) }
         system.forEach { (_, root) -> walk(root, 0, true, nodes, elements) }
-        val pkg = shownApps.firstOrNull()?.second?.packageName?.toString() ?: wins.firstOrNull()?.second?.packageName?.toString()
+        val pkg = (shownApps.firstOrNull()?.second ?: activeRoot)?.packageName?.toString()
+            ?: wins.firstOrNull()?.second?.packageName?.toString()
         return ScreenSnapshot(displayId, pkg, elements, nodes)
     }
 

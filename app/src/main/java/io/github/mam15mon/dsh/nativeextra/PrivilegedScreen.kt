@@ -1,5 +1,6 @@
 package io.github.mam15mon.dsh.nativeextra
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.content.Context
 import android.hardware.display.DisplayManager
@@ -10,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import io.github.mam15mon.dsh.core.capability.*
 import io.github.mam15mon.dsh.core.capability.tools.Images
 import io.github.mam15mon.dsh.service.FloatingBallService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -19,11 +21,13 @@ import javax.inject.Singleton
 
 @Singleton
 class PrivilegedScreen @Inject constructor(@ApplicationContext private val context: Context, private val shell: PhoneShell, private val ocr: ScreenOcr) {
-    suspend fun capture(display: Int) = FloatingBallService.withoutOverlays {
+    suspend fun capture(display: Int) = capture(display, maxWidth = 1280)
+
+    private suspend fun capture(display: Int, maxWidth: Int) = FloatingBallService.withoutOverlays {
         val bytes = withContext(Dispatchers.IO) {
             val svc = shell.service()
             if (display == 0) ParcelFileDescriptor.AutoCloseInputStream(svc.captureMain()).use { it.readBytes() }
-            else svc.captureDisplay(display, 1280)
+            else svc.captureDisplay(display, maxWidth)
         } ?: error("No screenshot of display $display")
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screenshot")
     }
@@ -42,15 +46,34 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         }
         val result = JSONObject(withContext(Dispatchers.IO) { shell.service().screen(name, args.toString(), call.sessionId, display) })
         if (!result.getBoolean("ok")) return ToolResult.error("device_screen_failed", result.getString("text"))
-        var text = "${shell.label} · ${result.getString("text")}"
-        if (name == "screen_read" && args.bool("ocr") == true) {
-            val bitmap = capture(display)
-            try { text += "\nRecognized text (use screen-pixel coordinates to tap):\n" + ocr.read(bitmap).joinToString("\n") { "${it.text} @${it.x},${it.y}" } }
-            finally { bitmap.recycle() }
-        }
+        val tree = "${shell.label} · ${result.getString("text")}"
+        val text = tree + ocrSection(name, args, result, capture = { maxWidth -> capture(display, maxWidth) }, recognize = ocr::read)
         return ToolResult.text(text).withOutcome(
             if (name == "screen_read") ActionOutcome.ReadChanged else if (name == "screen_wait") null
             else if (result.optBoolean("unchanged")) ActionOutcome.NoEffect else ActionOutcome.Effective,
             result.optInt("fingerprint"))
+    }
+
+    companion object {
+        internal suspend fun ocrSection(
+            name: String,
+            args: JsonObject,
+            result: JSONObject,
+            capture: suspend (maxWidth: Int) -> Bitmap,
+            recognize: suspend (Bitmap) -> List<OcrLine>,
+        ): String {
+            if (name != "screen_read") return ""
+            val forceOcr = args.bool("ocr") == true
+            if (!forceOcr && result.optInt("readable", Int.MAX_VALUE) >= ScreenOcr.SPARSE) return ""
+            val lines = try {
+                val bitmap = capture(0) // Use screen pixels on virtual displays, too.
+                try { recognize(bitmap) } finally { bitmap.recycle() }
+            } catch (e: Exception) {
+                if (forceOcr || e is CancellationException) throw e
+                return ""
+            }
+            return "\nRecognized text (use screen-pixel coordinates to tap):\n" +
+                lines.joinToString("\n") { "${it.text} @${it.x},${it.y}" }
+        }
     }
 }

@@ -4,7 +4,9 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.DeadObjectException
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
@@ -16,41 +18,44 @@ import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.TimeoutException
 
 /** Lives in the privileged process for both Root and Shizuku; nodes never cross a UID boundary. */
 class ServiceScreen(private val exec: (String, Long) -> String) {
     private val thread = HandlerThread("dsh-device-ui").apply { start() }
-    private var connected: UiAutomation? = null
-    private val automation: UiAutomation get() = connected ?: run {
-        val connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance()
-        val type = Class.forName("android.app.IUiAutomationConnection")
-        val ui = UiAutomation::class.java.getConstructor(Looper::class.java, type).newInstance(thread.looper, connection)
-        UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType).invoke(ui, 1) // do not suppress accessibility services
-        ui.serviceInfo = ui.serviceInfo.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        }
-        ui.waitForIdle(100, 5_000)
-        connected = ui
-        ui
-    }
+    private val automation = AutomationConnection(
+        connect = {
+            val connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance()
+            val type = Class.forName("android.app.IUiAutomationConnection")
+            val ui = UiAutomation::class.java.getConstructor(Looper::class.java, type).newInstance(thread.looper, connection)
+            UiAutomation::class.java.getMethod("connect", Int::class.javaPrimitiveType).invoke(ui, 1) // FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
+            ui
+        },
+        serviceInfo = { it.serviceInfo },
+        setServiceInfo = { ui, info -> ui.serviceInfo = info },
+        waitForIdle = UiAutomation::waitForIdle,
+        disconnect = { UiAutomation::class.java.getMethod("disconnect").invoke(it) },
+    )
     private val views = object : LinkedHashMap<String, StableIds>(16, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StableIds>?) = size > 64
     }
     private class Read(val frame: Frame, val nodes: List<AccessibilityNodeInfo>)
 
-    private fun read(session: String, display: Int): Read {
+    private fun read(session: String, display: Int): Read = automation.use { ui ->
         val nodes = ArrayList<AccessibilityNodeInfo>()
         val elements = ArrayList<UiElement>()
-        val windows = (if (android.os.Build.VERSION.SDK_INT >= 30) automation.windowsOnAllDisplays.get(display).orEmpty()
-            else { require(display == 0); automation.windows }).mapNotNull { w -> w.root?.let { w to it } }
+        val windows = (if (Build.VERSION.SDK_INT >= 30) ui.windowsOnAllDisplays.get(display).orEmpty()
+            else { require(display == 0); ui.windows }).mapNotNull { w -> w.root?.let { w to it } }
         val apps = windows.filter { it.first.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         val shown = apps.filter { it.second.packageName?.toString() != BuildConfig.APPLICATION_ID }.ifEmpty { apps }
             .sortedByDescending { it.first.isActive || it.first.isFocused }
+        val activeRoot = if (Build.VERSION.SDK_INT >= 30 && display == 0 && shown.isEmpty()) ui.rootInActiveWindow else null
         shown.forEach { walk(it.second, 0, false, nodes, elements) }
+        activeRoot?.let { walk(it, 0, false, nodes, elements) }
         windows.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM }.forEach { walk(it.second, 0, true, nodes, elements) }
-        val pkg = shown.firstOrNull()?.second?.packageName?.toString()
+        val pkg = (shown.firstOrNull()?.second ?: activeRoot)?.packageName?.toString()
         val ids = views.getOrPut("$session|$display") { StableIds() }
-        return Read(ids.assign(pkg, elements), nodes)
+        Read(ids.assign(pkg, elements), nodes)
     }
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, nodes: MutableList<AccessibilityNodeInfo>, elements: MutableList<UiElement>) {
@@ -168,10 +173,78 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${r.frame.render().take(24000)}")
 
     @Synchronized fun capture(): ByteArray {
-        val bitmap = automation.takeScreenshot() ?: error("Screenshot unavailable or protected")
+        val bitmap = automation.use { it.takeScreenshot() } ?: error("Screenshot unavailable or protected")
         return try { ByteArrayOutputStream().use { out -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); out.toByteArray() } }
         finally { bitmap.recycle() }
     }
 
-    @Synchronized fun close() { connected?.let { UiAutomation::class.java.getMethod("disconnect").invoke(it) }; connected = null; thread.quitSafely() }
+    @Synchronized fun close() {
+        try { automation.close() } finally { thread.quitSafely() }
+    }
+
+    /** Called under the ServiceScreen lock. */
+    internal class AutomationConnection<T : Any>(
+        private val connect: () -> T,
+        private val serviceInfo: (T) -> AccessibilityServiceInfo?,
+        private val setServiceInfo: (T, AccessibilityServiceInfo) -> Unit,
+        private val waitForIdle: (T, Long, Long) -> Unit,
+        private val disconnect: (T) -> Unit,
+    ) {
+        private var connected: T? = null
+
+        private fun getOrConnect(): T {
+            connected?.let { return it }
+            val ui = connect()
+            try {
+                serviceInfo(ui)?.let { info ->
+                    info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                        AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                        AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                    setServiceInfo(ui, info)
+                }
+                runCatching { waitForIdle(ui, 100, 1_500) }.getOrElse {
+                    if (it !is TimeoutException) throw it
+                }
+            } catch (failure: Throwable) {
+                disconnectAfterFailure(ui, failure)
+                throw failure
+            }
+            connected = ui
+            return ui
+        }
+
+        fun <R> use(operation: (T) -> R): R {
+            var retry = true
+            while (true) {
+                val ui = getOrConnect()
+                try {
+                    return operation(ui)
+                } catch (failure: Exception) {
+                    if (!failure.isDisconnection()) throw failure
+                    disconnectAfterFailure(ui, failure)
+                    if (!retry) throw failure
+                    retry = false
+                }
+            }
+        }
+
+        private fun Throwable.isDisconnection(): Boolean =
+            generateSequence(this) { it.cause }.any {
+                it is DeadObjectException ||
+                    (it is IllegalStateException && it.message?.startsWith("UiAutomation not connected") == true)
+            }
+
+        private fun disconnectAfterFailure(ui: T, failure: Throwable) {
+            connected = null
+            runCatching { disconnect(ui) }.onFailure {
+                if (it !== failure) failure.addSuppressed(it)
+            }
+        }
+
+        fun close() {
+            val ui = connected
+            connected = null
+            ui?.let(disconnect)
+        }
+    }
 }
