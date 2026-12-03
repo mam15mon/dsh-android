@@ -711,7 +711,7 @@ class SessionStore @Inject constructor(
             // Install the exact tool scope before prompting, including for resumed runs and subagents.
             sdk.request("android/session/mode", buildJsonObject {
                 put("sessionId", sessionId)
-                put("mode", JsonObject(payload + ("allowedTools" to JsonArray(spec?.allowedTools.orEmpty().map(::JsonPrimitive)))))
+                put("mode", JsonObject(payload + ("allowedTools" to JsonArray(spec?.effectiveAllowedTools().orEmpty().map(::JsonPrimitive)))))
             })
             return
         }
@@ -1045,7 +1045,7 @@ class SessionStore @Inject constructor(
         if (ruleId != null) {
             // Unattended: never prompt; allow only what the rule's owner approved.
             val spec = rules.get(ruleId)?.let { runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), it.specJson) }.getOrNull() }
-            return if (spec != null && tool in spec.allowedTools) "allowed-once" else "rejected"
+            return if (spec != null && tool in spec.effectiveAllowedTools()) "allowed-once" else "rejected"
         }
         val live = flowOf(sessionId).value
         if (tool == "rule_create" || tool == "rule_update") {

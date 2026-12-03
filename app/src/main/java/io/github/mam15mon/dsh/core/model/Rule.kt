@@ -38,7 +38,16 @@ data class RuleSpec(
 ) {
     val allTriggers: List<Trigger> get() = listOf(trigger) + extraTriggers
 
+    fun effectiveAllowedTools(): List<String> =
+        if (allowedTools.any { it.startsWith("screen_") || it in APP_INTERACTION_TOOLS }) {
+            (allowedTools + APP_KNOWLEDGE_TOOLS).distinct()
+        } else {
+            allowedTools
+        }
+
     companion object {
+        private val APP_INTERACTION_TOOLS = setOf("app_launch", "app_open_link", "app_send_intent", "phone_watch")
+        private val APP_KNOWLEDGE_TOOLS = listOf("app_guide", "app_note")
         const val DEFAULT_COOLDOWN_SECONDS = 60
         const val DEFAULT_DAILY_LIMIT = 50
         const val MAX_COOLDOWN_SECONDS = 86_400

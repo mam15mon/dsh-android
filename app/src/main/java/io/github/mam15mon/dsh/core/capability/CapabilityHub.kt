@@ -204,7 +204,7 @@ class CapabilityHub @Inject constructor(
         val ruleId = ruleIdOfSession(sessionId)
         if (ruleId != null) {
             val spec = rules.get(ruleId)?.let { e -> runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), e.specJson) }.getOrNull() }
-            if (spec == null || name !in spec.allowedTools) return ToolResult.error("not_authorized",
+            if (spec == null || name !in spec.effectiveAllowedTools()) return ToolResult.error("not_authorized",
                 "tool_not_authorized: '$name' is not in this automation's approved tool list.")
         }
         val unattended = ruleId != null
