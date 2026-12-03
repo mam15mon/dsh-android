@@ -15,6 +15,7 @@ import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.bool
 import io.github.mam15mon.dsh.core.capability.int
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.capability.strs
@@ -142,10 +143,10 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 string("sort", "Order of results", enum = listOf("recent", "largest", "name"))
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult = io {
-                val dir = resolve(args.str("dir") ?: root.path)
+                val dir = resolve(args.optStr("dir") ?: root.path)
                 val limit = (args.int("limit") ?: 100).coerceIn(1, 1000)
                 if (viaShell(dir)) {
-                    val r = rows(shell().fsSearch(dir.path, args.str("name"), args.str("content")?.takeIf { it.isNotEmpty() }, args.bool("regex") == true, limit, args.str("sort")))
+                    val r = rows(shell().fsSearch(dir.path, args.optStr("name"), args.str("content")?.takeIf { it.isNotEmpty() }, args.bool("regex") == true, limit, args.optStr("sort")))
                     val total = r.total ?: r.rows.size
                     return@io ToolResult.text((if (r.rows.isEmpty()) "No files found." else
                         "$total match(es)${if (total > r.rows.size) ", showing ${r.rows.size}" else ""} (via ${shizuku.label}):\n" + r.rows.joinToString("\n") { it.describe() }) +
@@ -153,14 +154,14 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 }
                 val rg = File(context.filesDir, "bin/rg").path
                 val filters = mutableListOf("--hidden", "--no-messages", "-g", "!Android/data/**", "-g", "!Android/obb/**")
-                args.str("name")?.let { filters += listOf("--iglob", it) }
+                args.optStr("name")?.let { filters += listOf("--iglob", it) }
                 val content = args.str("content")?.takeIf { it.isNotEmpty() }
                 // Literal by default (a model's "a.b(c" is not meant as a regex); -e keeps a leading '-' from reading as a flag.
                 val cmd = if (content != null) listOf(rg, "-l", "-i") + (if (args.bool("regex") == true) emptyList() else listOf("-F")) + filters + listOf("-e", content, "--", dir.path)
                     else listOf(rg, "--files") + filters + listOf("--", dir.path)
                 val (files, problem) = run(cmd)
                 if (problem != null && files.isEmpty()) return@io ToolResult.error("failed", problem)
-                val sorted = when (args.str("sort")) {
+                val sorted = when (args.optStr("sort")) {
                     "largest" -> files.sortedByDescending { it.length() }
                     "name" -> files.sortedBy { it.name.lowercase() }
                     else -> files.sortedByDescending { it.lastModified() }
@@ -195,7 +196,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
             int("limit", "Max entries, default 300")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext) = io {
-                val dir = resolve(args.str("path") ?: root.path)
+                val dir = resolve(args.optStr("path") ?: root.path)
                 val limit = (args.int("limit") ?: 300).coerceIn(1, 2000)
                 if (viaShell(dir)) {
                     val raw = shell().fsList(dir.path, args.bool("recursive") == true, limit)
@@ -266,7 +267,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                         ToolResult.image(Images.MIME, Base64.encodeToString(img.bytes, Base64.NO_WRAP), "${src.described} (shown as ${img.width}x${img.height} JPEG)")
                     }
                     ext == "pdf" -> {
-                        val (a, b) = pageRange(args.str("pages"))
+                        val (a, b) = pageRange(args.optStr("pages"))
                         val doc = DocText.pdf(context, src.file(), a, b)
                         ToolResult.text("[${doc.note}]\n" + window(doc.text, off, lim))
                     }
@@ -484,7 +485,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext) = io {
                 val zipFile = localOnly(resolve(args.reqStr("archive")), name)
-                val dest = localOnly(resolve(args.str("dest") ?: File(zipFile.parentFile, zipFile.nameWithoutExtension).path), name).apply { mkdirs() }
+                val dest = localOnly(resolve(args.optStr("dest") ?: File(zipFile.parentFile, zipFile.nameWithoutExtension).path), name).apply { mkdirs() }
                 val overwrite = args.bool("overwrite") == true
                 var n = 0; var skippedUnsafe = 0; var skippedExisting = 0; var replaced = 0
                 // Names are UTF-8 when the archive says so; Windows tools (Explorer, WinRAR, 360压缩) write GBK

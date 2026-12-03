@@ -11,6 +11,7 @@ import io.github.mam15mon.dsh.core.capability.InvalidArgsException
 import io.github.mam15mon.dsh.core.capability.Tool
 import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.model.Risk
@@ -74,7 +75,7 @@ class KnowledgeTools @Inject constructor(
             string("id", "confirm / update / remove: the note id, e.g. n12")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult = withContext(Dispatchers.IO) {
-                val kind = args.str("kind")?.let { k -> AppNotes.TOOL_KINDS.firstOrNull { it.name == k } ?: throw InvalidArgsException("unknown kind '$k'") }
+                val kind = args.optStr("kind")?.let { k -> AppNotes.TOOL_KINDS.firstOrNull { it.name == k } ?: throw InvalidArgsException("unknown kind '$k'") }
                 when (val action = args.reqStr("action")) {
                     "add" -> {
                         val app = args.reqStr("app")

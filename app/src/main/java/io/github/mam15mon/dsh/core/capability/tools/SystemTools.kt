@@ -28,6 +28,7 @@ import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.bool
 import io.github.mam15mon.dsh.core.capability.int
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.model.Risk
@@ -147,7 +148,7 @@ class SystemTools @Inject constructor(
             int("delta", "Relative change -100..100")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
-                val s = streamOf(args.str("stream"))
+                val s = streamOf(args.optStr("stream"))
                 val max = audio.getStreamMaxVolume(s)
                 val pct = args.int("percent")?.coerceIn(0, 100)
                     ?: args.int("delta")?.let { d ->
@@ -157,7 +158,7 @@ class SystemTools @Inject constructor(
                     ?: throw InvalidArgsException("percent or delta")
                 try { audio.setStreamVolume(s, (max * pct + 50) / 100, 0) }
                 catch (e: SecurityException) { throw PermissionMissingException("Do Not Disturb access") } // ring/notification 0 ↔ silent
-                return ToolResult.text("Volume ${args.str("stream") ?: "music"} = $pct% (${audio.getStreamVolume(s)}/$max)")
+                return ToolResult.text("Volume ${args.optStr("stream") ?: "music"} = $pct% (${audio.getStreamVolume(s)}/$max)")
             }
         },
         object : Tool("dnd_set", ToolGroup.System, Risk.write, false, "Turn Do Not Disturb on or off.", {
@@ -236,14 +237,14 @@ class SystemTools @Inject constructor(
                         }
                     }
                 }
-                args.str("label")?.let { i.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
+                args.optStr("label")?.let { i.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
                 i.putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 val what = if (timer != null) "a ${timer}s timer" else "an alarm at ${args.int("hour")}:${"%02d".format(args.int("minute") ?: 0)}"
                 if (!launcher.handles(i)) return ToolResult.error("not_supported",
                     "No app on this phone takes ${if (timer != null) "timers" else "alarms"} through the standard Android request. Open the clock app (app_launch) and set it on screen.")
                 val before = if (timer == null) nextAlarm() else null
                 // Not muted on the agent screen: the clock's sound is the point.
-                val sent = try { launcher.open(call, args.str("screen"), "Sent $what to the clock app", i, expect = null, create = false, mute = false) }
+                val sent = try { launcher.open(call, args.optStr("screen"), "Sent $what to the clock app", i, expect = null, create = false, mute = false) }
                     catch (e: SecurityException) { return ToolResult.error("failed", "The clock app refused the request: ${e.message}") }
                 if (!sent.ok) return sent
                 if (timer != null) return sent.appendText("Some clock apps show a confirmation page instead of starting silently; check the screen if it matters.")
@@ -278,7 +279,7 @@ class SystemTools @Inject constructor(
                 val next = "System's next alarm: ${nextAlarm()?.let(::clock) ?: "none reported"}."
                 if (!launcher.handles(i)) return ToolResult.error("not_supported",
                     "No app on this phone opens its alarm list through the standard Android request; open the clock app with app_launch instead. $next")
-                val r = launcher.open(call, args.str("screen"), "Opened the alarm list of", i, launcher.handler(i), create = true, mute = false)
+                val r = launcher.open(call, args.optStr("screen"), "Opened the alarm list of", i, launcher.handler(i), create = true, mute = false)
                 return if (r.ok) r.appendText(next) else r
             }
         },
@@ -326,12 +327,12 @@ class SystemTools @Inject constructor(
             }, ShellUse.Fallback, "read public keys directly (listing and hidden keys need Shizuku)") {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val ns = args.reqStr("namespace")
-                val key = args.str("key")?.filter { it.isLetterOrDigit() || it in "_." }
+                val key = args.optStr("key")?.filter { it.isLetterOrDigit() || it in "_." }
                 if (key == null) {
                     val r = runCatching { shell("settings list $ns", "list settings") }.getOrNull()
                         ?: return ToolResult.error("shizuku_unavailable", "Listing settings needs Shizuku (${gate.access.state.value.reason}); read a specific key instead.")
                     if (!r.ok) return r
-                    val f = args.str("filter")?.lowercase()
+                    val f = args.optStr("filter")?.lowercase()
                     val lines = (r.content.firstOrNull() as? io.github.mam15mon.dsh.core.capability.Content.Text)?.text.orEmpty()
                         .removePrefix("Done via Shizuku: list settings.").lines().map { it.trim() }.filter { it.isNotEmpty() && (f == null || it.lowercase().contains(f)) }
                     return ToolResult.text(lines.take(300).joinToString("\n").ifEmpty { "No matching keys." } + if (lines.size > 300) "\n…(${lines.size - 300} more; use filter)" else "")

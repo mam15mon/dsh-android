@@ -17,6 +17,7 @@ import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.bool
 import io.github.mam15mon.dsh.core.capability.int
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.capability.strs
@@ -42,8 +43,6 @@ class AppTools @Inject constructor(
     companion object {
         private const val SCREEN = "screen"
         private const val SCREEN_DESC = io.github.mam15mon.dsh.core.capability.SchemaBuilder.SCREEN_DESC
-
-        internal fun JsonObject.optStr(key: String): String? = str(key)?.trim()?.takeIf { it.isNotEmpty() }
 
         internal fun resolveActivityClass(pkg: String, rawActivity: String?): String? {
             val activity = rawActivity?.trim()?.takeIf { it.isNotEmpty() } ?: return null

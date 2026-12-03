@@ -1,6 +1,6 @@
 package io.github.mam15mon.dsh.core.capability.tools
 
-import io.github.mam15mon.dsh.core.capability.tools.AppTools.Companion.optStr
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.tools.AppTools.Companion.resolveActivityClass
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject

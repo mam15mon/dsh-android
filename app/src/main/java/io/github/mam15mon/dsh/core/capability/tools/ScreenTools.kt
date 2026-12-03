@@ -42,6 +42,7 @@ import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.bool
 import io.github.mam15mon.dsh.core.capability.int
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.model.Risk
@@ -369,7 +370,7 @@ class ScreenTools @Inject constructor(
         abstract suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult
 
         override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
-            val t = agent.target(call.sessionId, args.str("screen"))
+            val t = agent.target(call.sessionId, args.optStr("screen"))
             t.off?.let { return ToolResult.error("agent_display_off", it) }
             if (t.agent && risk != Risk.read && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over",
                 "The user took the app over from the agent screen and is using it on their own screen. Do not operate it; wait for their message or ask them.")
@@ -706,7 +707,7 @@ class ScreenTools @Inject constructor(
                 int("timeoutMs", "Default 10000, max 30000")
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
-                val text = args.str("text"); val pkg = args.str("package")
+                val text = args.optStr("text"); val pkg = args.optStr("package")
                 if (text == null && pkg == null) throw InvalidArgsException("Give text and/or package")
                 val gone = args.bool("gone") == true
                 val until = SystemClock.elapsedRealtime() + (args.int("timeoutMs") ?: 10_000).coerceIn(500, 30_000)
@@ -732,7 +733,7 @@ class ScreenTools @Inject constructor(
                 screen()
             }, timeoutMs = ToolDescriptor.UNLOCK_TIMEOUT_MS) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult =
-                takeover(call, agent.target(call.sessionId, args.str("screen")), name, args.reqStr("reason"), args.str("kind") ?: "other")
+                takeover(call, agent.target(call.sessionId, args.optStr("screen")), name, args.reqStr("reason"), args.optStr("kind") ?: "other")
         },
     )
 

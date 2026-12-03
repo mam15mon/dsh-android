@@ -21,6 +21,7 @@ import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.bool
 import io.github.mam15mon.dsh.core.capability.int
 import io.github.mam15mon.dsh.core.capability.long
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.model.Risk
@@ -92,7 +93,7 @@ class CommsTools @Inject constructor(
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 need(Manifest.permission.READ_SMS, "SMS")
-                val q = args.str("query")
+                val q = args.optStr("query")
                 val rows = mutableListOf<String>()
                 cr.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
                     q?.let { "${Telephony.Sms.ADDRESS} LIKE ? OR ${Telephony.Sms.BODY} LIKE ?" }, q?.let { arrayOf("%$it%", "%$it%") },
@@ -177,8 +178,8 @@ class CommsTools @Inject constructor(
                     put(CalendarContract.Events.DTEND, end)
                     put(CalendarContract.Events.EVENT_TIMEZONE, if (allDay) "UTC" else TimeZone.getDefault().id)
                     if (allDay) put(CalendarContract.Events.ALL_DAY, 1)
-                    args.str("location")?.let { put(CalendarContract.Events.EVENT_LOCATION, it) }
-                    args.str("description")?.let { put(CalendarContract.Events.DESCRIPTION, it) }
+                    args.optStr("location")?.let { put(CalendarContract.Events.EVENT_LOCATION, it) }
+                    args.optStr("description")?.let { put(CalendarContract.Events.DESCRIPTION, it) }
                 }) ?: return ToolResult.error("failed", "The calendar provider refused the event.")
                 return ToolResult.text("Event \"${args.reqStr("title")}\" created ${fmt.format(Date(start))}–${fmt.format(Date(end))} in calendar \"${cal.second}\" (${cal.third}). id=${uri.lastPathSegment}")
             }
@@ -220,15 +221,15 @@ class CommsTools @Inject constructor(
                     .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
                     .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)
                     .putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, allDay)
-                args.str("location")?.let { intent.putExtra(CalendarContract.Events.EVENT_LOCATION, it) }
-                args.str("description")?.let { intent.putExtra(CalendarContract.Events.DESCRIPTION, it) }
+                args.optStr("location")?.let { intent.putExtra(CalendarContract.Events.EVENT_LOCATION, it) }
+                args.optStr("description")?.let { intent.putExtra(CalendarContract.Events.DESCRIPTION, it) }
                 if (!launcher.handles(intent)) return ToolResult.error("not_supported",
                     "No calendar app on this phone opens a new-event page through the standard Android request. Open the calendar app (app_launch) and add it on screen.")
-                val r = launcher.open(call, args.str("screen"), "Opened the new-event page of", intent, launcher.handler(intent), create = true)
+                val r = launcher.open(call, args.optStr("screen"), "Opened the new-event page of", intent, launcher.handler(intent), create = true)
                 if (!r.ok) return r
                 val span = if (allDay) "all day ${fmtDay(begin)}" + (if (end - begin > 86_400_000L + 3_600_000L) "–${fmtDay(end - 86_400_000L)}" else "")
                     else "${fmt.format(Date(begin))}–${fmt.format(Date(end))}"
-                return r.appendText("Prefilled: \"$title\", $span" + (args.str("location")?.let { ", at $it" } ?: "") +
+                return r.appendText("Prefilled: \"$title\", $span" + (args.optStr("location")?.let { ", at $it" } ?: "") +
                     ". Not saved yet: screen_read, check the fields (some calendar apps ignore some of them), then tap the save button (保存/完成/✓).")
             }
 

@@ -16,6 +16,7 @@ import io.github.mam15mon.dsh.core.capability.Tool
 import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.int
+import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.capability.strs
@@ -78,7 +79,7 @@ class NotificationTools @Inject constructor(
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val blocked = blocked()
-                val pkg = args.str("package")
+                val pkg = args.optStr("package")
                 if (pkg != null && pkg in blocked) return ToolResult.text("The user blocked reading $pkg notifications (DSH settings → Notifications); ask them to unblock it if needed.")
                 val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.US)
                 val list = listener().activeNotifications.filter { it.packageName !in blocked && (pkg == null || it.packageName == pkg) }
@@ -107,7 +108,7 @@ class NotificationTools @Inject constructor(
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val sbn = find(args.reqStr("key"))
                 val n = sbn.notification
-                val actionTitle = args.str("action")
+                val actionTitle = args.optStr("action")
                 val pi = if (actionTitle != null) {
                     n.actions.orEmpty().firstOrNull { it.title?.toString().equals(actionTitle, true) }?.actionIntent
                         ?: n.actions.orEmpty().firstOrNull { it.title?.toString()?.contains(actionTitle, true) == true }?.actionIntent

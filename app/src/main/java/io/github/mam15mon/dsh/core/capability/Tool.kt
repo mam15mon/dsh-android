@@ -166,6 +166,7 @@ class SchemaBuilder {
 // ---- argument helpers ---------------------------------------------------------------------------
 
 fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull
+fun JsonObject.optStr(k: String): String? = str(k)?.trim()?.takeIf { it.isNotEmpty() }
 fun JsonObject.reqStr(k: String): String = str(k)?.takeIf { it.isNotEmpty() } ?: throw InvalidArgsException("missing '$k'")
 fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.let { p ->
     p.intOrNull ?: p.doubleOrNull?.takeIf { it.isFinite() && it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }?.let { Math.round(it).toInt() }
