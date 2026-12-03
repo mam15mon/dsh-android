@@ -251,7 +251,7 @@ class CapabilityHub @Inject constructor(
 
     private suspend fun execute(tool: Tool, name: String, args: JsonObject, call: CallContext): ToolResult {
         val sessionId = call.sessionId
-        if (tool.needsUnlock && lock.isLocked) {
+        if (tool.needsUnlock && lock.isLocked && !agentScreen.canRunWhileLocked(sessionId, args.optStr("screen"), name in CREATE_AGENT_SCREEN_TOOLS)) {
             // The conversation's own unlock slot (only for the user's sessions); a step without a session gets a plain one.
             val notifId = Notifications.ID_SESSION_UNLOCK
             if (sessionId.isEmpty()) Notifications.post(context, Notifications.CHANNEL_ATTENTION, notifId,
@@ -317,6 +317,7 @@ class CapabilityHub @Inject constructor(
 
     companion object {
         private const val TAG = "CapabilityHub"
+        private val CREATE_AGENT_SCREEN_TOOLS = setOf("app_launch", "app_open_link", "alarm_show", "calendar_new_event")
 
         /** [t]'s descriptor as `capability/list` sends it. */
         fun listed(t: Tool): ToolDescriptor =

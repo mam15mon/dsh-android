@@ -2,11 +2,13 @@ package io.github.mam15mon.dsh.core.capability
 
 import android.view.Display
 import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.carryOver
+import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.canRunWhileLocked
 import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.degradedFromPrefs
 import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.displayOff
 import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.offMessage
 import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.recoveredNote
 import io.github.mam15mon.dsh.core.capability.AgentScreen.Companion.shouldRecreate
+import io.github.mam15mon.dsh.core.platform.DisplayTiers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,6 +16,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentDisplayRecoveryTest {
+    @Test fun lockedScreenEligibility() {
+        val flags = DisplayTiers.ALWAYS_UNLOCKED or DisplayTiers.OWN_DISPLAY_GROUP
+        assertFalse(canRunWhileLocked(33, "main", true, flags, true, true, false))
+        assertFalse(canRunWhileLocked(33, "main", false, null, true, true, false))
+        assertTrue(canRunWhileLocked(33, null, true, flags, false, false, true))
+        assertFalse(canRunWhileLocked(33, null, true, DisplayTiers.ALWAYS_UNLOCKED, true, true, false))
+        assertFalse(canRunWhileLocked(33, null, true, DisplayTiers.OWN_DISPLAY_GROUP, true, true, false))
+        assertFalse(canRunWhileLocked(33, null, true, null, true, true, false))
+        assertTrue(canRunWhileLocked(33, null, false, null, true, true, false))
+        assertFalse(canRunWhileLocked(33, null, false, null, false, true, false))
+        assertFalse(canRunWhileLocked(32, null, false, null, true, true, false))
+        assertFalse(canRunWhileLocked(33, null, false, null, true, true, true))
+        assertFalse(canRunWhileLocked(33, null, false, null, true, false, false))
+    }
+
     @Test fun offStates() {
         assertTrue(displayOff(Display.STATE_OFF))
         assertTrue(displayOff(Display.STATE_DOZE))

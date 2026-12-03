@@ -104,13 +104,14 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         val args = JSONObject(raw)
         var before = read(session, display)
         if (method == "screen_wait") {
-            require(args.has("text") || args.has("package")) { "Give text and/or package" }
+            val waitText = args.optString("text").trim().takeIf { it.isNotEmpty() }
+            val waitPkg = args.optString("package").trim().takeIf { it.isNotEmpty() }
+            require(waitText != null || waitPkg != null) { "Give text and/or package" }
             val until = SystemClock.elapsedRealtime() + args.optInt("timeoutMs", 10000).coerceIn(500, 30000)
             while (true) {
-                val text = args.optString("text")
-                val found = before.frame.elements.any { it.label?.contains(text, true) == true }
-                val textOk = !args.has("text") || if (args.optBoolean("gone")) !found else found
-                if (textOk && (!args.has("package") || before.frame.packageName == args.getString("package"))) break
+                val found = waitText == null || before.frame.elements.any { it.label?.contains(waitText, true) == true }
+                val textOk = waitText == null || if (args.optBoolean("gone")) !found else found
+                if (textOk && (waitPkg == null || before.frame.packageName == waitPkg)) break
                 if (SystemClock.elapsedRealtime() >= until) return result(before, "Timed out waiting").toString()
                 Thread.sleep(500); before = read(session, display)
             }

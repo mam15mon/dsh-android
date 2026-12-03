@@ -171,6 +171,14 @@ class AgentScreen @Inject constructor(
         }
     }
 
+    suspend fun canRunWhileLocked(sessionId: String, screen: String?, create: Boolean): Boolean {
+        if (screen == "main") return false
+        if (current(sessionId) != null) {
+            return canRunWhileLocked(Build.VERSION.SDK_INT, screen, true, slots[key(sessionId)]?.flags, create, false, false)
+        }
+        return canRunWhileLocked(Build.VERSION.SDK_INT, screen, false, null, create, unavailableReason() == null, degradedReason != null)
+    }
+
     /**
      * Resolves a tool's `screen` argument. [create]: app_launch / app_open_link may open the agent
      * screen; reads and gestures only use one that exists.
@@ -466,6 +474,12 @@ class AgentScreen @Inject constructor(
     }
 
     internal companion object {
+        internal fun canRunWhileLocked(sdk: Int, screen: String?, hasSlot: Boolean, slotFlags: Int?, create: Boolean, available: Boolean, degraded: Boolean): Boolean {
+            if (screen == "main") return false
+            if (hasSlot) return slotFlags != null && DisplayTiers.alwaysUnlocked(slotFlags) && DisplayTiers.ownGroup(slotFlags)
+            return create && sdk >= 33 && available && !degraded
+        }
+
         const val TAG = "AgentScreen"
         const val IDLE_MS = 10 * 60_000L
         const val TICK_MS = 5_000L

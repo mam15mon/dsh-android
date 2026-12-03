@@ -50,6 +50,7 @@ internal object DisplayTiers {
 
     fun trusted(flags: Int) = flags and TRUSTED != 0
     fun ownGroup(flags: Int) = flags and OWN_DISPLAY_GROUP != 0
+    fun alwaysUnlocked(flags: Int) = flags and ALWAYS_UNLOCKED != 0
 
     /**
      * [error], thrown creating a display with [flags], means this device refuses trusted displays to shell
