@@ -1,0 +1,11 @@
+--- a/@deepseek-ai/dsh-tool-bash/lib/index.js
++++ b/@deepseek-ai/dsh-tool-bash/lib/index.js
+@@ -393,7 +393,7 @@
+ 	ctx.systemPrompt.section({
+ 		name: "tool:bash",
+ 		order: ctx.systemPrompt.getSectionOrder("TOOL_BASH"),
+-		text: "Check the [exit code: N] marker on every bash result; investigate failures before moving on."
++		text: "A completed bash command with exit code 0 omits the [exit code: N] marker. Check for nonzero exit codes, timeouts, stops, signals, and tool errors. If the command is still running in a background job, follow up on the job before treating it as complete."
+ 	});
+ 	/**
+ 	* One registration of the `bash` tool. With a registry, every call
