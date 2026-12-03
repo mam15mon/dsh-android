@@ -17,6 +17,10 @@ import io.github.mam15mon.dsh.core.session.SessionStore
 import io.github.mam15mon.dsh.core.trigger.RuleSpecException
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -64,10 +68,43 @@ class RuleTools @Inject constructor(
                 return ToolResult.text("Automation #$id \"${spec.name}\" created and enabled. Allowed tools: ${spec.allowedTools}" + notes(spec))
             }
         },
-        object : Tool("rule_list", ToolGroup.Rules, Risk.read, false, "List automations with their specs and status.", {}) {
-            override suspend fun invoke(args: JsonObject, call: CallContext) = ToolResult.text(rules.all().joinToString("\n") {
-                "#${it.id} ${if (it.enabled) "on" else "off"} last=${it.lastFiredAt?.let { t -> java.util.Date(t) } ?: "-"} ${it.specJson}"
-            }.ifEmpty { "No automations." })
+        object : Tool("rule_list", ToolGroup.Rules, Risk.read, false, "List automation IDs, names and enabled status.", {}) {
+            override suspend fun invoke(args: JsonObject, call: CallContext) = ToolResult.text(JsonArray(rules.all().map { rule ->
+                val spec = hub.get().decode(rule)
+                buildJsonObject {
+                    put("id", rule.id)
+                    put("enabled", rule.enabled)
+                    put("name", JsonPrimitive(spec?.name))
+                }
+            }).toString())
+        },
+        object : Tool("rule_get", ToolGroup.Rules, Risk.dangerous, false, "Read one automation's private configuration with user approval.", {
+            int("id", "Automation id", required = true)
+        }) {
+            override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+                if (call.unattended || !call.viaEngine) return ToolResult.error("not_authorized", "Rule details require approval in an interactive conversation.")
+                val id = args.long("id") ?: throw InvalidArgsException("missing 'id'")
+                val rule = rules.get(id) ?: throw InvalidArgsException("No automation #$id")
+                return ToolResult.text(rule.specJson)
+            }
+        },
+        object : Tool("rule_check", ToolGroup.Rules, Risk.read, false, "Check one automation's current conditions without exposing values or firing it. Triggers require an event.", {
+            int("id", "Automation id", required = true)
+        }) {
+            override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+                val id = args.long("id") ?: throw InvalidArgsException("missing 'id'")
+                val rule = rules.get(id) ?: throw InvalidArgsException("No automation #$id")
+                val h = hub.get()
+                val spec = h.decode(rule) ?: throw InvalidArgsException("Invalid automation #$id")
+                val geofences = h.checkGeofences(spec)
+                return ToolResult.text(buildJsonObject {
+                    put("id", id)
+                    put("enabled", rule.enabled)
+                    put("conditions", JsonArray(h.checkConditions(spec)))
+                    put("triggers", "event_required")
+                    if (geofences.isNotEmpty()) put("geofences", JsonArray(geofences))
+                }.toString())
+            }
         },
         object : Tool("rule_update", ToolGroup.Rules, Risk.write, false, "Enable/disable an automation, or replace its whole spec (same RuleSpec format as rule_create).", {
             int("id", "Automation id", required = true); bool("enabled", "On/off"); obj("rule", "New RuleSpec (optional)")

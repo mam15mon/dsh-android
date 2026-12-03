@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.Location
 import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -42,6 +43,7 @@ import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
 import io.github.mam15mon.dsh.core.model.Step
 import io.github.mam15mon.dsh.core.model.Trigger
+import io.github.mam15mon.dsh.core.platform.Locator
 import io.github.mam15mon.dsh.core.platform.Notifications
 import io.github.mam15mon.dsh.core.session.SessionStore
 import android.os.Build
@@ -67,7 +69,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -75,6 +80,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -458,6 +464,48 @@ class TriggerHub @Inject constructor(
             else -> runCatching { scheduleAlarm(e.copy(lastFiredAt = now), t, event.triggerIndex, now) }
         }
         e to spec
+    }
+
+    suspend fun checkGeofences(spec: RuleSpec): List<JsonObject> {
+        val geofences = spec.allTriggers.withIndex().filter { it.value is Trigger.Geofence }
+        if (geofences.isEmpty()) return emptyList()
+        val location = if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+            Locator.current(context, precise = true)?.takeIf { System.currentTimeMillis() - it.time in 0L..120_000L }
+        else null
+        return geofences.map { (index, trigger) ->
+            val fence = trigger as Trigger.Geofence
+            val status = if (location == null || !location.hasAccuracy()) "unavailable" else {
+                val distance = FloatArray(1)
+                Location.distanceBetween(location.latitude, location.longitude, fence.lat, fence.lng, distance)
+                when {
+                    distance[0] + location.accuracy <= fence.radiusM -> "inside"
+                    distance[0] - location.accuracy > fence.radiusM -> "outside"
+                    else -> "unavailable"
+                }
+            }
+            buildJsonObject {
+                put("triggerIndex", index)
+                put("status", status)
+            }
+        }
+    }
+
+    fun checkConditions(spec: RuleSpec): List<JsonObject> {
+        val state = collectDeviceState(spec.conditions)
+        val now = LocalDateTime.now()
+        return spec.conditions.map { condition ->
+            val status = when {
+                condition is Condition.Wifi && condition.ssid != null &&
+                    state.wifiConnected && state.wifiSsid == null -> "unavailable"
+                condition is Condition.ForegroundApp && state.foregroundPackage == null -> "unavailable"
+                condition is Condition.Bluetooth && Build.VERSION.SDK_INT >= 31 &&
+                    context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED -> "unavailable"
+                RuleMatcher.holds(condition, now.toLocalTime(), now.toLocalDate(), state) -> "met"
+                else -> "unmet"
+            }
+            val encoded = RpcJson.encodeToJsonElement(Condition.serializer(), condition) as JsonObject
+            JsonObject(mapOf("type" to encoded.getValue("type"), "status" to JsonPrimitive(status)))
+        }
     }
 
     private fun collectDeviceState(conditions: List<Condition>): DeviceState {

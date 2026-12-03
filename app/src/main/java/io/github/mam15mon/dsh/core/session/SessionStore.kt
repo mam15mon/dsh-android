@@ -1056,8 +1056,8 @@ class SessionStore @Inject constructor(
         android.util.Log.i(TAG, "approval $tool (risk $risk) for $sessionId (from ${p.s("sessionId")}), preset ${live.preset.id}")
         when (live.preset) {
             PermissionPreset.ReadOnly -> return "rejected"
-            // Full access asks only before messaging other people (SMS, notification replies).
-            PermissionPreset.Full -> if (tool !in OUTWARD_TOOLS) return "allowed-once"
+            // Reading an automation's full configuration also requires explicit approval.
+            PermissionPreset.Full -> if (tool !in OUTWARD_TOOLS && tool != "rule_get") return "allowed-once"
             // Reading the phone's own data (location, notifications, …) never asks.
             PermissionPreset.Ask -> if (risk == Risk.sensitive || risk == Risk.read) return "allowed-once"
         }

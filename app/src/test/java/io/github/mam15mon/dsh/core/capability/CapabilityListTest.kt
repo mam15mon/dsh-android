@@ -15,10 +15,17 @@ import io.github.mam15mon.dsh.core.capability.tools.RuleTools
 import io.github.mam15mon.dsh.core.capability.tools.ScreenTools
 import io.github.mam15mon.dsh.core.capability.tools.SystemTools
 import io.github.mam15mon.dsh.core.engine.RpcJson
+import io.github.mam15mon.dsh.core.data.RuleDao
+import io.github.mam15mon.dsh.core.data.RuleEntity
+import io.github.mam15mon.dsh.core.model.Risk
+import io.github.mam15mon.dsh.core.trigger.TriggerHub
 import io.github.mam15mon.dsh.core.platform.ShizukuShell
 import io.github.mam15mon.dsh.nativeextra.NativeRoot
 import io.github.mam15mon.dsh.nativeextra.PhoneShell
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
 import java.io.File
+import javax.inject.Provider
 
 /**
  * The model-facing `capability/list` (every tool the app can offer). Every byte here is input
@@ -40,12 +48,12 @@ import java.io.File
 @SQLiteMode(SQLiteMode.Mode.LEGACY)
 class CapabilityListTest {
     /** Allocate unused collaborators; PhoneShell needs a real context for its descriptor label. */
-    private fun <T : ToolSet> build(type: Class<T>): T {
+    private fun <T : ToolSet> build(type: Class<T>, overrides: Map<Class<*>, Any> = emptyMap()): T {
         val ctor = type.constructors.single()
         val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         val allocate = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
         val args = ctor.parameterTypes.map { p ->
-            when {
+            overrides[p] ?: when {
                 p == Context::class.java -> ApplicationProvider.getApplicationContext<Context>()
                 p == PhoneShell::class.java -> PhoneShell(
                     ApplicationProvider.getApplicationContext<Context>(),
@@ -73,6 +81,24 @@ class CapabilityListTest {
         checkBudget(root = true)
     }
 
+    @Test fun `rule list exposes only the summary fields`() = runBlocking {
+        val rule = RuleEntity(id = 7, specJson = """
+            {"name":"Arrival","trigger":{"type":"geofence","lat":30.125,"lng":120.125},
+             "conditions":[{"type":"wifi","connected":true,"ssid":"Private network"}],
+             "action":{"type":"agent","prompt":"Private prompt"}}
+        """.trimIndent())
+        val dao = java.lang.reflect.Proxy.newProxyInstance(RuleDao::class.java.classLoader, arrayOf(RuleDao::class.java)) { _, method, _ ->
+            check(method.name == "all")
+            listOf(rule)
+        } as RuleDao
+        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val hub = unsafe.javaClass.getMethod("allocateInstance", Class::class.java).invoke(unsafe, TriggerHub::class.java) as TriggerHub
+        val tools = build(RuleTools::class.java, mapOf(RuleDao::class.java to dao, Provider::class.java to Provider { hub })).tools
+        val result = tools.single { it.name == "rule_list" }.invoke(JsonObject(emptyMap()), CallContext("session", "call", false))
+        assertEquals("""[{"id":7,"enabled":true,"name":"Arrival"}]""", (result.content.single() as Content.Text).text)
+        assertEquals(Risk.dangerous, tools.single { it.name == "rule_get" }.risk)
+    }
+
     private fun checkBudget(root: Boolean) {
         NativeRoot.setEnabled(ApplicationProvider.getApplicationContext<Context>(), root)
         val tools = listed()
@@ -90,6 +116,6 @@ class CapabilityListTest {
         /** rule_create (the RuleSpec reference) is the largest at ~2.1k characters. */
         const val PER_TOOL = 2_200
         /** All ~67 tools, as JSON (descriptions are most of it): ~40k characters ≈ 11k tokens. */
-        const val TOTAL = 42_000
+        const val TOTAL = 42_300
     }
 }
