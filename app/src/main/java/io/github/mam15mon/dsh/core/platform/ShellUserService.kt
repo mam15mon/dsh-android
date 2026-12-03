@@ -9,13 +9,15 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Binder
 import android.os.Build
-import android.os.Looper
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 import kotlin.system.exitProcess
 
 /**
@@ -31,6 +33,7 @@ class ShellUserService : IShellService.Stub() {
         var awake: PowerManager.WakeLock? = null
     }
     private val displays = HashMap<Int, Screen>()
+    private val displayThread = lazy { HandlerThread("dsh-vd").apply { start() } }
     private val muted = MuteLedger(File("/data/local/tmp/dsh_audio_mute"))
     /** TRUSTED refused on this device (#60): later displays go straight to the untrusted tier. */
     private val trustedDenial by lazy {
@@ -54,7 +57,8 @@ class ShellUserService : IShellService.Stub() {
     fun close() {
         screen.close()
         runCatching { muted.restoreAll(::appops) }
-        synchronized(displays) { displays.values.forEach { it.awake?.release(); it.display.release(); it.reader.close() } }
+        synchronized(displays) { displays.values.forEach { s -> synchronized(s) { s.awake?.release(); s.display.release(); s.reader.close(); s.last?.recycle(); s.last = null } }; displays.clear() }
+        if (displayThread.isInitialized()) displayThread.value.quitSafely()
     }
 
     override fun exec(cmd: String, timeoutMs: Long): String {
@@ -81,11 +85,37 @@ class ShellUserService : IShellService.Stub() {
     private val shellContext: ShellContext by lazy { ShellContext.create() }
     @Volatile private var displayError: String? = null
 
-    @SuppressLint("WrongConstant")
     override fun createDisplay(width: Int, height: Int, dpi: Int): Int {
+        val latch = CountDownLatch(1)
+        val lock = Any()
+        var abandoned = false
+        var result = -1
+        if (!Handler(displayThread.value.looper).post {
+            val id = createDisplayOnThread(width, height, dpi)
+            synchronized(lock) {
+                if (abandoned && id >= 0) releaseDisplay(id) else result = id
+                latch.countDown()
+            }
+        }) {
+            displayError = "Display thread is stopped"
+            return -1
+        }
+        val completed = try { latch.await(10, TimeUnit.SECONDS) } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        synchronized(lock) {
+            if (completed || latch.count == 0L) return result
+            abandoned = true
+            displayError = "Creating display timed out or was interrupted"
+            return -1
+        }
+    }
+
+    @SuppressLint("WrongConstant")
+    private fun createDisplayOnThread(width: Int, height: Int, dpi: Int): Int {
         val failures = ArrayList<String>()
         try {
-            if (Looper.myLooper() == null) Looper.prepare()
             val dm = shellContext.getSystemService(DisplayManager::class.java) ?: error("no DisplayManager")
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
             // Newest flag set first; an older or stricter build that rejects it gets the previous one.
@@ -164,26 +194,26 @@ class ShellUserService : IShellService.Stub() {
         val s = synchronized(displays) { displays.remove(displayId) } ?: return
         synchronized(s) {
             s.awake?.release(); s.display.release(); s.reader.close()
-            s.last?.let { b -> synchronized(b) { b.recycle() } }
+            s.last?.recycle(); s.last = null
         }
     }
 
     override fun captureDisplay(displayId: Int, maxWidth: Int): ByteArray? {
-        val frame = frame(displayId) ?: return null
-        val out = ByteArrayOutputStream()
-        synchronized(frame) {
-            if (frame.isRecycled) return null
+        val s = synchronized(displays) { displays[displayId] } ?: return null
+        synchronized(s) {
+            val frame = frame(s) ?: return null
+            val out = ByteArrayOutputStream()
             val scaled = if (maxWidth in 1 until frame.width) Bitmap.createScaledBitmap(frame, maxWidth, frame.height * maxWidth / frame.width, true) else frame
             scaled.compress(Bitmap.CompressFormat.JPEG, if (scaled === frame) 80 else 70, out)
             if (scaled !== frame) scaled.recycle()
+            return out.toByteArray()
         }
-        return out.toByteArray()
     }
 
     override fun frameBlank(displayId: Int): Int {
-        val bmp = frame(displayId) ?: return -1
-        synchronized(bmp) {
-            if (bmp.isRecycled) return -1
+        val s = synchronized(displays) { displays[displayId] } ?: return -1
+        synchronized(s) {
+            val bmp = frame(s) ?: return -1
             for (y in 0 until 32) for (x in 0 until 32) {
                 val p = bmp.getPixel(x * (bmp.width - 1) / 31, y * (bmp.height - 1) / 31)
                 if ((p shr 16 and 0xff) + (p shr 8 and 0xff) + (p and 0xff) > 6) return 0
@@ -193,8 +223,7 @@ class ShellUserService : IShellService.Stub() {
     }
 
     /** The newest frame of [displayId] (or the last one when nothing changed since). */
-    private fun frame(displayId: Int): Bitmap? {
-        val s = synchronized(displays) { displays[displayId] } ?: return null
+    private fun frame(s: Screen): Bitmap? {
         synchronized(s) {
             val image = runCatching { s.reader.acquireLatestImage() }.getOrNull() ?: return s.last
             image.use {
@@ -203,7 +232,7 @@ class ShellUserService : IShellService.Stub() {
                 val bmp = Bitmap.createBitmap(it.width + padding / plane.pixelStride, it.height, Bitmap.Config.ARGB_8888)
                 bmp.copyPixelsFromBuffer(plane.buffer)
                 val cropped = if (padding == 0) bmp else Bitmap.createBitmap(bmp, 0, 0, it.width, it.height).also { bmp.recycle() }
-                s.last?.let { old -> synchronized(old) { old.recycle() } }
+                s.last?.recycle()
                 s.last = cropped
                 return cropped
             }
@@ -245,18 +274,20 @@ class ShellUserService : IShellService.Stub() {
     }
 
     override fun moveTask(taskId: Int, displayId: Int): Boolean {
+        val stackId = if (Build.VERSION.SDK_INT < 31) runCatching {
+            val task = allTasks().first { taskInfo.getField("taskId").getInt(it) == taskId }
+            taskInfo.getField("stackId").getInt(task)
+        }.getOrNull() ?: return false else taskId
         val viaApi = runCatching {
             if (Build.VERSION.SDK_INT >= 31) {
                 taskManager.javaClass.getMethod("moveRootTaskToDisplay", Int::class.java, Int::class.java).invoke(taskManager, taskId, displayId)
             } else {
                 // Android 10/11 move stacks, not tasks: look the task's stack up first.
-                val t = allTasks().first { taskInfo.getField("taskId").getInt(it) == taskId }
-                val stack = taskInfo.getField("stackId").getInt(t)
-                taskManager.javaClass.getMethod("moveStackToDisplay", Int::class.java, Int::class.java).invoke(taskManager, stack, displayId)
+                taskManager.javaClass.getMethod("moveStackToDisplay", Int::class.java, Int::class.java).invoke(taskManager, stackId, displayId)
             }
             true
         }.onFailure { Log.w(TAG, "moveTask via API failed, trying am", it) }.getOrDefault(false)
-        return viaApi || exec("am display move-stack $taskId $displayId", 10_000).substringBefore('\n') == "0"
+        return viaApi || exec("am display move-stack $stackId $displayId", 10_000).substringBefore('\n') == "0"
     }
 
     // ---- sound --------------------------------------------------------------------------------

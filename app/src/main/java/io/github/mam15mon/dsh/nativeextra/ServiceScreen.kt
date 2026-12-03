@@ -22,6 +22,7 @@ import java.util.concurrent.TimeoutException
 
 /** Lives in the privileged process for both Root and Shizuku; nodes never cross a UID boundary. */
 class ServiceScreen(private val exec: (String, Long) -> String) {
+    private val uiLock = Any()
     private val thread = HandlerThread("dsh-device-ui").apply { start() }
     private val automation = AutomationConnection(
         connect = {
@@ -39,9 +40,9 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
     private val views = object : LinkedHashMap<String, StableIds>(16, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StableIds>?) = size > 64
     }
-    private class Read(val frame: Frame, val nodes: List<AccessibilityNodeInfo>)
+    private class Read(val frame: Frame, val nodes: List<AccessibilityNodeInfo>, val bounds: Rect?)
 
-    private fun read(session: String, display: Int): Read = automation.use { ui ->
+    private fun read(session: String, display: Int): Read = synchronized(uiLock) { automation.use { ui ->
         val nodes = ArrayList<AccessibilityNodeInfo>()
         val elements = ArrayList<UiElement>()
         val windows = (if (Build.VERSION.SDK_INT >= 30) ui.windowsOnAllDisplays.get(display).orEmpty()
@@ -55,8 +56,9 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         windows.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM }.forEach { walk(it.second, 0, true, nodes, elements) }
         val pkg = (shown.firstOrNull()?.second ?: activeRoot)?.packageName?.toString()
         val ids = views.getOrPut("$session|$display") { StableIds() }
-        Read(ids.assign(pkg, elements), nodes)
-    }
+        val bounds = (shown.firstOrNull()?.first ?: windows.firstOrNull()?.first)?.let { Rect().also(it::getBoundsInScreen) }?.takeUnless { it.isEmpty }
+        Read(ids.assign(pkg, elements), nodes, bounds)
+    } }
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, nodes: MutableList<AccessibilityNodeInfo>, elements: MutableList<UiElement>) {
         if (!n.isVisibleToUser || depth >= 40 || elements.size >= 1500) return
@@ -98,7 +100,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         check(output.substringBefore('\n') == "0") { output.substringAfter('\n').take(1000) }
     }
 
-    @Synchronized fun invoke(method: String, raw: String, session: String, display: Int): String = try {
+    fun invoke(method: String, raw: String, session: String, display: Int): String = try {
         val args = JSONObject(raw)
         var before = read(session, display)
         if (method == "screen_wait") {
@@ -115,7 +117,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         }
         if (method == "screen_read" || method == "screen_wait") result(before, "Screen ($display)").toString()
         else {
-            when (method) {
+            synchronized(uiLock) { when (method) {
                 "screen_tap" -> {
                     val i = index(session, display, args, before)
                     val x = i?.let { before.frame.elements[it].x } ?: args.getInt("x")
@@ -133,8 +135,13 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                     val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isScrollable }
                     val direction = args.getString("direction")
                     require(direction in listOf("down", "up", "left", "right"))
-                    check(node != null && node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
-                        "No scrollable node accepted the action; use screen_swipe with coordinates"
+                    if (node == null || !node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+                        val b = before.bounds ?: error("No visible window bounds for scrolling")
+                        val x1 = if (direction == "left") b.left + b.width() / 4 else if (direction == "right") b.right - b.width() / 4 else b.centerX()
+                        val x2 = if (direction == "left") b.right - b.width() / 4 else if (direction == "right") b.left + b.width() / 4 else b.centerX()
+                        val y1 = if (direction == "up") b.top + b.height() / 4 else if (direction == "down") b.bottom - b.height() / 4 else b.centerY()
+                        val y2 = if (direction == "up") b.bottom - b.height() / 4 else if (direction == "down") b.top + b.height() / 4 else b.centerY()
+                        command("input -d $display swipe $x1 $y1 $x2 $y2 300")
                     }
                 }
                 "screen_type" -> {
@@ -143,13 +150,22 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                     check(node != null && node.isEditable) { "No editable field is focused; tap the field first" }
                     val text = args.getString("text")
                     val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
-                    check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })) {
-                        "This field does not support setting text through its UI node"
+                    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })) {
+                        check(text.all { it.code in 0x20..0x7e }) { "This field does not support setting text through its UI node" }
+                        if (!args.optBoolean("append")) {
+                            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, node.text?.length ?: 0)
+                            })
+                            command("input -d $display keyevent 67")
+                        }
+                        command("input -d $display text ${shellQuote(text.replace(" ", "%s"))}")
                     }
                     if (args.optBoolean("submit")) command("input -d $display keyevent 66")
                 }
                 "screen_key" -> {
                     val key = args.getString("key")
+                    require(display == 0 || key in listOf("enter", "search", "delete", "back", "home")) { "This key is only supported on the main screen (screen: \"main\")" }
                     if (key == "notifications" || key == "quick_settings") {
                         require(display == 0) { "The shade is only available on the main screen" }
                         command("cmd statusbar ${if (key == "notifications") "expand-notifications" else "expand-settings"}")
@@ -160,7 +176,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 }
                 "screen_set_wheel" -> error("Wheel-specific node operations are not implemented by the privileged screen backend; use screen_swipe or choose accessibility")
                 else -> error("Unsupported screen method $method")
-            }
+            } }
             Thread.sleep(400)
             val after = read(session, display)
             result(after, "Action sent; verify the screen below").put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
@@ -169,16 +185,19 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         JSONObject().put("ok", false).put("text", e.cause?.message ?: e.message ?: e.javaClass.simpleName).toString()
     }
 
+    private fun shellQuote(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
     private fun result(r: Read, title: String) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
+        .put("packageName", r.frame.packageName ?: "")
         .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${r.frame.render().take(24000)}")
 
-    @Synchronized fun capture(): ByteArray {
+    fun capture(): ByteArray = synchronized(uiLock) {
         val bitmap = automation.use { it.takeScreenshot() } ?: error("Screenshot unavailable or protected")
-        return try { ByteArrayOutputStream().use { out -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); out.toByteArray() } }
+        try { ByteArrayOutputStream().use { out -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); out.toByteArray() } }
         finally { bitmap.recycle() }
     }
 
-    @Synchronized fun close() {
+    fun close() = synchronized(uiLock) {
         try { automation.close() } finally { thread.quitSafely() }
     }
 
