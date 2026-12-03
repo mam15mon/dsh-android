@@ -39,15 +39,22 @@ class AppTools @Inject constructor(
 ) : ToolSet {
     private val pm get() = context.packageManager
 
-    private companion object {
-        const val SCREEN = "screen"
-        const val SCREEN_DESC = io.github.mam15mon.dsh.core.capability.SchemaBuilder.SCREEN_DESC
+    companion object {
+        private const val SCREEN = "screen"
+        private const val SCREEN_DESC = io.github.mam15mon.dsh.core.capability.SchemaBuilder.SCREEN_DESC
+
+        internal fun JsonObject.optStr(key: String): String? = str(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+        internal fun resolveActivityClass(pkg: String, rawActivity: String?): String? {
+            val activity = rawActivity?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (activity.startsWith(".")) pkg + activity else activity
+        }
     }
 
     private fun label(ai: ApplicationInfo) = pm.getApplicationLabel(ai).toString()
 
     private suspend fun open(call: CallContext, args: JsonObject, verb: String, intent: Intent, expect: String?, create: Boolean): ToolResult =
-        launcher.open(call, args.str(SCREEN), verb, intent, expect, create)
+        launcher.open(call, args.optStr(SCREEN), verb, intent, expect, create)
 
     override val tools = listOf(
         object : Tool("app_list", ToolGroup.Apps, Risk.read, false, "List installed user-launchable apps (label + package). Filter with query.", {
@@ -55,7 +62,7 @@ class AppTools @Inject constructor(
             bool("includeSystem", "Include system apps")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
-                val q = args.str("query")?.lowercase()
+                val q = args.optStr("query")?.lowercase()
                 val launchable = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
                     .map { it.activityInfo.applicationInfo }.distinctBy { it.packageName }
                 val list = launchable.filter { args.bool("includeSystem") == true || (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || q != null }
@@ -90,12 +97,12 @@ class AppTools @Inject constructor(
                 "If a system \"Open with\" chooser appears: tap the target app if listed (do not dismiss it); if only unrelated apps appear or the app fails to open, " +
                 "call app_info to get its launch/exported activity and retry with explicit activity (or screen: \"main\" if the background screen fails).", {
             string("package", "Package name", required = true)
-            string("activity", "Fully-qualified exported activity (optional; use from app_info if package-only launch fails)")
+            string("activity", "Fully-qualified exported activity (optional; omit or leave empty for default launch, or use from app_info if package-only launch fails)")
             string(SCREEN, SCREEN_DESC, enum = listOf("agent", "main"))
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val p = args.reqStr("package")
-                val intent = args.str("activity")?.let { a -> Intent().setComponent(ComponentName(p, if (a.startsWith(".")) p + a else a)) }
+                val intent = resolveActivityClass(p, args.str("activity"))?.let { a -> Intent().setComponent(ComponentName(p, a)) }
                     ?: pm.getLaunchIntentForPackage(p) ?: throw InvalidArgsException("No launchable activity for $p")
                 return open(call, args, "Launched", intent, p, create = true)
             }
@@ -109,7 +116,7 @@ class AppTools @Inject constructor(
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(args.reqStr("uri")))
-                args.str("package")?.let { intent.setPackage(it) }
+                args.optStr("package")?.let { intent.setPackage(it) }
                 return open(call, args, "Opened", intent, launcher.targetOf(intent), create = true)
             }
         },
@@ -124,10 +131,10 @@ class AppTools @Inject constructor(
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val intent = Intent(args.reqStr("action"))
-                val data = args.str("data")?.let(Uri::parse)
-                val type = args.str("type")
+                val data = args.optStr("data")?.let(Uri::parse)
+                val type = args.optStr("type")
                 if (data != null && type != null) intent.setDataAndType(data, type) else { data?.let(intent::setData); type?.let(intent::setType) }
-                args.str("package")?.let(intent::setPackage)
+                args.optStr("package")?.let(intent::setPackage)
                 (args["extras"] as? JsonObject)?.forEach { (k, v) ->
                     val p = v as? JsonPrimitive ?: return@forEach
                     val b = p.booleanOrNull; val n = p.longOrNull; val d = p.doubleOrNull
@@ -169,8 +176,9 @@ class AppTools @Inject constructor(
                     if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris[0]) else if (uris.size > 1) putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                val target = args.str("package")?.let { intent.setPackage(it) } ?: Intent.createChooser(intent, null)
-                return launcher.launchResult("Share sheet opened: ", target, expect = args.str("package"))
+                val pkg = args.optStr("package")
+                val target = pkg?.let { intent.setPackage(it) } ?: Intent.createChooser(intent, null)
+                return launcher.launchResult("Share sheet opened: ", target, expect = pkg)
             }
         },
     )
