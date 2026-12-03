@@ -7,6 +7,8 @@
     <string name="engine_running">Движок агента работает</string>
     <string name="monitor_running">Жду условий запуска автоматизаций</string>
     <string name="ball_running">Плавающий шар включён</string>
+    <string name="ball_shortcut_on">Плавающий шар включён</string>
+    <string name="ball_shortcut_off">Плавающий шар выключен</string>
     <string name="ball_working">Агент работает</string>
     <string name="ball_needs_you">Есть сессия, требующая твоего участия</string>
     <string name="ball_screen_needs_a11y">Чтобы отправить текущий экран, включи службу специальных возможностей DSH</string>
@@ -548,6 +550,8 @@
     <string name="rule_section_disabled">Выключенные</string>
     <string name="shortcut_voice_ask">Голосовой вопрос</string>
     <string name="shortcut_automations">Автоматизации</string>
+    <string name="shortcut_ball_on">Включить плавающий шар</string>
+    <string name="shortcut_ball_off">Выключить плавающий шар</string>
     <string name="rule_pin_to_home">На рабочий стол</string>
     <string name="rule_pin_requested">Запрос на ярлык отправлен на главный экран</string>
     <string name="rule_shortcut_started">Запущено: «%1$s»</string>

@@ -196,6 +196,14 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Long-press 开启/关闭悬浮球: toggles the ball, asking for the overlay grant first. -->
+        <activity
+            android:name=".feature.settings.BallToggleActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- DSH 输入法: text-entry fallback for fields where accessibility SET_TEXT fails. -->
         <service
             android:name=".service.DshInputMethodService"

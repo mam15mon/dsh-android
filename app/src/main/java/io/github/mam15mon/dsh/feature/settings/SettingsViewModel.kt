@@ -19,6 +19,7 @@ import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.core.data.UsageDao
 import io.github.mam15mon.dsh.core.data.UsageEntity
 import io.github.mam15mon.dsh.core.engine.EngineManager
+import io.github.mam15mon.dsh.core.trigger.AppShortcuts
 import io.github.mam15mon.dsh.core.engine.EngineState
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.R
@@ -223,7 +224,11 @@ class SettingsViewModel @Inject constructor(
     val lastEngineExit: String? get() = ReliabilityDoctor.lastExitText(context)
     /** Bumped on resume so permission rows re-check their status. */
     val permissionTick = MutableStateFlow(0)
-    fun setBall(on: Boolean) = viewModelScope.launch { repo.setFloatingBall(on); FloatingBallService.setEnabled(context, on) }
+    fun setBall(on: Boolean) = viewModelScope.launch {
+        repo.setFloatingBall(on)
+        FloatingBallService.setEnabled(context, on)
+        AppShortcuts.syncBallShortcut(context, on)
+    }
     fun setBallStatus(on: Boolean) = viewModelScope.launch { repo.setBallStatus(on) }
     fun setLimits(daily: Long, session: Long) = viewModelScope.launch { repo.setLimits(daily, session) }
     fun toggleNotificationApp(pkg: String) = viewModelScope.launch {

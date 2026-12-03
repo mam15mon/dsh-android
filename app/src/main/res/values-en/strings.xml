@@ -7,6 +7,8 @@
     <string name="engine_running">Agent engine running</string>
     <string name="monitor_running">Watching for automation triggers</string>
     <string name="ball_running">Floating button active</string>
+    <string name="ball_shortcut_on">Floating button on</string>
+    <string name="ball_shortcut_off">Floating button off</string>
     <string name="ball_working">The agent is working</string>
     <string name="ball_needs_you">A conversation needs you</string>
     <string name="ball_screen_needs_a11y">Turn on DSH\'s accessibility service to send the current screen</string>
@@ -551,6 +553,8 @@
     <string name="rule_section_disabled">Disabled</string>
     <string name="shortcut_voice_ask">Voice ask</string>
     <string name="shortcut_automations">Automations</string>
+    <string name="shortcut_ball_on">Show floating button</string>
+    <string name="shortcut_ball_off">Hide floating button</string>
     <string name="rule_pin_to_home">Add to Home</string>
     <string name="rule_pin_requested">Shortcut request sent to launcher</string>
     <string name="rule_shortcut_started">Started “%1$s”</string>

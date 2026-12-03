@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.test.core.app.ApplicationProvider
+import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.data.RuleEntity
 import io.github.mam15mon.dsh.core.model.RuleAction
 import io.github.mam15mon.dsh.core.model.RuleSpec
@@ -72,8 +73,16 @@ class AppShortcutsAndNotificationsTest {
 
         AppShortcuts.syncDynamicShortcuts(app, candidates)
         val published = ShortcutManagerCompat.getDynamicShortcuts(app).sortedBy { it.rank }
-        assertEquals(listOf("dyn_rule_3", "dyn_rule_2"), published.map { it.id })
-        assertEquals(listOf(0, 1), published.map { it.rank })
+        assertEquals(listOf("toggle_ball", "dyn_rule_3", "dyn_rule_2"), published.map { it.id })
+        assertEquals(listOf(0, 1, 2), published.map { it.rank })
+    }
+
+    @Test fun ballShortcutLabelOffersTheOppositeAction() {
+        val ball = { ShortcutManagerCompat.getDynamicShortcuts(app).single { it.id == "toggle_ball" }.shortLabel.toString() }
+        AppShortcuts.syncBallShortcut(app, false)
+        assertEquals(app.getString(R.string.shortcut_ball_on), ball())
+        AppShortcuts.syncBallShortcut(app, true)
+        assertEquals(app.getString(R.string.shortcut_ball_off), ball())
     }
 
     @Test fun channelSettingsIntentTargetsRequestedNotificationChannel() {

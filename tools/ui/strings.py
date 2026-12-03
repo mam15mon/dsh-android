@@ -8,6 +8,8 @@ S = [
 ("engine_running", "Agent 引擎运行中", "Agent engine running"),
 ("monitor_running", "正在监听自动化触发条件", "Watching for automation triggers"),
 ("ball_running", "悬浮球已开启", "Floating button active"),
+("ball_shortcut_on", "已开启悬浮球", "Floating button on"),
+("ball_shortcut_off", "已关闭悬浮球", "Floating button off"),
 ("channel_engine", "Agent 引擎", "Agent engine"),
 ("channel_tasks", "任务结果", "Task results"),
 ("channel_attention", "需要你处理", "Needs your attention"),

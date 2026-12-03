@@ -6,6 +6,7 @@ import io.github.mam15mon.dsh.core.capability.AgentScreen
 import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.core.platform.AppLanguage
 import io.github.mam15mon.dsh.core.platform.Notifications
+import io.github.mam15mon.dsh.core.trigger.AppShortcuts
 import io.github.mam15mon.dsh.core.trigger.TriggerEvents
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
 import io.github.mam15mon.dsh.service.FloatingBallService
@@ -38,6 +39,8 @@ class DshApp : Application() {
         // Startup work must never crash the process (a bad stored rule used to kill every app start).
         val guard = CoroutineExceptionHandler { _, e -> android.util.Log.e("DshApp", "startup task failed", e) }
         CoroutineScope(SupervisorJob() + Dispatchers.Default + guard).launch {
+            // The long-press 悬浮球 entry publishes its label from this stored state during rule sync.
+            AppShortcuts.rememberBallState(this@DshApp, settings.get().current().floatingBall)
             // Import :engine crash records (ApplicationExitInfo / tombstones) from earlier runs.
             runCatching { io.github.mam15mon.dsh.core.engine.EngineDiagnostics.collectExitInfo(this@DshApp) }
             runCatching { triggers.get().sync() }.onFailure { android.util.Log.e("DshApp", "automation sync failed", it) }
