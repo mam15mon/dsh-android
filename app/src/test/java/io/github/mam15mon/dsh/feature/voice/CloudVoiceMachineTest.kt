@@ -1,25 +1,69 @@
 package io.github.mam15mon.dsh.feature.voice
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 class CloudVoiceMachineTest {
-    @Test fun keepsSavedDoubaoKeyAndRejectsRemovedProviders() {
+    @Test fun keepsSavedProviderKeysAndRejectsUnknownProviders() {
         assertEquals("doubao-key", CloudVoiceConfigStore.decodeKey(
             """{"provider":"Doubao","endpoint":"wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async","model":"volc.seedasr.sauc.duration","key":"doubao-key"}"""
         ))
         assertEquals("doubao-key", CloudVoiceConfigStore.decodeKey("""{"provider":"Doubao","key":"doubao-key"}"""))
-        assertNull(CloudVoiceConfigStore.decodeKey("""{"provider":"MiMo","key":"mimo-key"}"""))
+        val stored = """{"provider":"MiMo","keys":{"Doubao":"doubao-key","MiMo":"mimo-key"}}"""
+        assertEquals("doubao-key", CloudVoiceConfigStore.decodeKey(stored, VoiceRecognitionMode.Doubao))
+        assertEquals("mimo-key", CloudVoiceConfigStore.decodeKey(stored, VoiceRecognitionMode.MiMo))
+        assertEquals("mimo-key", CloudVoiceConfigStore.decodeKey("""{"provider":"MiMo","key":"mimo-key"}""", VoiceRecognitionMode.MiMo))
         assertNull(CloudVoiceConfigStore.decodeKey("""{"provider":"Custom","key":"custom-key"}"""))
         assertNull(CloudVoiceConfigStore.decodeKey("""{"key":"old-key"}"""))
         assertNull(CloudVoiceConfigStore.decodeKey("""{"provider":"Doubao","key":null}"""))
+        assertNull(CloudVoiceConfigStore.decodeKey("""{"provider":"MiMo","key":""}""", VoiceRecognitionMode.MiMo))
+        assertNull(CloudVoiceConfigStore.decodeKey("""{"provider":"System","key":"key"}""", VoiceRecognitionMode.System))
+        assertNull(CloudVoiceConfigStore.decodeKey(stored, VoiceRecognitionMode.System))
         assertNull(CloudVoiceConfigStore.validateKey(""))
+    }
+
+    @Test fun encodesMiMoWavHeaderAndPcm() {
+        val pcm = byteArrayOf(1, 2, 3, 4)
+        val wav = MiMoVoiceService.encodeWav(pcm)
+        val header = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", wav.copyOfRange(0, 4).decodeToString())
+        assertEquals(36 + pcm.size, header.getInt(4))
+        assertEquals("WAVEfmt ", wav.copyOfRange(8, 16).decodeToString())
+        assertEquals(16000, header.getInt(24))
+        assertEquals("data", wav.copyOfRange(36, 40).decodeToString())
+        assertEquals(pcm.size, header.getInt(40))
+        assertArrayEquals(pcm, wav.copyOfRange(44, wav.size))
+    }
+
+    @Test fun buildsMiMoRequestJson() {
+        for (stream in listOf(true, false)) {
+            val request = Json.parseToJsonElement(MiMoVoiceService.buildRequestJson("AQID", "zh", stream)).jsonObject
+            val audio = request.getValue("messages").jsonArray[0].jsonObject
+                .getValue("content").jsonArray[0].jsonObject
+            assertEquals("mimo-v2.5-asr", request.getValue("model").jsonPrimitive.content)
+            assertEquals("input_audio", audio.getValue("type").jsonPrimitive.content)
+            assertEquals("data:audio/wav;base64,AQID", audio.getValue("input_audio").jsonObject.getValue("data").jsonPrimitive.content)
+            assertEquals("zh", request.getValue("asr_options").jsonObject.getValue("language").jsonPrimitive.content)
+            assertEquals(stream.toString(), request.getValue("stream").jsonPrimitive.content)
+        }
+    }
+
+    @Test fun parsesMiMoSseDeltas() {
+        assertEquals("你好", MiMoVoiceService.parseSseDelta("""data: {"choices":[{"delta":{"content":"你好"}}]}"""))
+        assertEquals("世界", MiMoVoiceService.parseSseDelta("""data: {"choices":[{"message":{"content":"世界"}}]}"""))
+        assertNull(MiMoVoiceService.parseSseDelta("data: [DONE]"))
+        assertNull(MiMoVoiceService.parseSseDelta(""))
+        assertNull(MiMoVoiceService.parseSseDelta(": comment"))
     }
 
     @Test fun buildsDoubaoInitAndAudioFrames() {
