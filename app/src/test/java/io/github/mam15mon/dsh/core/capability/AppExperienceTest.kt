@@ -41,6 +41,23 @@ class AppExperienceTest {
         assertNull("the next turn starts without a route", r.route("s1"))
     }
 
+    @Test fun `blank activity starts route tracking`() {
+        for (activity in listOf("", "   ")) {
+            val r = RouteTracker()
+            r.newTurn("s1", "")
+            r.observe("s1", "app_launch", args("package" to "com.shop", "activity" to activity), true, "Launched", null, null)
+            r.tap("我的"); r.tap("打卡")
+            assertEquals("com.shop" to listOf("我的", "打卡"), r.route("s1"))
+        }
+    }
+
+    @Test fun `blank link package preserves tracked package`() {
+        val r = RouteTracker()
+        r.newTurn("s1", ""); r.launch()
+        r.observe("s1", "app_open_link", args("package" to ""), true, "Opened", null, null)
+        assertEquals("com.shop", r.finish("s1", ok = true).pkg)
+    }
+
     @Test fun `back pops a step and the route survives`() {
         val r = RouteTracker()
         r.newTurn("s1", "")
@@ -57,6 +74,7 @@ class AppExperienceTest {
         }
         assertTrue(broken { observe("s1", "screen_type", args("text" to "hello"), true, "Typed", ActionOutcome.Effective, null) })
         assertTrue(broken { tap(null, a = arrayOf("x" to "10", "y" to "20")) })
+        assertTrue(broken { tap("收藏", a = arrayOf("node" to " ", "text" to "")) })
         assertTrue(broken { tap("收藏", a = arrayOf("node" to "e1", "kind" to "long")) })
         assertTrue(broken { observe("s1", "screen_key", args("key" to "enter"), true, "", ActionOutcome.Effective, null) })
         assertTrue(broken { observe("s1", "screen_read", args(), true, "Effect: switched to 微信 (com.tencent.mm).", null, null) })

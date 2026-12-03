@@ -103,14 +103,19 @@ class RouteTracker {
         when (tool) {
             "app_launch" -> if (ok) {
                 t.pkg = args.str("package")
-                t.steps = if (args.str("activity") == null) mutableListOf() else null
+                val explicitActivity = args.str("activity")?.trim()?.takeIf { it.isNotEmpty() }
+                t.steps = if (explicitActivity == null) mutableListOf() else null
             }
-            "app_open_link", "app_send_intent", "share_to_app" -> if (ok) { t.pkg = args.str("package") ?: t.pkg; t.steps = null }
+            "app_open_link", "app_send_intent", "share_to_app" -> if (ok) {
+                val pkg = args.str("package")?.trim()?.takeIf { it.isNotEmpty() }
+                t.pkg = pkg ?: t.pkg; t.steps = null
+            }
             "screen_tap" -> {
                 if (steps == null || !ok || outcome != ActionOutcome.Effective) return
                 val label = TAPPED.find(text)?.groupValues?.get(1)?.trim()
+                val hasNodeOrText = !args.str("node").isNullOrBlank() || !args.str("text").isNullOrBlank()
                 when {
-                    args.str("kind") == "long" || (args.str("node") == null && args.str("text") == null) -> t.steps = null
+                    args.str("kind") == "long" || !hasNodeOrText -> t.steps = null
                     label != null && label in BACK -> steps.removeLastOrNull()
                     label == null || !usable(label, t.prompt) -> t.steps = null
                     else -> { steps += label; if (steps.size > MAX_STEPS) t.steps = null }

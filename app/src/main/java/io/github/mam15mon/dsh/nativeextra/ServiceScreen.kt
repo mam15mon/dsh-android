@@ -117,11 +117,16 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         }
         if (method == "screen_read" || method == "screen_wait") result(before, "Screen ($display)").toString()
         else {
+            var tapLabel: String? = null
+            var tapX = 0
+            var tapY = 0
             synchronized(uiLock) { when (method) {
                 "screen_tap" -> {
                     val i = index(session, display, args, before)
                     val x = i?.let { before.frame.elements[it].x } ?: args.getInt("x")
                     val y = i?.let { before.frame.elements[it].y } ?: args.getInt("y")
+                    tapLabel = i?.let { before.frame.elements[it].label }
+                    tapX = x; tapY = y
                     require(x >= 0 && y >= 0)
                     command(if (args.optString("kind") == "long") "input -d $display swipe $x $y $x $y 700" else "input -d $display tap $x $y")
                 }
@@ -179,7 +184,12 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
             } }
             Thread.sleep(400)
             val after = read(session, display)
-            result(after, "Action sent; verify the screen below").put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
+            var title = if (method == "screen_tap") tapLabel?.let { "Tapped [$it]" } ?: "Tapped at $tapX,$tapY"
+                else "Action sent; verify the screen below"
+            if (before.frame.packageName != null && after.frame.packageName != null && after.frame.packageName != before.frame.packageName) {
+                title += "\nEffect: switched to ${after.frame.packageName} (${after.frame.packageName})."
+            }
+            result(after, title).put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
         }
     } catch (e: Exception) {
         JSONObject().put("ok", false).put("text", e.cause?.message ?: e.message ?: e.javaClass.simpleName).toString()
