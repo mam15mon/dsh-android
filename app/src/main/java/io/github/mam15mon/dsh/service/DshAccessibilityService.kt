@@ -61,6 +61,7 @@ class DshAccessibilityService : AccessibilityService() {
             return
         }
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (Build.VERSION.SDK_INT >= 33 && event.displayId != Display.DEFAULT_DISPLAY) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg == _foreground.value || pkg == SYSTEM_UI || pkg in imePackages()) return
         // Only a real app window counts as "opened": dialogs, the shade, keyboards and overlays from

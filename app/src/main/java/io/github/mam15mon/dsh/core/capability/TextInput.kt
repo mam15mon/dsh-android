@@ -83,9 +83,12 @@ class TextInput @Inject constructor(@ApplicationContext private val context: Con
             val saved = runCatching { cm.primaryClip }.getOrNull()
             cm.setPrimaryClip(ClipData.newPlainText("dsh", text))
             if (!append) clear(target)
-            val ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE) && (verify(target, text) || changed())
-            // Give the user's clipboard back (paste is synchronous for the target app by now).
-            runCatching { if (saved != null) cm.setPrimaryClip(saved) else if (android.os.Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip() }
+            val pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            val ok = pasted && (verify(target, text) || changed())
+            if (saved != null) {
+                if (!pasted || target.isPassword) delay(150)
+                runCatching { cm.setPrimaryClip(saved) }
+            }
             if (ok) return done("paste")
         }
         return null

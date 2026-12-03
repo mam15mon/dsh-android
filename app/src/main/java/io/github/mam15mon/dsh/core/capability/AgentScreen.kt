@@ -166,6 +166,7 @@ class AgentScreen @Inject constructor(
             if (slots[k] !== s) return@synchronized null
             if (s.displayId != id) return@synchronized s.displayId
             removeSlot(k)
+            if (s.muted.isNotEmpty()) scope.launch { s.muted.toList().forEach { unmute(s, it) } }
             null
         }
     }
@@ -178,7 +179,7 @@ class AgentScreen @Inject constructor(
         if (screen == "main") return ScreenTarget(Display.DEFAULT_DISPLAY, false)
         // Turning the setting off also ends the agent screens that are open.
         if (current(sessionId) != null && !settings.current().agentScreen) release(sessionId)
-        current(sessionId)?.let { touch(sessionId); return awake(sessionId, it) }
+        current(sessionId)?.let { touch(sessionId); awake(sessionId, it)?.let { target -> return target } }
         if (!create) return ScreenTarget(Display.DEFAULT_DISPLAY, false,
             if (screen == "agent") "There is no agent screen in this conversation yet (app_launch / app_open_link open one); this is the user's screen." else null)
         val why = unavailableReason()
@@ -239,10 +240,10 @@ class AgentScreen @Inject constructor(
      * The session's agent display, checked to be on before a call uses it. Android can turn it off after a
      * long idle stretch (#56: black frames, no app); it is then woken, else recreated with its apps moved over.
      */
-    private suspend fun awake(sessionId: String, displayId: Int): ScreenTarget {
+    private suspend fun awake(sessionId: String, displayId: Int): ScreenTarget? {
         if (!displayOff(state(displayId))) return ScreenTarget(displayId, true)
         return mutex.withLock {
-            val s = slots[key(sessionId)] ?: return@withLock ScreenTarget(displayId, true, off = offMessage(null))
+            val s = slots[key(sessionId)] ?: return@withLock null
             // Another call may have brought it back meanwhile.
             if (!displayOff(state(s.displayId))) return@withLock ScreenTarget(s.displayId, true)
             Log.w(TAG, "agent display ${s.displayId} is off (state ${state(s.displayId)})")
@@ -278,7 +279,8 @@ class AgentScreen @Inject constructor(
         releaseDisplay(old)
         stuck.map { it.packageName }.distinct().forEach { pkg ->
             val c = runCatching { context.packageManager.getLaunchIntentForPackage(pkg)?.component }.getOrNull() ?: return@forEach
-            shizuku.exec("am start --display $id -n ${c.flattenToShortString()}")
+            shizuku.exec("am start -W --display $id -n '${c.flattenToShortString().replace("'", "'\\''")}'")
+            if (!inUseOnMain(pkg)) mute(sessionKey, pkg)
         }
         Log.i(TAG, "agent display $old was off; recreated as $id with ${carried.size} task(s)")
         return ScreenTarget(id, true, recoveredNote(carried.map { label(it.packageName) }.distinct()))
@@ -450,7 +452,13 @@ class AgentScreen @Inject constructor(
 
     /** An app window is there but two frames 300 ms apart are all black: a protected (FLAG_SECURE) page. */
     suspend fun showsProtected(displayId: Int): Boolean {
-        if (runCatching { DshAccessibilityService.instance?.snapshot(displayId)?.packageName }.getOrNull() == null) return false
+        val service = DshAccessibilityService.instance
+        val hasApp = if (service != null) {
+            runCatching { service.snapshot(displayId)?.packageName }.getOrNull() != null
+        } else {
+            tasks().any { it.displayId == displayId && it.standard && it.packageName.isNotEmpty() }
+        }
+        if (!hasApp) return false
         suspend fun blank() = runCatching { withContext(Dispatchers.IO) { shizuku.service().frameBlank(displayId) } }.getOrDefault(-1) == 1
         if (!blank()) return false
         delay(300)
