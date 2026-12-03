@@ -88,7 +88,16 @@ class ScreenTools @Inject constructor(
         @Volatile var lastPackage: String? = null
     }
     private val views = ConcurrentHashMap<String, View>()
-    private fun view(call: CallContext, d: Int) = views.getOrPut("${call.sessionId.substringBefore('/')}|$d") { View() }
+    private fun view(call: CallContext, d: Int): View {
+        if (views.size > 32) {
+            val active = agent.displays.value.values
+            views.keys.removeIf { key ->
+                val display = key.substringAfterLast('|').toIntOrNull()
+                display != null && display != Display.DEFAULT_DISPLAY && display !in active
+            }
+        }
+        return views.getOrPut("${call.sessionId.substringBefore('/')}|$d") { View() }
+    }
 
     /** A live snapshot with stable ids assigned. */
     private class Read(val snap: ScreenSnapshot, val frame: Frame)
@@ -364,9 +373,27 @@ class ScreenTools @Inject constructor(
             t.off?.let { return ToolResult.error("agent_display_off", it) }
             if (t.agent && risk != Risk.read && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over",
                 "The user took the app over from the agent screen and is using it on their own screen. Do not operate it; wait for their message or ask them.")
-            val r = if (name != "phone_watch" && (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null)))
-                privileged.invoke(name, args, call, t.displayId)
-            else run(args, call, t)
+            val r = if (name != "phone_watch" && (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null))) {
+                if (t.agent && name in setOf("screen_read", "screen_capture") && agent.showsProtected(t.displayId))
+                    return protectedScreen(call, t, name)
+                val watch = if (t.agent && risk == Risk.write) agent.watch(call.sessionId) else null
+                val pr = privileged.invokeDetailed(name, args, call, t.displayId)
+                var result = pr.toolResult
+                if (t.agent && risk == Risk.write) {
+                    val spill = agent.pullBack(call.sessionId, watch)
+                    if (agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
+                    if (spill != null) result = result.appendText(spill)
+                }
+                pr.packageName?.let { pkg ->
+                    val v = view(call, t.displayId)
+                    if (pkg != v.lastPackage) {
+                        v.lastPackage = pkg
+                        if (t.agent) agent.mute(call.sessionId, pkg)
+                        knowledge.firstVisitNotice(call.sessionId, pkg)?.let { result = result.appendText(it) }
+                    }
+                }
+                result
+            } else run(args, call, t)
             return t.note?.let { r.prependText(it) } ?: r
         }
     }

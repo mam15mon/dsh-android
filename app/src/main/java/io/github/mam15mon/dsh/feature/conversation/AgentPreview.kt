@@ -44,9 +44,10 @@ import kotlinx.coroutines.delay
 
 /** Live frames of the agent screen (~2 per second) while the screen is started. */
 @Composable
-private fun rememberAgentFrame(vm: HomeViewModel, displayId: Int, maxWidth: Int): ImageBitmap? {
+private fun rememberAgentFrame(vm: HomeViewModel, displayId: Int, maxWidth: Int, enabled: Boolean = true): ImageBitmap? {
     val owner = LocalLifecycleOwner.current
-    val frame by produceState<ImageBitmap?>(null, displayId, maxWidth, owner) {
+    val frame by produceState<ImageBitmap?>(null, displayId, maxWidth, owner, enabled) {
+        if (!enabled) return@produceState
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 vm.agentFrame(displayId, maxWidth)?.let { value = it }
@@ -65,7 +66,7 @@ private fun rememberAgentFrame(vm: HomeViewModel, displayId: Int, maxWidth: Int)
 fun AgentPreview(vm: HomeViewModel, displayId: Int) {
     val c = Dsh.colors
     var open by remember { mutableStateOf(false) }
-    val frame = rememberAgentFrame(vm, displayId, PREVIEW_WIDTH)
+    val frame = rememberAgentFrame(vm, displayId, PREVIEW_WIDTH, enabled = !open)
     Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(Radius.md).background(c.bgModule)
         .pressable({ open = true }, Radius.md).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.height(64.dp).aspectRatio(frame?.let { it.width.toFloat() / it.height } ?: 0.46f).clip(Radius.sm).background(c.bgBase).hairline(Radius.sm, c.borderL2),

@@ -19,23 +19,32 @@ import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal data class PrivilegedResult(val toolResult: ToolResult, val packageName: String?)
+
 @Singleton
 class PrivilegedScreen @Inject constructor(@ApplicationContext private val context: Context, private val shell: PhoneShell, private val ocr: ScreenOcr) {
     suspend fun capture(display: Int) = capture(display, maxWidth = 1280)
 
-    private suspend fun capture(display: Int, maxWidth: Int) = FloatingBallService.withoutOverlays {
+    private suspend fun capture(display: Int, maxWidth: Int): Bitmap =
+        if (display == 0) FloatingBallService.withoutOverlays { captureDisplay(display, maxWidth) }
+        else captureDisplay(display, maxWidth)
+
+    private suspend fun captureDisplay(display: Int, maxWidth: Int): Bitmap {
         val bytes = withContext(Dispatchers.IO) {
             val svc = shell.service()
             if (display == 0) ParcelFileDescriptor.AutoCloseInputStream(svc.captureMain()).use { it.readBytes() }
             else svc.captureDisplay(display, maxWidth)
         } ?: error("No screenshot of display $display")
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screenshot")
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Invalid screenshot")
     }
 
-    suspend fun invoke(name: String, args: JsonObject, call: CallContext, display: Int): ToolResult {
+    suspend fun invoke(name: String, args: JsonObject, call: CallContext, display: Int): ToolResult =
+        invokeDetailed(name, args, call, display).toolResult
+
+    internal suspend fun invokeDetailed(name: String, args: JsonObject, call: CallContext, display: Int): PrivilegedResult {
         if (name == "screen_capture") {
             val bitmap = capture(display)
-            return try { val image = Images.encode(bitmap)
+            val toolResult = try { val image = Images.encode(bitmap)
                 val metrics = DisplayMetrics()
                 val dm = context.getSystemService(DisplayManager::class.java)
                 val d = dm.getDisplay(display) ?: dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -43,15 +52,17 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
                 ToolResult.image(Images.MIME, Base64.encodeToString(image.bytes, Base64.NO_WRAP),
                     "${shell.label} · image ${image.width}x${image.height}; screen ${metrics.widthPixels}x${metrics.heightPixels}. Multiply image coordinates by ${metrics.widthPixels.toFloat() / image.width} for screen pixels.")
             } finally { bitmap.recycle() }
+            return PrivilegedResult(toolResult, null)
         }
         val result = JSONObject(withContext(Dispatchers.IO) { shell.service().screen(name, args.toString(), call.sessionId, display) })
-        if (!result.getBoolean("ok")) return ToolResult.error("device_screen_failed", result.getString("text"))
+        val packageName = result.optString("packageName").takeIf { it.isNotBlank() }
+        if (!result.getBoolean("ok")) return PrivilegedResult(ToolResult.error("device_screen_failed", result.getString("text")), packageName)
         val tree = "${shell.label} · ${result.getString("text")}"
         val text = tree + ocrSection(name, args, result, capture = { maxWidth -> capture(display, maxWidth) }, recognize = ocr::read)
-        return ToolResult.text(text).withOutcome(
+        return PrivilegedResult(ToolResult.text(text).withOutcome(
             if (name == "screen_read") ActionOutcome.ReadChanged else if (name == "screen_wait") null
             else if (result.optBoolean("unchanged")) ActionOutcome.NoEffect else ActionOutcome.Effective,
-            result.optInt("fingerprint"))
+            result.optInt("fingerprint")), packageName)
     }
 
     companion object {
