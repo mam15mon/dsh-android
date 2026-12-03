@@ -70,8 +70,8 @@ class VoiceInput internal constructor(private val context: Context, private val 
     fun start() {
         cancel()
         val mode = CloudVoiceConfigStore.readMode(context)
-        val key = if (mode != VoiceRecognitionMode.System) {
-            CloudVoiceConfigStore.read(context, mode) ?: return requestConfig()
+        val key = if (mode == VoiceRecognitionMode.Doubao) {
+            CloudVoiceConfigStore.read(context) ?: return requestConfig()
         } else null
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermission()
@@ -79,11 +79,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
         }
         draft = composer.text
         dispatch(VoiceEvent.Start)
-        when (mode) {
-            VoiceRecognitionMode.System -> startSystem()
-            VoiceRecognitionMode.Doubao -> startDoubao(requireNotNull(key))
-            VoiceRecognitionMode.MiMo -> startMiMo(requireNotNull(key), CloudVoiceConfigStore.readMiMoLanguage(context))
-        }
+        if (key == null) startSystem() else startDoubao(key)
     }
 
     private fun startSystem() {
@@ -133,20 +129,12 @@ class VoiceInput internal constructor(private val context: Context, private val 
         }
     }
 
-    private fun startDoubao(key: String) = startCloud { stop, onPartial ->
-        DoubaoVoiceService.transcribe(key, stop, ::dispatch, onPartial)
-    }
-
-    private fun startMiMo(key: String, language: String) = startCloud { stop, onPartial ->
-        MiMoVoiceService.transcribe(key, language, stop, ::dispatch, onPartial)
-    }
-
-    private fun startCloud(transcribe: suspend (() -> Boolean, (String) -> Unit) -> String) {
+    private fun startDoubao(key: String) {
         val stop = AtomicBoolean()
         stopSignal = stop
         session = scope.launch {
             try {
-                val text = transcribe(stop::get) { partial ->
+                val text = DoubaoVoiceService.transcribe(key, stop::get, ::dispatch) { partial ->
                     if (stopSignal === stop) updatePartial(partial)
                 }
                 dispatch(VoiceEvent.Final(text))

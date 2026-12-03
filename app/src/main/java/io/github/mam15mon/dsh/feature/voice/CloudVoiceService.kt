@@ -12,7 +12,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -20,69 +19,41 @@ import kotlinx.serialization.json.put
 import java.io.IOException
 import kotlin.math.log10
 
-internal enum class VoiceRecognitionMode { Doubao, MiMo, System }
+internal enum class VoiceRecognitionMode { Doubao, System }
 
 internal object CloudVoiceConfigStore {
     private const val SLOT = "cloud-voice"
 
-    fun readMode(context: Context): VoiceRecognitionMode {
-        val prefs = preferences(context)
-        return when (prefs.getString("mode", null)) {
-            "doubao" -> VoiceRecognitionMode.Doubao
-            "mimo" -> VoiceRecognitionMode.MiMo
-            "system" -> VoiceRecognitionMode.System
-            else -> if (prefs.getBoolean("use_system", false)) VoiceRecognitionMode.System else VoiceRecognitionMode.Doubao
-        }
-    }
+    fun readMode(context: Context): VoiceRecognitionMode =
+        if (preferences(context).getBoolean("use_system", false)) VoiceRecognitionMode.System else VoiceRecognitionMode.Doubao
 
     fun writeMode(context: Context, mode: VoiceRecognitionMode) {
-        preferences(context).edit().putString("mode", mode.name.lowercase())
-            .putBoolean("use_system", mode == VoiceRecognitionMode.System).apply()
+        preferences(context).edit().putBoolean("use_system", mode == VoiceRecognitionMode.System).apply()
     }
-
-    fun readMiMoLanguage(context: Context): String = normalizeLanguage(preferences(context).getString("mimo_language", null))
-
-    fun writeMiMoLanguage(context: Context, language: String) {
-        preferences(context).edit().putString("mimo_language", normalizeLanguage(language)).apply()
-    }
-
-    private fun normalizeLanguage(language: String?): String =
-        language?.takeIf { it in setOf("auto", "zh", "en") } ?: "auto"
 
     private fun preferences(context: Context) = context.getSharedPreferences(SLOT, Context.MODE_PRIVATE)
 
     @Synchronized
-    fun read(context: Context, mode: VoiceRecognitionMode = readMode(context)): String? =
-        SecretStore(context).read(SLOT)?.let { decodeKey(it, mode) }
+    fun read(context: Context): String? = SecretStore(context).read(SLOT)?.let(::decodeKey)
 
-    internal fun decodeKey(stored: String, provider: VoiceRecognitionMode = VoiceRecognitionMode.Doubao): String? = runCatching {
-        if (provider == VoiceRecognitionMode.System) return null
+    internal fun decodeKey(stored: String): String? = runCatching {
         val data = Json.parseToJsonElement(stored).jsonObject
-        val key = (data["keys"] as? JsonObject)?.get(provider.name)
-            ?: if ((data["provider"] as? JsonPrimitive)?.content == provider.name) data["key"] else null
-        val value = key as? JsonPrimitive ?: return null
-        if (!value.isString) return null
-        validateKey(value.content)
+        if ((data["provider"] as? JsonPrimitive)?.content != "Doubao") return null
+        val key = data["key"] as? JsonPrimitive ?: return null
+        if (!key.isString) return null
+        validateKey(key.content)
     }.getOrNull()
 
     internal fun validateKey(key: String): String? =
         key.trim().takeIf { it.isNotEmpty() && it.length <= 4096 && it.all { char -> char in '!'..'~' } }
 
     @Synchronized
-    fun write(context: Context, key: String, mode: VoiceRecognitionMode = readMode(context)) {
-        if (mode == VoiceRecognitionMode.System) return
-        val store = SecretStore(context)
-        val stored = store.read(SLOT)
+    fun write(context: Context, key: String) {
         val data = buildJsonObject {
-            put("provider", mode.name)
-            put("keys", buildJsonObject {
-                for (provider in listOf(VoiceRecognitionMode.Doubao, VoiceRecognitionMode.MiMo)) {
-                    val value = if (provider == mode) key else stored?.let { decodeKey(it, provider) }
-                    if (value != null) put(provider.name, value)
-                }
-            })
+            put("provider", "Doubao")
+            put("key", key)
         }
-        store.write(SLOT, data.toString())
+        SecretStore(context).write(SLOT, data.toString())
     }
 }
 

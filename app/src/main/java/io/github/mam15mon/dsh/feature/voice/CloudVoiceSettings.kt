@@ -54,16 +54,10 @@ class CloudVoiceSettingsActivity : ComponentActivity() {
             val settings by settingsRepo.settings.collectAsStateWithLifecycle(null)
             val theme = settings?.theme ?: return@setContent
             DshTheme(theme) {
-                val savedKeys = remember {
-                    mapOf(
-                        VoiceRecognitionMode.Doubao to CloudVoiceConfigStore.read(applicationContext, VoiceRecognitionMode.Doubao),
-                        VoiceRecognitionMode.MiMo to CloudVoiceConfigStore.read(applicationContext, VoiceRecognitionMode.MiMo),
-                    )
-                }
-                val savedLanguage = remember { CloudVoiceConfigStore.readMiMoLanguage(applicationContext) }
+                val savedKey = remember { CloudVoiceConfigStore.read(applicationContext) }
                 val savedMode = remember { CloudVoiceConfigStore.readMode(applicationContext) }
                 SettingsPage(stringResource(R.string.cloud_voice_title), ::finish) {
-                    CloudVoiceEditor(savedMode, savedKeys, savedLanguage, ::finish)
+                    CloudVoiceEditor(savedMode, savedKey, ::finish)
                 }
             }
         }
@@ -85,57 +79,46 @@ internal fun CloudVoiceSettings() {
 private fun VoiceChevron() = DIcon(R.drawable.dsw_chevron_right_outline, size = 14.dp, tint = Dsh.colors.labelTertiary)
 
 @Composable
-private fun CloudVoiceEditor(savedMode: VoiceRecognitionMode, savedKeys: Map<VoiceRecognitionMode, String?>, savedLanguage: String, onDone: () -> Unit) {
+private fun CloudVoiceEditor(savedMode: VoiceRecognitionMode, savedKey: String?, onDone: () -> Unit) {
     val context = LocalContext.current
     val browser = LocalUriHandler.current
     val colors = Dsh.colors
     var mode by remember { mutableStateOf(savedMode) }
     var apiKey by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<Int?>(null) }
-    var language by remember { mutableStateOf(savedLanguage) }
-    val retainedKey = savedKeys[mode].orEmpty()
+    val retainedKey = savedKey.orEmpty()
     Spacer(Modifier.height(8.dp))
     SettingsCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Segmented(
-                listOf(stringResource(R.string.cloud_voice_doubao), stringResource(R.string.cloud_voice_mimo), stringResource(R.string.cloud_voice_system)),
-                listOf(VoiceRecognitionMode.Doubao, VoiceRecognitionMode.MiMo, VoiceRecognitionMode.System).indexOf(mode),
-                { mode = listOf(VoiceRecognitionMode.Doubao, VoiceRecognitionMode.MiMo, VoiceRecognitionMode.System)[it]; apiKey = ""; error = null },
+                listOf(stringResource(R.string.cloud_voice_doubao), stringResource(R.string.cloud_voice_system)),
+                mode.ordinal,
+                { mode = VoiceRecognitionMode.entries[it]; error = null },
             )
-            if (mode != VoiceRecognitionMode.System) {
-                Text(stringResource(if (mode == VoiceRecognitionMode.MiMo) R.string.cloud_voice_mimo_hint else R.string.cloud_voice_doubao_hint), style = DshType.xxs12, color = colors.labelTertiary)
-                if (mode == VoiceRecognitionMode.MiMo) {
-                    Text(stringResource(R.string.cloud_voice_mimo_lang), style = DshType.xs13m, color = colors.labelSecondary)
-                    val languages = listOf("auto", "zh", "en")
-                    Segmented(
-                        listOf(stringResource(R.string.cloud_voice_lang_auto), stringResource(R.string.cloud_voice_lang_zh), stringResource(R.string.cloud_voice_lang_en)),
-                        languages.indexOf(language),
-                        { language = languages[it] },
-                    )
-                }
+            if (mode == VoiceRecognitionMode.Doubao) {
+                Text(stringResource(R.string.cloud_voice_doubao_hint), style = DshType.xxs12, color = colors.labelTertiary)
                 Text(stringResource(R.string.api_key_label), style = DshType.xs13m, color = colors.labelSecondary)
                 DInput(apiKey, { apiKey = it; error = null }, placeholder = stringResource(
                     if (retainedKey.isNotEmpty()) R.string.cloud_voice_keep_key else R.string.cloud_voice_key),
                     secret = true, keyboardType = KeyboardType.Password)
                 Text(stringResource(R.string.prov_get_key), Modifier.clickable {
-                    runCatching { browser.openUri(if (mode == VoiceRecognitionMode.MiMo) "https://platform.xiaomimimo.com/" else "https://console.volcengine.com/speech/new/setting/apikeys") }
+                    runCatching { browser.openUri("https://console.volcengine.com/speech/new/setting/apikeys") }
                         .onFailure { error = R.string.cloud_voice_link_failed }
                 }.padding(vertical = 4.dp), style = DshType.xs13, color = colors.link)
-                Text(stringResource(if (mode == VoiceRecognitionMode.MiMo) R.string.cloud_voice_mimo_consent else R.string.cloud_voice_doubao_consent), style = DshType.xxs12, color = colors.labelTertiary)
+                Text(stringResource(R.string.cloud_voice_doubao_consent), style = DshType.xxs12, color = colors.labelTertiary)
             } else {
                 Text(stringResource(R.string.cloud_voice_system_hint), style = DshType.xxs12, color = colors.labelTertiary)
             }
             error?.let { Text(stringResource(it), style = DshType.xs13, color = colors.warnLabel) }
             DButton(stringResource(R.string.cloud_voice_save), {
-                if (mode != VoiceRecognitionMode.System) {
+                if (mode == VoiceRecognitionMode.Doubao) {
                     val key = CloudVoiceConfigStore.validateKey(apiKey.ifBlank { retainedKey })
                     if (key == null) { error = R.string.cloud_voice_key; return@DButton }
-                    if (key != savedKeys[mode] && runCatching { CloudVoiceConfigStore.write(context, key, mode) }.isFailure) {
+                    if (key != savedKey && runCatching { CloudVoiceConfigStore.write(context, key) }.isFailure) {
                         error = R.string.cloud_voice_save_failed
                         return@DButton
                     }
                 }
-                if (mode == VoiceRecognitionMode.MiMo) CloudVoiceConfigStore.writeMiMoLanguage(context, language)
                 CloudVoiceConfigStore.writeMode(context, mode)
                 onDone()
             })
