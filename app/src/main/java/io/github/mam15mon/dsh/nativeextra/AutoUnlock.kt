@@ -136,8 +136,23 @@ class AutoUnlock @Inject constructor(
                 autoUnlockedByUs = true
                 return@runCatching true
             }
-            val keys = pinKeyEvents(pin).joinToString(" ")
-            shell.exec("input keyevent $keys", 5_000)
+            var xml = dumpKeyguardUi()
+            findPinSwitchTarget(xml)?.let { (x, y) ->
+                shell.exec("input tap $x $y", 5_000)
+                delay(500)
+                xml = dumpKeyguardUi()
+            }
+            val coords = findPinKeyCoords(xml)
+            if (pin.all { it in coords }) {
+                val taps = pin.map { digit ->
+                    val (x, y) = coords.getValue(digit)
+                    "input tap $x $y"
+                }.joinToString("; sleep 0.08; ")
+                shell.exec(taps, 5_000)
+            } else {
+                val keys = pinKeyEvents(pin).joinToString(" ")
+                shell.exec("input keyevent $keys", 5_000)
+            }
             delay(450)
             if (lock.isLocked) {
                 shell.exec("input keyevent 66", 5_000) // KEYCODE_ENTER
@@ -150,8 +165,13 @@ class AutoUnlock @Inject constructor(
                 Log.w(TAG, "Auto-unlock did not dismiss keyguard")
             }
             ok
-        }.onFailure { Log.w(TAG, "Auto-unlock failed", it) }.getOrDefault(false)
+        }.onFailure { Log.w(TAG, "Auto-unlock failed") }.getOrDefault(false)
     }
+
+    private suspend fun dumpKeyguardUi(): String = shell.exec(
+        "uiautomator dump /data/local/tmp/dsh_unlock.xml >/dev/null 2>&1 && cat /data/local/tmp/dsh_unlock.xml; rm -f /data/local/tmp/dsh_unlock.xml",
+        8_000,
+    ).output
 
     /** Called whenever a session or tool run becomes active so a pending relock is cancelled. */
     fun onBusy() {
@@ -234,6 +254,32 @@ class AutoUnlock @Inject constructor(
         private const val KEY_ALIAS = "dsh_auto_unlock_pin"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
+
+        private val nodePattern = Regex("<node\\b[^>]*>")
+        private val boundsPattern = Regex("bounds=\"\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]\"")
+
+        private fun nodeCenter(node: String): Pair<Int, Int>? {
+            val match = boundsPattern.find(node) ?: return null
+            val values = match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
+            return ((values[0].toLong() + values[2]) / 2).toInt() to
+                ((values[1].toLong() + values[3]) / 2).toInt()
+        }
+
+        fun findPinSwitchTarget(xml: String): Pair<Int, Int>? {
+            val target = Regex("(?:resource-id=\"[^\"]*:id/pin_button\"|(?:text|content-desc)=\"(?:密码解锁|使用密码|Use PIN|Use password)\")")
+            return nodePattern.findAll(xml).mapNotNull { node ->
+                if (target.containsMatchIn(node.value)) nodeCenter(node.value) else null
+            }.firstOrNull()
+        }
+
+        fun findPinKeyCoords(xml: String): Map<Char, Pair<Int, Int>> {
+            val key = Regex("resource-id=\"[^\"]*:id/key([0-9])\"")
+            return nodePattern.findAll(xml).mapNotNull { node ->
+                val digit = key.find(node.value)?.groupValues?.get(1)?.first() ?: return@mapNotNull null
+                val center = nodeCenter(node.value) ?: return@mapNotNull null
+                digit to center
+            }.toMap()
+        }
 
         fun isValidPin(pin: String): Boolean = pin.length in 4..16 && pin.all { it in '0'..'9' }
 

@@ -2,10 +2,32 @@ package io.github.mam15mon.dsh.nativeextra
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoUnlockTest {
+    @Test fun findsPinSwitchOnHonorAndByLabel() {
+        val honor = """<hierarchy><node index="0" text="密码解锁" resource-id="com.android.systemui:id/pin_button" content-desc="密码解锁" bounds="[120,1800][360,1900]" /></hierarchy>"""
+        assertEquals(240 to 1850, AutoUnlock.findPinSwitchTarget(honor))
+        for (label in listOf("密码解锁", "使用密码", "Use PIN", "Use password")) {
+            assertEquals(20 to 30, AutoUnlock.findPinSwitchTarget("""<node content-desc="$label" bounds="[10,20][30,40]" />"""))
+            assertEquals(20 to 30, AutoUnlock.findPinSwitchTarget("""<node text="$label" bounds="[10,20][30,40]" />"""))
+        }
+        assertEquals(20 to 30, AutoUnlock.findPinSwitchTarget("""<node resource-id="com.android.systemui:id/pin_button" bounds="[10,20][30,40]" />"""))
+        assertNull(AutoUnlock.findPinSwitchTarget("""<node resource-id="com.android.systemui:id/pin_button_extra" bounds="[10,20][30,40]" />"""))
+        assertNull(AutoUnlock.findPinSwitchTarget("""<node text="使用密码" bounds="invalid" />"""))
+    }
+
+    @Test fun findsHonorPinKeysAndIgnoresInvalidNodes() {
+        val nodes = (0..9).joinToString("") { digit ->
+            """<node index="$digit" text="$digit" resource-id="com.android.systemui:id/key$digit" content-desc="$digit" bounds="[${digit * 100},100][${digit * 100 + 80},200]" />"""
+        }
+        val xml = """<hierarchy><node resource-id="com.android.systemui:id/pinEntry" bounds="[0,0][100,100]">$nodes<node resource-id="com.android.systemui:id/key10" bounds="[0,0][1,1]" /><node resource-id="com.android.systemui:id/key2" bounds="bad" /></node></hierarchy>"""
+        assertEquals((0..9).associate { ('0' + it) to (it * 100 + 40 to 150) }, AutoUnlock.findPinKeyCoords(xml))
+        assertTrue(AutoUnlock.findPinKeyCoords("<hierarchy />").isEmpty())
+    }
+
     @Test fun validatesNumericPinLengthAndDigits() {
         assertTrue(AutoUnlock.isValidPin("1234"))
         assertTrue(AutoUnlock.isValidPin("000000"))
