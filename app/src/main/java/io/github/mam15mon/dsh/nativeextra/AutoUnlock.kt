@@ -32,6 +32,12 @@ data class AutoUnlockConfig(
     val autoRelock: Boolean,
 )
 
+data class KeyguardLayout(
+    val screenKey: String,
+    val switchTarget: Pair<Int, Int>?,
+    val pinKeys: Map<Char, Pair<Int, Int>>,
+)
+
 /**
  * Unlocks a PIN-protected phone on demand via Root/Shizuku when a task needs the screen,
  * and locks it back once all runs finish (only when this class performed the unlock).
@@ -97,6 +103,7 @@ class AutoUnlock @Inject constructor(
         prefs.edit()
             .remove(KEY_PIN_CT)
             .remove(KEY_PIN_IV)
+            .remove(KEY_KEYGUARD_LAYOUT)
             .putBoolean(KEY_ENABLED, false)
             .apply()
         autoUnlockedByUs = false
@@ -125,41 +132,62 @@ class AutoUnlock @Inject constructor(
 
         return@withLock runCatching {
             shell.exec("input keyevent 224", 5_000) // KEYCODE_WAKEUP
-            delay(400)
+            delay(200)
             if (!lock.isLocked) {
                 autoUnlockedByUs = true
                 return@runCatching true
             }
             shell.exec("wm dismiss-keyguard", 5_000)
-            delay(500)
+            delay(250)
             if (!lock.isLocked) {
                 autoUnlockedByUs = true
                 return@runCatching true
             }
+            val metrics = context.resources.displayMetrics
+            val screenKey = "${minOf(metrics.widthPixels, metrics.heightPixels)}x${maxOf(metrics.widthPixels, metrics.heightPixels)}"
+            val cached = parseLayout(prefs.getString(KEY_KEYGUARD_LAYOUT, null))
+                ?.takeIf { it.screenKey == screenKey && pin.all { digit -> digit in it.pinKeys } }
+            if (cached != null) {
+                val commands = mutableListOf<String>()
+                cached.switchTarget?.let { (x, y) ->
+                    commands += "input tap $x $y"
+                    commands += "sleep 0.28"
+                }
+                commands += pinTaps(pin, cached.pinKeys)
+                shell.exec(commands.joinToString("; "), 8_000)
+                delay(300)
+                if (lock.isLocked) shell.exec("input keyevent 66", 5_000)
+                if (waitUnlocked(1_500)) {
+                    autoUnlockedByUs = true
+                    return@runCatching true
+                }
+            }
+
             var xml = dumpKeyguardUi()
-            findPinSwitchTarget(xml)?.let { (x, y) ->
+            val switchTarget = findPinSwitchTarget(xml)
+            switchTarget?.let { (x, y) ->
                 shell.exec("input tap $x $y", 5_000)
-                delay(500)
+                delay(350)
                 xml = dumpKeyguardUi()
             }
             val coords = findPinKeyCoords(xml)
+            if (cached != null && coords == cached.pinKeys && (switchTarget == null || switchTarget == cached.switchTarget)) {
+                return@runCatching false
+            }
             if (pin.all { it in coords }) {
-                val taps = pin.map { digit ->
-                    val (x, y) = coords.getValue(digit)
-                    "input tap $x $y"
-                }.joinToString("; sleep 0.08; ")
-                shell.exec(taps, 5_000)
+                shell.exec(pinTaps(pin, coords), 8_000)
             } else {
                 val keys = pinKeyEvents(pin).joinToString(" ")
                 shell.exec("input keyevent $keys", 5_000)
             }
-            delay(450)
-            if (lock.isLocked) {
-                shell.exec("input keyevent 66", 5_000) // KEYCODE_ENTER
-            }
-            val ok = waitUnlocked(2_500)
+            delay(350)
+            if (lock.isLocked) shell.exec("input keyevent 66", 5_000) // KEYCODE_ENTER
+            val ok = waitUnlocked(2_000)
             if (ok) {
                 autoUnlockedByUs = true
+                if (pin.all { it in coords }) {
+                    prefs.edit().putString(KEY_KEYGUARD_LAYOUT, serializeLayout(KeyguardLayout(screenKey, switchTarget, coords))).apply()
+                }
                 Log.i(TAG, "Auto-unlock succeeded")
             } else {
                 Log.w(TAG, "Auto-unlock did not dismiss keyguard")
@@ -167,6 +195,12 @@ class AutoUnlock @Inject constructor(
             ok
         }.onFailure { Log.w(TAG, "Auto-unlock failed") }.getOrDefault(false)
     }
+
+    private fun pinTaps(pin: String, coords: Map<Char, Pair<Int, Int>>): String =
+        pin.map { digit ->
+            val (x, y) = coords.getValue(digit)
+            "input tap $x $y"
+        }.joinToString("; sleep 0.05; ")
 
     private suspend fun dumpKeyguardUi(): String = shell.exec(
         "uiautomator dump /data/local/tmp/dsh_unlock.xml >/dev/null 2>&1 && cat /data/local/tmp/dsh_unlock.xml; rm -f /data/local/tmp/dsh_unlock.xml",
@@ -250,10 +284,39 @@ class AutoUnlock @Inject constructor(
         private const val KEY_AUTO_RELOCK = "auto_relock"
         private const val KEY_PIN_CT = "pin_ct"
         private const val KEY_PIN_IV = "pin_iv"
+        private const val KEY_KEYGUARD_LAYOUT = "keyguard_layout"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "dsh_auto_unlock_pin"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
+
+        fun serializeLayout(layout: KeyguardLayout): String {
+            val target = layout.switchTarget?.let { "${it.first},${it.second}" } ?: "-"
+            val keys = layout.pinKeys.toSortedMap().entries.joinToString(";") { (digit, point) ->
+                "$digit,${point.first},${point.second}"
+            }
+            return "${layout.screenKey}|$target|$keys"
+        }
+
+        fun parseLayout(raw: String?): KeyguardLayout? {
+            val parts = raw?.split('|') ?: return null
+            if (parts.size != 3 || !Regex("[1-9][0-9]*x[1-9][0-9]*").matches(parts[0])) return null
+            fun point(value: String): Pair<Int, Int>? {
+                val numbers = value.split(',')
+                if (numbers.size != 2 || numbers.any { !Regex("[0-9]+").matches(it) }) return null
+                return (numbers[0].toIntOrNull() ?: return null) to (numbers[1].toIntOrNull() ?: return null)
+            }
+            val target = if (parts[1] == "-") null else point(parts[1]) ?: return null
+            val keys = mutableMapOf<Char, Pair<Int, Int>>()
+            for (entry in if (parts[2].isEmpty()) emptyList() else parts[2].split(';')) {
+                val fields = entry.split(',', limit = 2)
+                if (fields.size != 2 || fields[0].length != 1 || fields[0][0] !in '0'..'9') return null
+                val digit = fields[0][0]
+                if (digit in keys) return null
+                keys[digit] = point(fields[1]) ?: return null
+            }
+            return KeyguardLayout(parts[0], target, keys)
+        }
 
         private val nodePattern = Regex("<node\\b[^>]*>")
         private val boundsPattern = Regex("bounds=\"\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]\"")

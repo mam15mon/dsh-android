@@ -7,6 +7,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoUnlockTest {
+    @Test fun layoutSerializationRoundTripsWithAndWithoutSwitch() {
+        val keys = mapOf('0' to (10 to 20), '9' to (30 to 40))
+        for (target in listOf(null, 100 to 200)) {
+            val layout = KeyguardLayout("1256x2808", target, keys)
+            assertEquals(layout, AutoUnlock.parseLayout(AutoUnlock.serializeLayout(layout)))
+        }
+        val empty = KeyguardLayout("1256x2808", null, emptyMap())
+        assertEquals(empty, AutoUnlock.parseLayout(AutoUnlock.serializeLayout(empty)))
+    }
+
+    @Test fun rejectsInvalidLayouts() {
+        for (raw in listOf(null, "", "1256x2808|-", "bad|-|0,1,2", "1256x2808|bad|0,1,2",
+            "1256x2808|-|a,1,2", "1256x2808|-|0,-1,2", "1256x2808|-|0,1,2;0,3,4",
+            "1256x2808|-|0,2147483648,2")) {
+            assertNull(AutoUnlock.parseLayout(raw))
+        }
+    }
+
     @Test fun findsPinSwitchOnHonorAndByLabel() {
         val honor = """<hierarchy><node index="0" text="密码解锁" resource-id="com.android.systemui:id/pin_button" content-desc="密码解锁" bounds="[120,1800][360,1900]" /></hierarchy>"""
         assertEquals(240 to 1850, AutoUnlock.findPinSwitchTarget(honor))
