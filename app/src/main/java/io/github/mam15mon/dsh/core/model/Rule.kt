@@ -35,6 +35,7 @@ data class RuleSpec(
     val pinned: Boolean = false,
     /** Optional user-defined list position (lower = earlier). */
     val sortOrder: Int? = null,
+    val replaySteps: Boolean = false,
 ) {
     val allTriggers: List<Trigger> get() = listOf(trigger) + extraTriggers
 

@@ -37,6 +37,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.designsystem.BtnSize
 import io.github.mam15mon.dsh.core.designsystem.BtnVariant
@@ -79,6 +83,12 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface AgentStepCacheEntryPoint {
+    fun agentStepCache(): io.github.mam15mon.dsh.core.trigger.AgentStepCache
+}
 
 internal data class RuleTemplate(
     val key: String,
@@ -253,6 +263,10 @@ fun RuleEditorScreen(
 ) {
     val c = Dsh.colors
     val zh = isZh()
+    val context = LocalContext.current
+    val agentStepCache = remember(context) {
+        EntryPointAccessors.fromApplication(context.applicationContext, AgentStepCacheEntryPoint::class.java).agentStepCache()
+    }
     val editingId = vm.editingRuleId
     val templateKey = vm.templateKey
     val existingRow by vm.rule.collectAsStateWithLifecycle()
@@ -273,6 +287,10 @@ fun RuleEditorScreen(
     var triggers by remember { mutableStateOf<List<Trigger>>(listOf(Trigger.Time(at = "08:00"))) }
     var conditions by remember { mutableStateOf<List<Condition>>(emptyList()) }
     var useSteps by remember { mutableStateOf(false) }
+    var replaySteps by remember(existingRow) { mutableStateOf(existingRow?.spec?.replaySteps ?: false) }
+    var cachedStepCount by remember(existingRow?.entity?.id) {
+        mutableStateOf(existingRow?.entity?.id?.let { agentStepCache.count(it) } ?: 0)
+    }
     var prompt by remember { mutableStateOf("") }
     var steps by remember { mutableStateOf<List<Step>>(listOf(Step("sound_mode", buildJsonObject { put("mode", "silent") }))) }
     var revertOnEnd by remember { mutableStateOf(false) }
@@ -350,6 +368,7 @@ fun RuleEditorScreen(
             cooldownSeconds = cooldown,
             dailyLimit = dailyLimit,
             notifyOnSuccess = notifyOnSuccess,
+            replaySteps = if (useSteps) false else replaySteps,
             modelProvider = if (useSteps) null else modelProvider,
             modelId = if (useSteps) null else modelId,
             workspace = if (useSteps) null else workspace,
@@ -586,6 +605,32 @@ fun RuleEditorScreen(
                         Text(stringResource(R.string.rule_daily_limit), style = DshType.xs13m, color = c.labelSecondary)
                         DInput(dailyLimitText, { dailyLimitText = it }, keyboardType = KeyboardType.Number, minHeight = 36.dp, placeholder = "50")
                         Text(stringResource(R.string.rule_daily_limit_hint), style = DshType.xxs12, color = c.labelTertiary)
+                    }
+                    if (!useSteps) {
+                        SettingsRow(
+                            title = if (zh) "记住成功步骤（快速回放）" else "Remember steps (fast replay)",
+                            description = if (zh) "AI 跑通后缓存步骤，下次零模型直接回放；遇弹窗或失败自动退回 AI。" else "Cache steps after a successful run for zero-model replay; falls back to AI if anything fails.",
+                            divider = false,
+                            trailing = { DSwitch(replaySteps, { replaySteps = it }) },
+                        )
+                        existingRow?.let { row ->
+                            if (replaySteps) {
+                                SettingsRow(
+                                    title = if (zh) "已缓存步骤：$cachedStepCount" else "Cached steps: $cachedStepCount",
+                                    divider = false,
+                                    trailing = {
+                                        if (cachedStepCount > 0) {
+                                            DButton(
+                                                if (zh) "清除缓存" else "Clear cache",
+                                                { agentStepCache.clear(row.entity.id); cachedStepCount = 0 },
+                                                variant = BtnVariant.Outline,
+                                                size = BtnSize.Sm,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                     SettingsRow(
                         title = stringResource(R.string.rule_notify_switch),

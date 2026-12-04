@@ -98,6 +98,7 @@ import kotlin.math.roundToLong
 class TriggerHub @Inject constructor(
     @ApplicationContext private val context: Context,
     private val rules: RuleDao,
+    private val agentStepCache: AgentStepCache,
     private val sessionDao: SessionDao,
     private val capabilities: CapabilityHub,
     private val sessions: dagger.Lazy<SessionStore>,
@@ -164,6 +165,7 @@ class TriggerHub @Inject constructor(
     }
 
     suspend fun delete(id: Long) {
+        agentStepCache.clear(id)
         activeStepJobs.remove(id)?.cancel()
         stateStore.clearRule(id)
         gates.remove(id)?.reset()
@@ -742,6 +744,26 @@ class TriggerHub @Inject constructor(
                 return ManualRunResult(outcome.startsWith("ok"), null, outcome)
             }
             is RuleAction.Agent -> {
+                val cachedSteps = if (s.replaySteps) agentStepCache.get(e.id) else null
+                if (cachedSteps != null) {
+                    val outcome = try {
+                        executeSteps(e.id, s.name, cachedSteps, sessionId, buildTemplateVars(s, leadEvent, matchedTrigger), captureOriginals = false)
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        "error: ${ex.message}"
+                    }
+                    agentStepCache.finish(sessionId, false, e.id, false)
+                    if (outcome.startsWith("ok")) {
+                        rules.insertRun(RuleRunEntity(ruleId = e.id, firedAt = now, sessionId = null, outcome = "ok (replay)"))
+                        if (s.notifyOnSuccess) {
+                            Notifications.post(context, Notifications.CHANNEL_TASKS, e.id.toInt() + 1000,
+                                context.getString(R.string.notif_rule_ran, s.name), "ok (replay)", null)
+                        }
+                        return ManualRunResult(true, null, "ok (replay)")
+                    }
+                    Log.i(TAG, "rule ${e.id} replay failed: $outcome; continuing with agent")
+                }
                 // Insert "started" row before prompt() so SessionStore updates always find a matching row.
                 rules.insertRun(RuleRunEntity(ruleId = e.id, firedAt = now, sessionId = sessionId, outcome = "started"))
                 return try {

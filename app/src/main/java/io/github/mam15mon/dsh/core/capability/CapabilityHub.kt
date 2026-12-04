@@ -20,6 +20,7 @@ import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.core.engine.JsonRpcException
 import io.github.mam15mon.dsh.core.engine.JsonRpcPeer
+import io.github.mam15mon.dsh.core.trigger.AgentStepCache
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.RuleSpec
@@ -82,6 +83,7 @@ class CapabilityHub @Inject constructor(
     private val agentScreen: AgentScreen,
     private val appKnowledge: AppKnowledge,
     private val experience: AppExperience,
+    private val agentStepCache: AgentStepCache,
     private val autoUnlock: io.github.mam15mon.dsh.nativeextra.AutoUnlock,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -220,7 +222,10 @@ class CapabilityHub @Inject constructor(
         val mainScreen = name.startsWith("screen_") && (args.str("screen") == "main" || agentScreen.current(sessionId) == null)
         _live.update { it + (liveKey to LiveCall(sessionId, name, mainScreen, acts = tool.descriptor.risk != Risk.read)) }
         val result = try {
-            withTimeoutOrNull(budgetMs) { run(tool, name, args, call) }?.also { experience.observe(sessionId, name, args, it) }
+            withTimeoutOrNull(budgetMs) { run(tool, name, args, call) }?.also {
+                experience.observe(sessionId, name, args, it)
+                agentStepCache.observe(sessionId, name, args, it)
+            }
         } finally {
             _live.update { it - liveKey }
         }

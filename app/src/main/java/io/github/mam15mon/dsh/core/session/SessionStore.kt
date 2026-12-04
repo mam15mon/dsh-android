@@ -20,6 +20,7 @@ import io.github.mam15mon.dsh.core.engine.TurnWakeLock
 import io.github.mam15mon.dsh.core.engine.EngineStartException
 import io.github.mam15mon.dsh.core.engine.JsonRpcException
 import io.github.mam15mon.dsh.core.engine.NoCredentialsException
+import io.github.mam15mon.dsh.core.trigger.AgentStepCache
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.engine.SdkEngine
 import io.github.mam15mon.dsh.core.remote.RemoteEngine
@@ -97,6 +98,7 @@ class SessionStore @Inject constructor(
     private val engine: EngineManager,
     private val dao: SessionDao,
     private val rules: RuleDao,
+    private val agentStepCache: AgentStepCache,
     private val usage: UsageDao,
     private val settings: SettingsRepository,
     private val capabilities: CapabilityHub,
@@ -1254,7 +1256,8 @@ class SessionStore @Inject constructor(
             return
         }
         if (!hasRunning(live.hostId)) engineOf(live.hostId).scheduleIdleShutdown()
-        if (ruleIdOfSession(sessionId) != null) {
+        val finishedRuleId = ruleIdOfSession(sessionId)
+        if (finishedRuleId != null) {
             val terminal = live.events.lastOrNull {
                 it.type == "turn/start" || it.type == "turn/end" || it.type == "app/stopped" || it.type == "app/error"
             }
@@ -1272,6 +1275,8 @@ class SessionStore @Inject constructor(
                 else -> "ok"
             }
             runCatching { rules.updateRunOutcome(sessionId, finalOutcome) }
+            val ruleSpec = rules.get(finishedRuleId)?.let { runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), it.specJson) }.getOrNull() }
+            agentStepCache.finish(sessionId, finalOutcome == "ok", finishedRuleId, ruleSpec?.replaySteps == true)
         }
         // Only the user's own conversations (#43): a plugin's background session has no row, a subagent has a parent.
         val row = dao.get(sessionId) ?: return
