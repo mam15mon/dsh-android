@@ -91,10 +91,9 @@ class AppTools @Inject constructor(
             }
         },
         object : Tool("app_launch", ToolGroup.Apps, Risk.write, true,
-            "Open an app by package name (optionally a specific exported activity). With Shizuku it opens on your own background screen, " +
-                "so the user keeps using their phone; the screen_* tools then act there. The result says which screen was used. " +
-                "If a system \"Open with\" chooser appears: tap the target app if listed (do not dismiss it); if only unrelated apps appear or the app fails to open, " +
-                "call app_info to get its launch/exported activity and retry with explicit activity (or screen: \"main\" if the background screen fails).", {
+            "Open an app by package name with an optional exported activity. With Shizuku, it opens on a background virtual screen while the user keeps using their phone. " +
+                "The result names the screen used by screen_* tools. Pass screen=\"main\" to move an app from the virtual screen to the phone's foreground and unmute it. " +
+                "In \"Open with\", tap the target if listed. If absent or launch fails, get the launch/exported activity via app_info and retry with it, or use screen=\"main\" if the virtual screen fails.", {
             string("package", "Package name", required = true)
             string("activity", "Fully-qualified exported activity (optional; omit or leave empty for default launch, or use from app_info if package-only launch fails)")
             string(SCREEN, SCREEN_DESC, enum = listOf("agent", "main"))

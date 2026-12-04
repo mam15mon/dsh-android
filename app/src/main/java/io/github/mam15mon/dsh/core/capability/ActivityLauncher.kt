@@ -167,6 +167,8 @@ class ActivityLauncher @Inject constructor(
                     "Wait and try again later, ask the user, or pass screen: \"main\" to work on their screen.")
             launchResult("$verb${name?.let { " $it" } ?: ""} on the agent screen (the user's screen is not affected): ", intent, t.displayId, expect)
                 .also { if (it.ok && mute) agent.mute(call.sessionId, expect) }
+        } else if (expect != null && agent.bringToMain(call.sessionId, expect)) {
+            return ToolResult.text("Moved ${name ?: expect} from the agent screen to the user's screen: ok" + confirm(expect))
         } else launchResult("$verb${name?.let { " $it" } ?: ""} on the user's screen: ", intent, expect = expect)
         val known = expect?.takeIf { result.ok }?.let { knowledge.firstVisitNotice(call.sessionId, it) }
         return (t.note?.let { result.prependText(it) } ?: result).let { r -> known?.let { r.appendText(it) } ?: r }

@@ -61,6 +61,10 @@ data class TaskRow(val taskId: Int, val displayId: Int, val packageName: String,
     }
 }
 
+internal fun findTaskOnAgentDisplay(rows: List<TaskRow>, sessionDisplayId: Int?, pkg: String): TaskRow? =
+    rows.firstOrNull { it.displayId == sessionDisplayId && it.packageName == pkg }
+        ?: rows.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.packageName == pkg }
+
 /**
  * Where a screen/app call acts: the session's agent display, or the user's screen ([note] says why).
  * [off]: the agent display is off and could not be brought back; the call should fail with agent_display_off and this message.
@@ -376,6 +380,18 @@ class AgentScreen @Inject constructor(
     suspend fun inUseOnMain(pkg: String): Boolean = TaskRow.inUseOnMain(tasks(), pkg)
 
     private suspend fun move(taskId: Int, displayId: Int) = runCatching { withContext(Dispatchers.IO) { shizuku.service().moveTask(taskId, displayId) } }.getOrDefault(false)
+
+    suspend fun bringToMain(sessionId: String, pkg: String): Boolean {
+        val sessionSlot = slots[key(sessionId)]
+        val task = findTaskOnAgentDisplay(tasks(), sessionSlot?.displayId, pkg) ?: return false
+        if (!move(task.taskId, Display.DEFAULT_DISPLAY)) return false
+
+        for (s in slots.values) {
+            if (s.handedOver?.taskId == task.taskId) s.handedOver = null
+            if ((s === sessionSlot && s.displayId == task.displayId) || pkg in s.muted) unmute(s, pkg)
+        }
+        return true
+    }
 
     /** Moves the agent screen's top task (login and payment pages often open their own task) to the user's screen, with sound. */
     suspend fun handToUser(sessionId: String, byUser: Boolean = false): TaskRow? {
