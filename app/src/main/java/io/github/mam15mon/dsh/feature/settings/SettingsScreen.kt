@@ -462,6 +462,7 @@ private fun PhoneSection(vm: SettingsViewModel, onNotificationApps: () -> Unit) 
     io.github.mam15mon.dsh.nativeextra.PhoneAccessCard()
     val s by vm.settings.collectAsStateWithLifecycle()
     io.github.mam15mon.dsh.nativeextra.BackgroundScreenCard(s.agentScreen, vm::setAgentScreen, vm.agentScreenDegraded)
+    io.github.mam15mon.dsh.nativeextra.AutoUnlockCard()
     Text(stringResource(R.string.set_phone_desc), Modifier.padding(start = 4.dp, top = 12.dp, bottom = 8.dp), style = DshType.xs13, color = c.labelTertiary)
     SettingsCard {
         PermissionCatalog.all.filterNot { it.id == "accessibility" }.forEachIndexed { i, p ->

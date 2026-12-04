@@ -105,6 +105,7 @@ class SessionStore @Inject constructor(
     private val extensions: dagger.Lazy<io.github.mam15mon.dsh.core.extensions.ExtensionsRepository>,
     /** Remote mode (#51): conversations of a host run on that computer's dsh, everything else on [engine]. */
     private val remotes: RemoteEngines,
+    private val autoUnlock: io.github.mam15mon.dsh.nativeextra.AutoUnlock,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> android.util.Log.e(TAG, "session task crashed", e) })
     private val states = ConcurrentHashMap<String, MutableStateFlow<SessionLive>>()
@@ -207,6 +208,7 @@ class SessionStore @Inject constructor(
         if (sessionId.substringBefore('/') in ownedRoots) _status.update { if (it[sessionId] == st) it else it + (sessionId to st) }
         // CPU stays awake only while some turn is actively running (not while it waits for the user, an unlock or the network).
         if (states.values.any { it.value.running && !it.value.hasPendingRequest && !it.value.waitingForUnlock && !it.value.waitingForNetwork }) wakeLock.hold() else wakeLock.release()
+        if (hasRunning()) autoUnlock.onBusy() else autoUnlock.scheduleRelock { !hasRunning() }
     }
 
     private fun EventEntity.toLogged() = LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)

@@ -82,6 +82,7 @@ class CapabilityHub @Inject constructor(
     private val agentScreen: AgentScreen,
     private val appKnowledge: AppKnowledge,
     private val experience: AppExperience,
+    private val autoUnlock: io.github.mam15mon.dsh.nativeextra.AutoUnlock,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val allTools: Map<String, Tool> = listOf(files, apps, screen, system, notifications, comms, media, clipboard, browser, ruleTools, knowledge, rootTools)
@@ -251,6 +252,10 @@ class CapabilityHub @Inject constructor(
 
     private suspend fun execute(tool: Tool, name: String, args: JsonObject, call: CallContext): ToolResult {
         val sessionId = call.sessionId
+        autoUnlock.onBusy()
+        if (tool.needsUnlock && lock.isLocked && autoUnlock.isReady) {
+            autoUnlock.tryUnlock()
+        }
         if (tool.needsUnlock && lock.isLocked && !agentScreen.canRunWhileLocked(sessionId, args.optStr("screen"), name in CREATE_AGENT_SCREEN_TOOLS)) {
             // The conversation's own unlock slot (only for the user's sessions); a step without a session gets a plain one.
             val notifId = Notifications.ID_SESSION_UNLOCK
@@ -299,6 +304,8 @@ class CapabilityHub @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "tool $name failed", e)
             ToolResult.error("failed", "${e.javaClass.simpleName}: ${e.message}")
+        }.also {
+            if (sessionId.isEmpty()) autoUnlock.scheduleRelock(5_000L) { !sessions.get().hasRunning() && _live.value.isEmpty() }
         }
     }
 
