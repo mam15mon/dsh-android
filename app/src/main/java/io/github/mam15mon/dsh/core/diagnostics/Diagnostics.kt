@@ -81,6 +81,7 @@ data class DiagnosticsInput(
     val lastEngineExit: String?,
     val generatedAt: Long,
     val timeZone: TimeZone = TimeZone.getDefault(),
+    val screenTraceLines: List<String> = emptyList(),
 )
 
 object DiagnosticsReport {
@@ -128,6 +129,9 @@ object DiagnosticsReport {
             r.message?.takeIf { it.isNotBlank() }?.let { sb.append(" · ").append(oneLine(it, 300)) }
             sb.append('\n')
         }
+        section("Screen timing & app switches")
+        if (input.screenTraceLines.isEmpty()) sb.append("none\n")
+        input.screenTraceLines.forEach { sb.append(oneLine(it, 400)).append('\n') }
         section("Engine")
         line("state", oneLine(input.engineState, 300))
         input.lastEngineExit?.let { line("last abnormal exit", oneLine(it, 300)) }

@@ -45,6 +45,7 @@ import io.github.mam15mon.dsh.core.capability.int
 import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.nativeextra.PhoneShell
@@ -60,6 +61,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.hypot
+import kotlin.time.measureTimedValue
 
 /**
  * Reading and operating a screen through the accessibility service (Shizuku `input` as fallback):
@@ -78,6 +80,7 @@ class ScreenTools @Inject constructor(
     private val ocr: ScreenOcr,
     private val knowledge: AppKnowledge,
     private val guard: ActionGuard,
+    private val screenTrace: ScreenTraceLog,
 ) : ToolSet {
     /** What the model has seen of one screen of one conversation. */
     private class View {
@@ -156,36 +159,72 @@ class ScreenTools @Inject constructor(
     /** Text recognition fallback (§3.3); also resets the `t` ids when not run. */
     private suspend fun ocrSection(t: ScreenTarget, f: Frame, v: View, force: Boolean): String {
         if (!force && f.readableCount >= ScreenOcr.SPARSE) { v.ocr = emptyList(); return "" }
-        val bmp = screenshot(t)
-        if (bmp == null) { v.ocr = emptyList(); return if (force) "\n(text recognition unavailable: no screenshot of this screen)" else "" }
-        if (isBlank(bmp)) { v.ocr = emptyList(); return if (force) "\n(text recognition skipped: the page is protected)" else "" }
-        val lines = runCatching { ocr.read(bmp) }.getOrElse { v.ocr = emptyList(); return "\n(text recognition failed: ${it.message})" }
+        val (bmp, captureTime) = measureTimedValue { screenshot(t) }
+        val captureSummary = "screenshot ${captureTime.inWholeMilliseconds}ms"
+        if (bmp == null) {
+            v.ocr = emptyList()
+            return if (force) "\n(text recognition unavailable: no screenshot of this screen · $captureSummary)" else ""
+        }
+        if (isBlank(bmp)) {
+            v.ocr = emptyList()
+            return if (force) "\n(text recognition skipped: the page is protected · $captureSummary)" else ""
+        }
+        val (result, ocrTime) = recognize(bmp)
+        val timing = "$captureSummary, ocr ${ocrTime.inWholeMilliseconds}ms"
+        val lines = result.getOrElse { v.ocr = emptyList(); return "\n(text recognition failed: ${it.message} · $timing)" }
         v.ocr = lines
-        if (lines.isEmpty()) return "\n-- text recognized from the screenshot: none --"
-        return "\n-- text recognized from the screenshot (tap with node \"t<n>\") --\n" + ScreenOcr.render(lines)
+        if (lines.isEmpty()) return "\n-- text recognized from the screenshot: none ($timing) --"
+        return "\n-- text recognized from the screenshot (tap with node \"t<n>\" · $timing) --\n" + ScreenOcr.render(lines)
     }
+
+    private suspend fun recognize(bitmap: Bitmap) = measureTimedValue { runCatching { ocr.read(bitmap) } }
+        .also { (result, duration) ->
+            val detail = result.getOrNull()?.let { "${it.size} lines" } ?: "failed"
+            screenTrace.recordStep("ocr", duration.inWholeMilliseconds, detail)
+        }
 
     /** First time in an app: its usage knowledge, if any. The agent screen also mutes apps that arrive on it. */
     private suspend fun visit(call: CallContext, t: ScreenTarget, f: Frame): String {
         val v = view(call, t.displayId)
         val pkg = f.packageName ?: return ""
-        if (pkg == v.lastPackage) return ""
-        v.lastPackage = pkg
+        synchronized(v) {
+            val prev = v.lastPackage
+            if (pkg == prev) return ""
+            v.lastPackage = pkg
+            screenTrace.recordAppSwitch(prev, pkg, prev?.let(agent::label), agent.label(pkg), source = "screen_read")
+        }
         if (t.agent) agent.mute(call.sessionId, pkg)
         return knowledge.firstVisitNotice(call.sessionId, pkg)?.let { "\n\n$it" } ?: ""
     }
 
-    private suspend fun screenshot(t: ScreenTarget): Bitmap? =
-        if (t.agent) agent.frame(t.displayId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-        else if (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null)) privileged.capture(t.displayId)
-        else DshAccessibilityService.instance?.let { capture(it, t.displayId).bitmap }
+    private suspend fun screenshot(t: ScreenTarget): Bitmap? {
+        if (!t.agent) {
+            if (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null)) return privileged.capture(t.displayId)
+            DshAccessibilityService.instance?.let { return capture(it, t.displayId).bitmap }
+        }
+        val (bitmap, duration) = measureTimedValue {
+            if (t.agent) agent.frame(t.displayId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } else null
+        }
+        val detail = bitmap?.let { "${it.width}x${it.height}" } ?: "unavailable"
+        screenTrace.recordStep("screenshot", duration.inWholeMilliseconds, "display=${t.displayId} · $detail")
+        return bitmap
+    }
 
     /** Accessibility screenshot, retried once when the previous one was less than a second ago. */
     private suspend fun capture(a11y: DshAccessibilityService, d: Int): DshAccessibilityService.Capture {
-        val shot = a11y.capture(d)
-        if (shot.bitmap != null || shot.errorCode != ERROR_INTERVAL_TOO_SHORT) return shot
-        delay(1_100)
-        return a11y.capture(d)
+        val started = SystemClock.elapsedRealtime()
+        var detail = "incomplete"
+        try {
+            var shot = a11y.capture(d)
+            if (shot.bitmap == null && shot.errorCode == ERROR_INTERVAL_TOO_SHORT) {
+                delay(1_100)
+                shot = a11y.capture(d)
+            }
+            detail = shot.bitmap?.let { "${it.width}x${it.height}" } ?: "failed (${screenshotError(shot.errorCode)})"
+            return shot
+        } finally {
+            screenTrace.recordStep("screenshot", SystemClock.elapsedRealtime() - started, "accessibility display=$d · $detail")
+        }
     }
 
     /**
@@ -194,11 +233,19 @@ class ScreenTools @Inject constructor(
      * unless the page changed.
      */
     private suspend fun after(call: CallContext, t: ScreenTarget, before: Frame?, done: String, watch: AgentScreen.Watch? = null): ToolResult {
-        settle()
-        val spill = agent.pullBack(call.sessionId, watch)
-        if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, "screen")
-        if (DshAccessibilityService.instance == null) return ToolResult.text(done)
-        val r = read(call, t.displayId)
+        val started = SystemClock.elapsedRealtime()
+        val spill: String?
+        val protected: Boolean
+        val r = try {
+            settle()
+            spill = agent.pullBack(call.sessionId, watch)
+            protected = t.agent && agent.showsProtected(t.displayId)
+            if (protected || DshAccessibilityService.instance == null) null else read(call, t.displayId)
+        } finally {
+            screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after settle+read display=${t.displayId}")
+        }
+        if (protected) return protectedScreen(call, t, "screen")
+        if (r == null) return ToolResult.text(done)
         val v = view(call, t.displayId)
         // A custom-drawn screen has (almost) no tree: whether it changed is judged by its recognized text.
         val sparse = r.frame.readableCount < ScreenOcr.SPARSE
@@ -476,13 +523,14 @@ class ScreenTools @Inject constructor(
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
-                val r = read(call, t.displayId)
+                val (r, duration) = measureTimedValue { read(call, t.displayId) }
                 val v = view(call, t.displayId)
                 val same = v.shown?.fingerprint == r.frame.fingerprint
                 val textBefore = v.ocr.map { it.text }
                 val text = full(call, t, r, 12000, forceOcr = args.bool("ocr") == true)
                 val unchanged = same && textBefore == v.ocr.map { it.text }
-                return ToolResult.text(text).withOutcome(if (unchanged) ActionOutcome.ReadUnchanged else ActionOutcome.ReadChanged, r.frame.fingerprint)
+                return ToolResult.text("$text\n(read ${duration.inWholeMilliseconds}ms)")
+                    .withOutcome(if (unchanged) ActionOutcome.ReadUnchanged else ActionOutcome.ReadChanged, r.frame.fingerprint)
             }
         },
         object : ScreenTool("screen_capture", Risk.read, true,
@@ -615,7 +663,7 @@ class ScreenTools @Inject constructor(
                 val m = metrics(d)
                 val watch = if (t.agent) agent.watch(call.sessionId) else null
                 val setter = WheelSetter(svc(), d, m.heightPixels, m.density) {
-                    screenshot(t)?.takeUnless { isBlank(it) }?.let { b -> runCatching { ocr.read(b) }.getOrNull() }
+                    screenshot(t)?.takeUnless { isBlank(it) }?.let { b -> recognize(b).value.getOrNull() }
                 }
                 return when (val out = setter.set(hit.node, x, y, value)) {
                     is WheelSetter.Done -> after(call, t, r.frame, listOfNotNull(hit.note,
@@ -710,12 +758,15 @@ class ScreenTools @Inject constructor(
                 val text = args.optStr("text"); val pkg = args.optStr("package")
                 if (text == null && pkg == null) throw InvalidArgsException("Give text and/or package")
                 val gone = args.bool("gone") == true
-                val until = SystemClock.elapsedRealtime() + (args.int("timeoutMs") ?: 10_000).coerceIn(500, 30_000)
+                val started = SystemClock.elapsedRealtime()
+                val until = started + (args.int("timeoutMs") ?: 10_000).coerceIn(500, 30_000)
                 while (true) {
                     val snap = svc().snapshot(t.displayId)
                     val hasText = text == null || snap.elements.any { e -> (e.text ?: "").contains(text, true) || (e.desc ?: "").contains(text, true) }
                     val ok = (pkg == null || snap.packageName == pkg) && (if (gone && text != null) !hasText else hasText)
                     if (ok || SystemClock.elapsedRealtime() > until) {
+                        val status = if (ok) "condition met" else "timed out"
+                        screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "screen_wait display=${t.displayId} · $status")
                         val r = Read(snap, view(call, t.displayId).ids.assign(snap.packageName, snap.elements))
                         return ToolResult.text("${if (ok) "Condition met" else "Timed out waiting"} — ${full(call, t, r, 6000, forceOcr = false)}")
                             .withOutcome(null, r.frame.fingerprint)

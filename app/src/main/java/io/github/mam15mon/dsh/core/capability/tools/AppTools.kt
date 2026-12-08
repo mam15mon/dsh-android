@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.mam15mon.dsh.core.capability.ActivityLauncher
@@ -21,6 +22,7 @@ import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.capability.strs
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import kotlinx.serialization.json.booleanOrNull
@@ -37,6 +39,7 @@ import javax.inject.Singleton
 class AppTools @Inject constructor(
     @ApplicationContext private val context: Context,
     private val launcher: ActivityLauncher,
+    private val screenTrace: ScreenTraceLog,
 ) : ToolSet {
     private val pm get() = context.packageManager
 
@@ -102,7 +105,12 @@ class AppTools @Inject constructor(
                 val p = args.reqStr("package")
                 val intent = resolveActivityClass(p, args.str("activity"))?.let { a -> Intent().setComponent(ComponentName(p, a)) }
                     ?: pm.getLaunchIntentForPackage(p) ?: throw InvalidArgsException("No launchable activity for $p")
-                return open(call, args, "Launched", intent, p, create = true)
+                val started = SystemClock.elapsedRealtime()
+                try {
+                    return open(call, args, "Launched", intent, p, create = true)
+                } finally {
+                    screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "app_launch $p")
+                }
             }
         },
         object : Tool("app_open_link", ToolGroup.Apps, Risk.write, true,

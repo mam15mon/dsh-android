@@ -186,7 +186,7 @@ class PhoneBackendTest : Instrumentation() {
                     val shell = PhoneShell(targetContext, ShizukuShell(targetContext, ShellAccess(targetContext)))
                     check(shell.available && shell.rootMode && shell.label == "Root")
                     check(shell.exec("id -u", 5000).output.trim() == "0")
-                    val screen = PrivilegedScreen(targetContext, shell, ScreenOcr())
+                    val screen = PrivilegedScreen(targetContext, shell, ScreenOcr(), io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog())
                     val call = CallContext("backend-route-test", "test", false)
                     val routed = screen.invoke("screen_read", JsonObject(emptyMap()), call, 0)
                     check(routed.ok && routed.content.filterIsInstance<Content.Text>().any { it.text.contains("EditText") })

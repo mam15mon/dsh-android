@@ -63,7 +63,8 @@ class DiagnosticsTest {
             RunOutcome(1_792_997_000_000, "completed"),
         )
         val text = DiagnosticsReport.build(input(runs, listOf("Error: request failed Authorization: Bearer sk-abcdef123456 to dev@example.com")))
-        listOf("== App ==", "== Device ==", "== Phone access ==", "== Models ==", "== Providers ==", "== Recent runs (newest first) ==", "== Engine ==")
+        listOf("== App ==", "== Device ==", "== Phone access ==", "== Models ==", "== Providers ==", "== Recent runs (newest first) ==",
+            "== Screen timing & app switches ==", "== Engine ==")
             .fold(-1) { at, header -> text.indexOf(header).also { assertTrue("$header in order", it > at) } }
         assertTrue(text.contains("version: 0.2.6 (16) release"))
         assertTrue(text.contains("engine: 0.2.1-rc.2-ad86b59ac98"))
@@ -74,6 +75,15 @@ class DiagnosticsTest {
         assertTrue(text.contains("failed · llm/TRANSPORT · llm-service-lite: provider transport failed: ECONNREFUSED <ip> (connection refused)"))
         assertEquals(3, text.lines().count { it.startsWith("- 2026") || it.startsWith("- 2027") })
         for (secret in listOf("192.168", "secret-path", "token=abc", "sk-abcdef", "dev@example.com", "11434/v1")) assertFalse(secret, text.contains(secret))
+    }
+
+    @Test fun reportIncludesScreenTimingAndAppSwitches() {
+        val step = "09:12:01.200 screenshot 44ms · 1080x2400"
+        val switch = "09:12:01.404 app_switch 钉钉 (com.alibaba.android.rimet) → 荣耀搜索 (com.hihonor.search) · source=accessibility"
+        val section = "== Screen timing & app switches =="
+        val report = DiagnosticsReport.build(input().copy(screenTraceLines = listOf(step, switch)))
+        assertTrue(report.contains("$section\n$step\n$switch\n"))
+        assertTrue(DiagnosticsReport.build(input()).contains("$section\nnone\n"))
     }
 
     @Test fun endpointLabels() {

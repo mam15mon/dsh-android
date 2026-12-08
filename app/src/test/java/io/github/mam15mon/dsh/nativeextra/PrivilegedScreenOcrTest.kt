@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import io.github.mam15mon.dsh.core.capability.OcrLine
 import io.github.mam15mon.dsh.core.capability.ScreenOcr
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +23,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [36])
 class PrivilegedScreenOcrTest {
+    private val screenTrace = ScreenTraceLog()
+
     @Test fun sparseTreeUsesFullResolutionAndReportsScreenCoordinates() = runBlocking {
         val bitmap = Bitmap.createBitmap(1600, 1, Bitmap.Config.ARGB_8888)
         val widths = mutableListOf<Int>()
@@ -29,6 +32,7 @@ class PrivilegedScreenOcrTest {
             "screen_read",
             buildJsonObject { put("ocr", false) },
             tree(ScreenOcr.SPARSE - 1),
+            screenTrace,
             capture = { width ->
                 widths += width
                 bitmap
@@ -41,6 +45,8 @@ class PrivilegedScreenOcrTest {
 
         assertEquals(listOf(0), widths)
         assertTrue(text.contains("Search @1440,0"))
+        assertTrue(Regex("screenshot \\d+ms, ocr \\d+ms").containsMatchIn(text))
+        assertTrue(screenTrace.recentLines().single().endsWith(" · 1 lines"))
         assertTrue(bitmap.isRecycled)
     }
 
@@ -49,6 +55,7 @@ class PrivilegedScreenOcrTest {
             "screen_read",
             buildJsonObject { put("ocr", true) },
             tree(ScreenOcr.SPARSE),
+            screenTrace,
             capture = { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) },
             recognize = { listOf(OcrLine("Visible", 0, 0)) },
         )
@@ -60,9 +67,9 @@ class PrivilegedScreenOcrTest {
         val capture: suspend (Int) -> Bitmap = { throw AssertionError("Unexpected screenshot") }
         val recognize: suspend (Bitmap) -> List<OcrLine> = { throw AssertionError("Unexpected OCR") }
 
-        assertEquals("", PrivilegedScreen.ocrSection("screen_read", JsonObject(emptyMap()), tree(ScreenOcr.SPARSE), capture, recognize))
-        assertEquals("", PrivilegedScreen.ocrSection("screen_read", JsonObject(emptyMap()), JSONObject(), capture, recognize))
-        assertEquals("", PrivilegedScreen.ocrSection("screen_wait", buildJsonObject { put("ocr", true) }, tree(0), capture, recognize))
+        assertEquals("", PrivilegedScreen.ocrSection("screen_read", JsonObject(emptyMap()), tree(ScreenOcr.SPARSE), screenTrace, capture, recognize))
+        assertEquals("", PrivilegedScreen.ocrSection("screen_read", JsonObject(emptyMap()), JSONObject(), screenTrace, capture, recognize))
+        assertEquals("", PrivilegedScreen.ocrSection("screen_wait", buildJsonObject { put("ocr", true) }, tree(0), screenTrace, capture, recognize))
     }
 
     @Test fun automaticOcrScreenshotFailureLeavesTreeText() = runBlocking {
@@ -71,6 +78,7 @@ class PrivilegedScreenOcrTest {
             "screen_read",
             JsonObject(emptyMap()),
             result,
+            screenTrace,
             capture = { error("Screenshot unavailable") },
             recognize = { throw AssertionError("Unexpected OCR") },
         )
@@ -85,6 +93,7 @@ class PrivilegedScreenOcrTest {
             "screen_read",
             JsonObject(emptyMap()),
             result,
+            screenTrace,
             capture = { bitmap },
             recognize = { error("Recognition unavailable") },
         )
@@ -101,6 +110,7 @@ class PrivilegedScreenOcrTest {
                     "screen_read",
                     buildJsonObject { put("ocr", true) },
                     tree(0),
+                    screenTrace,
                     capture = { throw failure },
                     recognize = { throw AssertionError("Unexpected OCR") },
                 )
@@ -115,6 +125,7 @@ class PrivilegedScreenOcrTest {
                     "screen_read",
                     JsonObject(emptyMap()),
                     tree(0),
+                    screenTrace,
                     capture = { throw CancellationException() },
                     recognize = { throw AssertionError("Unexpected OCR") },
                 )
