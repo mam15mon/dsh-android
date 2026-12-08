@@ -2,7 +2,9 @@ package io.github.mam15mon.dsh.nativeextra
 
 import android.app.Application
 import android.graphics.Bitmap
+import io.github.mam15mon.dsh.core.capability.InvalidArgsException
 import io.github.mam15mon.dsh.core.capability.OcrLine
+import io.github.mam15mon.dsh.core.capability.OcrRegion
 import io.github.mam15mon.dsh.core.capability.ScreenOcr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -54,6 +56,50 @@ class PrivilegedScreenOcrTest {
         )
 
         assertTrue(text.contains("Visible @0,0"))
+    }
+
+    @Test fun regionRunsOcrOnReadableTreesWithOrWithoutTheOcrFlag() = runBlocking {
+        for (force in listOf(false, true)) {
+            val bitmap = Bitmap.createBitmap(100, 80, Bitmap.Config.ARGB_8888)
+            val text = PrivilegedScreen.ocrSection(
+                "screen_read",
+                buildJsonObject {
+                    put("ocrX", 10)
+                    put("ocrY", 20)
+                    put("ocrWidth", 30)
+                    put("ocrHeight", 40)
+                    if (force) put("ocr", true)
+                },
+                tree(ScreenOcr.SPARSE),
+                capture = { maxWidth ->
+                    assertEquals(0, maxWidth)
+                    bitmap
+                },
+                recognizeRegion = { input, region ->
+                    assertSame(bitmap, input)
+                    assertEquals(OcrRegion(10, 20, 30, 40), region)
+                    listOf(OcrLine("Visible", 22, 31))
+                },
+            )
+
+            assertTrue(text.contains("region 10,20 30x40"))
+            assertTrue(text.contains("Visible @22,31"))
+            assertTrue(bitmap.isRecycled)
+        }
+    }
+
+    @Test fun partialRegionIsRejectedBeforeCapture() {
+        assertThrows(InvalidArgsException::class.java) {
+            runBlocking {
+                PrivilegedScreen.ocrSection(
+                    "screen_read",
+                    buildJsonObject { put("ocrX", 10) },
+                    tree(ScreenOcr.SPARSE),
+                    capture = { throw AssertionError("Unexpected screenshot") },
+                    recognizeRegion = { _, _ -> throw AssertionError("Unexpected OCR") },
+                )
+            }
+        }
     }
 
     @Test fun skippedReadsDoNotCapture() = runBlocking {

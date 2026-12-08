@@ -54,11 +54,13 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
             } finally { bitmap.recycle() }
             return PrivilegedResult(toolResult, null)
         }
+        val region = if (name == "screen_read") args.ocrRegion() else null
         val result = JSONObject(withContext(Dispatchers.IO) { shell.service().screen(name, args.toString(), call.sessionId, display) })
         val packageName = result.optString("packageName").takeIf { it.isNotBlank() }
         if (!result.getBoolean("ok")) return PrivilegedResult(ToolResult.error("device_screen_failed", result.getString("text")), packageName)
         val tree = "${shell.label} · ${result.getString("text")}"
-        val text = tree + ocrSection(name, args, result, capture = { maxWidth -> capture(display, maxWidth) }, recognize = ocr::read)
+        val text = tree + ocrSection(name, args, result, capture = { maxWidth -> capture(display, maxWidth) },
+            recognizeRegion = ocr::read, region = region)
         return PrivilegedResult(ToolResult.text(text).withOutcome(
             if (name == "screen_read") ActionOutcome.ReadChanged else if (name == "screen_wait") null
             else if (result.optBoolean("unchanged")) ActionOutcome.NoEffect else ActionOutcome.Effective,
@@ -72,18 +74,28 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
             result: JSONObject,
             capture: suspend (maxWidth: Int) -> Bitmap,
             recognize: suspend (Bitmap) -> List<OcrLine>,
+        ): String = ocrSection(name, args, result, capture, recognizeRegion = { bitmap, _ -> recognize(bitmap) })
+
+        internal suspend fun ocrSection(
+            name: String,
+            args: JsonObject,
+            result: JSONObject,
+            capture: suspend (maxWidth: Int) -> Bitmap,
+            recognizeRegion: suspend (Bitmap, OcrRegion?) -> List<OcrLine>,
+            region: OcrRegion? = if (name == "screen_read") args.ocrRegion() else null,
         ): String {
             if (name != "screen_read") return ""
-            val forceOcr = args.bool("ocr") == true
+            val forceOcr = args.bool("ocr") == true || region != null
             if (!forceOcr && result.optInt("readable", Int.MAX_VALUE) >= ScreenOcr.SPARSE) return ""
             val lines = try {
                 val bitmap = capture(0) // Use screen pixels on virtual displays, too.
-                try { recognize(bitmap) } finally { bitmap.recycle() }
+                try { recognizeRegion(bitmap, region) } finally { bitmap.recycle() }
             } catch (e: Exception) {
                 if (forceOcr || e is CancellationException) throw e
                 return ""
             }
-            return "\nRecognized text (use screen-pixel coordinates to tap):\n" +
+            val regionLabel = region?.let { ", ${it.label}" } ?: ""
+            return "\nRecognized text (use screen-pixel coordinates to tap$regionLabel):\n" +
                 lines.joinToString("\n") { "${it.text} @${it.x},${it.y}" }
         }
     }
