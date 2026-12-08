@@ -75,6 +75,7 @@ class PrivilegedScreen @Inject constructor(
             } finally { bitmap.recycle() }
             return PrivilegedResult(toolResult, null)
         }
+        val region = if (name == "screen_read") args.ocrRegion() else null
         val (response, duration) = measureTimedValue {
             withContext(Dispatchers.IO) { shell.service().screen(name, args.toString(), call.sessionId, display) }
         }
@@ -95,7 +96,8 @@ class PrivilegedScreen @Inject constructor(
         }
         val tree = "${shell.label} · ${result.getString("text")}"
         val readSummary = if (name == "screen_read") "\n(read ${readMs}ms)" else ""
-        val text = tree + ocrSection(name, args, result, screenTrace, capture = { maxWidth -> capture(display, maxWidth) }, recognize = ocr::read) + readSummary
+        val text = tree + ocrSection(name, args, result, screenTrace, capture = { maxWidth -> capture(display, maxWidth) },
+            recognize = ocr::read, region = region) + readSummary
         return PrivilegedResult(ToolResult.text(text).withOutcome(
             if (name == "screen_read") ActionOutcome.ReadChanged else if (name == "screen_wait") null
             else if (result.optBoolean("unchanged")) ActionOutcome.NoEffect else ActionOutcome.Effective,
@@ -109,25 +111,27 @@ class PrivilegedScreen @Inject constructor(
             result: JSONObject,
             screenTrace: ScreenTraceLog,
             capture: suspend (maxWidth: Int) -> Bitmap,
-            recognize: suspend (Bitmap) -> List<OcrLine>,
+            recognize: suspend (Bitmap, OcrRegion?) -> List<OcrLine>,
+            region: OcrRegion? = if (name == "screen_read") args.ocrRegion() else null,
         ): String {
             if (name != "screen_read") return ""
-            val forceOcr = args.bool("ocr") == true
+            val forceOcr = args.bool("ocr") == true || region != null
             if (!forceOcr && result.optInt("readable", Int.MAX_VALUE) >= ScreenOcr.SPARSE) return ""
             val (lines, timing) = try {
                 val (bitmap, captureTime) = measureTimedValue { capture(0) } // Use screen pixels on virtual displays, too.
                 try {
-                    val (recognition, ocrTime) = measureTimedValue { runCatching { recognize(bitmap) } }
+                    val (recognition, ocrTime) = measureTimedValue { runCatching { recognize(bitmap, region) } }
                     val ocrMs = ocrTime.inWholeMilliseconds
                     val detail = recognition.getOrNull()?.let { "${it.size} lines" } ?: "failed"
-                    screenTrace.recordStep("ocr", ocrMs, detail)
+                    screenTrace.recordStep("ocr", ocrMs, region?.let { "${it.label} · $detail" } ?: detail)
                     recognition.getOrThrow() to "screenshot ${captureTime.inWholeMilliseconds}ms, ocr ${ocrMs}ms"
                 } finally { bitmap.recycle() }
             } catch (e: Exception) {
                 if (forceOcr || e is CancellationException) throw e
                 return ""
             }
-            return "\nRecognized text (use screen-pixel coordinates to tap · $timing):\n" +
+            val regionLabel = region?.let { ", ${it.label}" } ?: ""
+            return "\nRecognized text (use screen-pixel coordinates to tap$regionLabel · $timing):\n" +
                 lines.joinToString("\n") { "${it.text} @${it.x},${it.y}" }
         }
     }

@@ -28,6 +28,7 @@ import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.InvalidArgsException
 import io.github.mam15mon.dsh.core.capability.LimitNotice
 import io.github.mam15mon.dsh.core.capability.OcrLine
+import io.github.mam15mon.dsh.core.capability.OcrRegion
 import io.github.mam15mon.dsh.core.capability.OutwardAction
 import io.github.mam15mon.dsh.core.capability.PermissionMissingException
 import io.github.mam15mon.dsh.core.capability.SchemaBuilder
@@ -42,6 +43,7 @@ import io.github.mam15mon.dsh.core.capability.ToolResult
 import io.github.mam15mon.dsh.core.capability.ToolSet
 import io.github.mam15mon.dsh.core.capability.bool
 import io.github.mam15mon.dsh.core.capability.int
+import io.github.mam15mon.dsh.core.capability.ocrRegion
 import io.github.mam15mon.dsh.core.capability.optStr
 import io.github.mam15mon.dsh.core.capability.reqStr
 import io.github.mam15mon.dsh.core.capability.str
@@ -149,15 +151,16 @@ class ScreenTools @Inject constructor(
      * Sends [r] in full and makes it the base of the next diff. Adds recognized text when the tree
      * has too little ([forceOcr]: always), and app knowledge the first time the conversation is in an app.
      */
-    private suspend fun full(call: CallContext, t: ScreenTarget, r: Read, max: Int, forceOcr: Boolean): String {
+    private suspend fun full(call: CallContext, t: ScreenTarget, r: Read, max: Int, forceOcr: Boolean, region: OcrRegion? = null): String {
         val v = view(call, t.displayId)
         val g = ++v.reads
         if (r.frame.packageName != null || r.frame.elements.isNotEmpty()) v.shown = r.frame
-        return "${header(r.frame, t, g)}\n${body(r.frame, max)}" + ocrSection(t, r.frame, v, forceOcr) + visit(call, t, r.frame)
+        return "${header(r.frame, t, g)}\n${body(r.frame, max)}" + ocrSection(t, r.frame, v, forceOcr, region) + visit(call, t, r.frame)
     }
 
     /** Text recognition fallback (§3.3); also resets the `t` ids when not run. */
-    private suspend fun ocrSection(t: ScreenTarget, f: Frame, v: View, force: Boolean): String {
+    private suspend fun ocrSection(t: ScreenTarget, f: Frame, v: View, forceOcr: Boolean, region: OcrRegion?): String {
+        val force = forceOcr || region != null
         if (!force && f.readableCount >= ScreenOcr.SPARSE) { v.ocr = emptyList(); return "" }
         val (bmp, captureTime) = measureTimedValue { screenshot(t) }
         val captureSummary = "screenshot ${captureTime.inWholeMilliseconds}ms"
@@ -169,18 +172,23 @@ class ScreenTools @Inject constructor(
             v.ocr = emptyList()
             return if (force) "\n(text recognition skipped: the page is protected · $captureSummary)" else ""
         }
-        val (result, ocrTime) = recognize(bmp)
+        val (result, ocrTime) = recognize(bmp, region)
         val timing = "$captureSummary, ocr ${ocrTime.inWholeMilliseconds}ms"
-        val lines = result.getOrElse { v.ocr = emptyList(); return "\n(text recognition failed: ${it.message} · $timing)" }
+        val lines = result.getOrElse {
+            v.ocr = emptyList()
+            if (it is InvalidArgsException || it is CancellationException) throw it
+            return "\n(text recognition failed: ${it.message} · $timing)"
+        }
         v.ocr = lines
-        if (lines.isEmpty()) return "\n-- text recognized from the screenshot: none ($timing) --"
-        return "\n-- text recognized from the screenshot (tap with node \"t<n>\" · $timing) --\n" + ScreenOcr.render(lines)
+        val title = "text recognized from the screenshot" + (region?.let { " (${it.label})" } ?: "")
+        if (lines.isEmpty()) return "\n-- $title: none ($timing) --"
+        return "\n-- $title (tap with node \"t<n>\" · $timing) --\n" + ScreenOcr.render(lines)
     }
 
-    private suspend fun recognize(bitmap: Bitmap) = measureTimedValue { runCatching { ocr.read(bitmap) } }
+    private suspend fun recognize(bitmap: Bitmap, region: OcrRegion? = null) = measureTimedValue { runCatching { ocr.read(bitmap, region) } }
         .also { (result, duration) ->
             val detail = result.getOrNull()?.let { "${it.size} lines" } ?: "failed"
-            screenTrace.recordStep("ocr", duration.inWholeMilliseconds, detail)
+            screenTrace.recordStep("ocr", duration.inWholeMilliseconds, region?.let { "${it.label} · $detail" } ?: detail)
         }
 
     /** First time in an app: its usage knowledge, if any. The agent screen also mutes apps that arrive on it. */
@@ -515,19 +523,23 @@ class ScreenTools @Inject constructor(
         },
 
         object : ScreenTool("screen_read", Risk.read, true,
-            "Read what is on screen as a list of UI elements: [e12] Type \"text\" #resource-id {flags} @x,y (center, in screen pixels). " +
-                "Ids stay the same across reads while the element is unchanged; use them with screen_tap/screen_type/screen_scroll. " +
-                "When the tree has little text (custom-drawn apps, games) recognized text lines [t1]… are added, tappable the same way. " +
-                "{wheel} marks a picker wheel: set it with screen_set_wheel. Prefer this over screenshots.", {
-                bool("ocr", "Also recognize text in a screenshot (when elements are missing from the list)")
+            "Read UI elements as [e12] Type \"text\" #resource-id {flags} @x,y (screen-pixel center). " +
+                "Stable ids work with screen_tap/screen_type/screen_scroll. {wheel} marks a picker for screen_set_wheel. " +
+                "Sparse trees include tappable OCR lines [t1]…. Prefer this over screenshots.", {
+                bool("ocr", "Force screenshot OCR")
+                int("ocrX", "Region left (px). Give all four region fields to run OCR.")
+                int("ocrY", "Region top (px)")
+                int("ocrWidth", "Region width (px)")
+                int("ocrHeight", "Region height (px)")
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
+                val region = args.ocrRegion()
                 if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
                 val (r, duration) = measureTimedValue { read(call, t.displayId) }
                 val v = view(call, t.displayId)
                 val same = v.shown?.fingerprint == r.frame.fingerprint
                 val textBefore = v.ocr.map { it.text }
-                val text = full(call, t, r, 12000, forceOcr = args.bool("ocr") == true)
+                val text = full(call, t, r, 12000, forceOcr = args.bool("ocr") == true, region = region)
                 val unchanged = same && textBefore == v.ocr.map { it.text }
                 return ToolResult.text("$text\n(read ${duration.inWholeMilliseconds}ms)")
                     .withOutcome(if (unchanged) ActionOutcome.ReadUnchanged else ActionOutcome.ReadChanged, r.frame.fingerprint)
