@@ -69,6 +69,8 @@ object ToolPresentation {
         "screen_tap" -> ToolInfo(R.drawable.dsw_right_up_outline, R.string.tool_screen_tap, Activity.Tap, BodyKind.Gesture)
         "screen_swipe", "screen_scroll" -> ToolInfo(R.drawable.dsw_chevrons_up_down_outline, if (name == "screen_swipe") R.string.tool_screen_swipe else R.string.tool_screen_scroll, Activity.Swipe, BodyKind.Gesture)
         "screen_set_wheel" -> ToolInfo(R.drawable.dsw_chevrons_up_down_outline, R.string.tool_screen_set_wheel, Activity.Swipe, BodyKind.Gesture)
+        "screen_set_list_value" -> ToolInfo(R.drawable.dsw_chevrons_up_down_outline, R.string.tool_screen_set_list_value, Activity.Swipe, BodyKind.Gesture)
+        "screen_set_datetime" -> ToolInfo(R.drawable.dsw_chevrons_up_down_outline, R.string.tool_screen_set_datetime, Activity.Swipe, BodyKind.Gesture)
         "screen_type" -> ToolInfo(R.drawable.dsw_edit_outline, R.string.tool_screen_type, Activity.Type, BodyKind.Gesture)
         "screen_key" -> ToolInfo(R.drawable.dsw_chevron_left_outline, R.string.tool_screen_key, Activity.Key, BodyKind.Gesture)
         "app_list", "app_info", "app_guide", "app_note" -> ToolInfo(R.drawable.dsw_apps_add_outline, titleOf(name), Activity.Apps, BodyKind.Text)
@@ -164,6 +166,8 @@ object ToolPresentation {
             "screen_type", "browser_type" -> a.str("text")?.let { "“${it.take(60)}”" }
             "screen_key" -> a.str("key")
             "screen_set_wheel" -> a.str("value")?.let { "→ “$it”" }
+            "screen_set_list_value" -> listOfNotNull(a.str("node"), a.str("value")?.let { "→ “$it”" }).joinToString(" ").ifBlank { null }
+            "screen_set_datetime" -> a.str("datetime")
             "calendar_new_event" -> a.str("title")
             "app_launch", "app_info", "share_to_app" -> a.str("package")
             "app_open_link" -> a.str("uri")
