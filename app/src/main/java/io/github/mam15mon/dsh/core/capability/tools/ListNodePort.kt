@@ -4,41 +4,41 @@ import android.graphics.Rect
 import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 
-/** AccessibilityNodeInfo stays in the process that owns the screen connection. */
-internal class ListNodePort(private val container: AccessibilityNodeInfo) : ListValueSetter.Port {
+/** Each direct child is one item; descendants provide a label but do not inherit selection. */
+internal class ListNodePort(private val container: AccessibilityNodeInfo, private val lock: Any = Any()) : ListValueSetter.Port {
     private var nodes = emptyList<Pair<ListValueSetter.Item, AccessibilityNodeInfo>>()
-
-    override fun read(): ListValueSetter.Snapshot? {
-        if (!container.refresh()) return null
+    override fun read(): ListValueSetter.Snapshot? = synchronized(lock) {
+        if (!container.refresh()) return@synchronized null
         val bounds = Rect().also(container::getBoundsInScreen)
         val found = mutableListOf<Pair<ListValueSetter.Item, AccessibilityNodeInfo>>()
-        fun walk(node: AccessibilityNodeInfo, marked: Boolean) {
-            if (!node.isVisibleToUser) return
+        fun marked(node: AccessibilityNodeInfo): Boolean {
             val checked = if (Build.VERSION.SDK_INT >= 36) node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE else @Suppress("DEPRECATION") node.isChecked
-            val selected = marked || node.isSelected || checked
-            val text = node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-            val rect = Rect().also(node::getBoundsInScreen)
-            if (text != null && !rect.isEmpty && Rect.intersects(bounds, rect) && node != container)
-                found += ListValueSetter.Item(text, rect.top, rect.bottom, selected) to node
-            for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, selected) }
+            return node.isSelected || checked
         }
-        walk(container, false)
+        fun labels(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+            val text = node.text?.toString()?.trim().orEmpty().ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+            if (text.isNotEmpty()) return listOf(node)
+            return (0 until node.childCount).flatMap { node.getChild(it)?.let(::labels).orEmpty() }
+        }
+        for (i in 0 until container.childCount) {
+            val child = container.getChild(i) ?: continue
+            if (!child.isVisibleToUser) continue
+            val label = labels(child).singleOrNull() ?: continue
+            val text = label.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: label.contentDescription?.toString()?.trim().orEmpty()
+            val rect = Rect().also(child::getBoundsInScreen)
+            if (!rect.isEmpty && Rect.intersects(bounds, rect))
+                found += ListValueSetter.Item(text, rect.top, rect.bottom, marked(child) || (label != child && marked(label))) to child
+        }
         nodes = found
-        return ListValueSetter.Snapshot(found.map { it.first }, bounds.centerY())
+        ListValueSetter.Snapshot(found.map { it.first }, bounds.centerY())
     }
-
-    override fun click(item: ListValueSetter.Item): Boolean {
-        var node = nodes.firstOrNull { it.first == item }?.second
-        while (node != null && node != container) {
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            node = node.parent
-        }
-        return false
+    override fun click(item: ListValueSetter.Item): Boolean = synchronized(lock) {
+        val node = nodes.firstOrNull { it.first == item }?.second ?: return@synchronized false
+        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
-    override fun scroll(forward: Boolean) = container.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-    override fun waitForPoll() = Thread.sleep(200)
-
+    override fun scroll(forward: Boolean): Boolean = synchronized(lock) {
+        container.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+    }
     companion object {
         fun container(seed: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
             var node = seed

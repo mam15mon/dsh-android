@@ -18,6 +18,8 @@ import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
 import io.github.mam15mon.dsh.core.capability.tools.ListNodePort
 import io.github.mam15mon.dsh.core.capability.tools.ListValueSetter
+import io.github.mam15mon.dsh.core.capability.tools.ScreenNodeId
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeoutException
@@ -85,10 +87,11 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
     }
 
     private fun index(session: String, display: Int, args: JSONObject, r: Read): Int? {
-        val id = args.optString("node").takeIf { it.isNotBlank() }
-        if (id != null && !Regex("e[0-9]+", RegexOption.IGNORE_CASE).matches(id) && id.toIntOrNull() == null) {
-            val key = id.removePrefix("#").substringAfterLast(":id/")
-            val matches = r.frame.elements.indices.filter { r.frame.elements[it].resId?.endsWith(key) == true }
+        val id = args.optString("node").trim().takeIf { it.isNotBlank() }
+        if (id != null && ScreenNodeId.isText(id)) error("Unknown text id $id; privileged screen has no text recognition ids")
+        if (id != null && !ScreenNodeId.isElement(id)) {
+            require(id.removePrefix("#").isNotEmpty()) { "Resource id is empty" }
+            val matches = r.nodes.indices.filter { ScreenNodeId.matches(id, r.nodes[it].viewIdResourceName) }
             require(matches.size == 1) { "Resource id $id matched ${matches.size} elements; use a unique id" }
             return matches.single()
         }
@@ -124,6 +127,18 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 Thread.sleep(500); before = read(session, display)
             }
         }
+        if (method == "screen_set_list_value") {
+            val i = try { index(session, display, args, before) } catch (e: Exception) {
+                return JSONObject().put("ok", false).put("code", "list_not_found").put("text", e.message).toString()
+            }
+            val container = i?.let { ListNodePort.container(before.nodes[it]) }
+                ?: return JSONObject().put("ok", false).put("code", "list_not_found").put("text", "No scrollable list found for the given node").toString()
+            val outcome = runBlocking { ListValueSetter(ListNodePort(container, uiLock), ListValueSetter.cycleHint(container.viewIdResourceName)).set(args.getString("value")) }
+            if (outcome.code != null) return JSONObject().put("ok", false).put("code", outcome.code)
+                .put("text", "${outcome.reason}; actual selected value: ${outcome.actual ?: "unknown"}").toString()
+            val after = read(session, display)
+            return result(after, "List selected value: ${outcome.actual}").put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
+        }
         if (method == "screen_read" || method == "screen_wait") result(before, "Screen ($display)").toString()
         else {
             var tapLabel: String? = null
@@ -150,21 +165,29 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                     val direction = args.getString("direction")
                     require(direction in listOf("down", "up", "left", "right"))
                     if (node == null || !node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
-                        check(i == null) { "The selected element cannot scroll in that direction" }
-                        val b = before.bounds ?: error("No visible window bounds for scrolling")
+                        if (i != null) return JSONObject().put("ok", false).put("code", "scroll_failed").put("text", "The selected element cannot scroll in that direction").toString()
+                        val b = before.bounds ?: return JSONObject().put("ok", false).put("code", "scroll_failed").put("text", "No visible window bounds for scrolling").toString()
                         val x1 = if (direction == "left") b.left + b.width() / 4 else if (direction == "right") b.right - b.width() / 4 else b.centerX()
                         val x2 = if (direction == "left") b.right - b.width() / 4 else if (direction == "right") b.left + b.width() / 4 else b.centerX()
                         val y1 = if (direction == "up") b.top + b.height() / 4 else if (direction == "down") b.bottom - b.height() / 4 else b.centerY()
                         val y2 = if (direction == "up") b.bottom - b.height() / 4 else if (direction == "down") b.top + b.height() / 4 else b.centerY()
-                        command("input -d $display swipe $x1 $y1 $x2 $y2 300")
+                        try { command("input -d $display swipe $x1 $y1 $x2 $y2 300") }
+                        catch (e: Exception) { return JSONObject().put("ok", false).put("code", "scroll_failed").put("text", e.message ?: "Swipe failed").toString() }
                     }
                 }
                 "screen_type" -> {
                     val i = index(session, display, JSONObject().apply { if (args.has("node")) put("node", args.getString("node")) }, before)
                     val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
                     check(node != null && node.isEditable) { "No editable field is focused; tap the field first" }
-                    if (i != null && !node.isFocused && !node.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-                        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (i != null && !node.isFocused) {
+                        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        Thread.sleep(150)
+                        if (!node.refresh() || !node.isFocused) {
+                            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            Thread.sleep(150)
+                        }
+                        if (!node.refresh() || !node.isFocused) return JSONObject().put("ok", false).put("code", "focus_failed").put("text", "The target field did not receive focus").toString()
+                    }
                     val text = args.getString("text")
                     val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
                     if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })) {
@@ -191,16 +214,6 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                         command("input -d $display keyevent $code")
                     }
                 }
-                "screen_set_list_value" -> {
-                    val i = try { index(session, display, args, before) } catch (e: Exception) {
-                        return JSONObject().put("ok", false).put("code", "list_not_found").put("text", e.message).toString()
-                    }
-                    val container = i?.let { ListNodePort.container(before.nodes[it]) }
-                        ?: return JSONObject().put("ok", false).put("code", "list_not_found").put("text", "No scrollable list found for the given node").toString()
-                    val result = ListValueSetter(ListNodePort(container)).set(args.getString("value"))
-                    if (result.code != null) return JSONObject().put("ok", false).put("code", result.code)
-                        .put("text", "${result.reason}; actual selected value: ${result.actual ?: "unknown"}").toString()
-                }
                 "screen_set_wheel" -> error("Wheel-specific node operations are not implemented by the privileged screen backend; use screen_swipe or choose accessibility")
                 else -> error("Unsupported screen method $method")
             } }
@@ -211,7 +224,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
             if (before.frame.packageName != null && after.frame.packageName != null && after.frame.packageName != before.frame.packageName) {
                 title += "\nEffect: switched to ${after.frame.packageName} (${after.frame.packageName})."
             }
-            result(after, title).put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
+            result(after, title, fullTree = method == "screen_scroll").put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
         }
     } catch (e: Exception) {
         JSONObject().put("ok", false).put("text", e.cause?.message ?: e.message ?: e.javaClass.simpleName).toString()
@@ -219,9 +232,9 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
 
     private fun shellQuote(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
-    private fun result(r: Read, title: String) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
+    private fun result(r: Read, title: String, fullTree: Boolean = false) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
         .put("packageName", r.frame.packageName ?: "")
-        .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${r.frame.render()}")
+        .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${if (fullTree) r.frame.render() else r.frame.render().take(24000)}")
 
     fun capture(): ByteArray = synchronized(uiLock) {
         val bitmap = automation.use { it.takeScreenshot() } ?: error("Screenshot unavailable or protected")
