@@ -366,6 +366,12 @@ class ScreenTools @Inject constructor(
     /** Resolves `node` (e…, t…, or a bare number) / `text` against the fresh read [r]. Null when neither was given. */
     private fun locate(call: CallContext, d: Int, args: JsonObject, r: Read): Hit? {
         args.str("node")?.takeIf { it.isNotBlank() }?.let { raw ->
+            val key = raw.trim().removePrefix("#").substringAfterLast(":id/")
+            if (!Regex("e[0-9]+", RegexOption.IGNORE_CASE).matches(key) && !Regex("t[0-9]+", RegexOption.IGNORE_CASE).matches(key) && key.toIntOrNull() == null) {
+                val matches = r.frame.elements.indices.filter { r.frame.elements[it].resId?.endsWith(key) == true }
+                if (matches.size != 1) throw InvalidArgsException("Resource id $raw matched ${matches.size} elements; use a unique id")
+                return hit(r, matches.single(), null)
+            }
             val id = StableIds.normalize(raw)
             val v = view(call, d)
             if (id.startsWith("t")) {
@@ -636,6 +642,9 @@ class ScreenTools @Inject constructor(
                     "No input field has focus on this screen and no keyboard is showing, so nothing was typed. " +
                         "Tap the field first (screen_tap), or pass its id as node, then call screen_type again.")
                 val target = hit?.node ?: focused
+                if (hit?.node != null && !hit.node.isFocused) {
+                    if (!hit.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) clickable(hit.node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
                 val before = target?.takeUnless { it.isPassword }?.let { TextInput.shownText(it) }
                 val out = textInput.type(svc(), target, text, append, d)
                     ?: return ToolResult.error("input_failed", if (target == null) "No focused input field; tap the field first, then call screen_type again."
@@ -684,6 +693,25 @@ class ScreenTools @Inject constructor(
                 }
             }
         },
+        object : ScreenTool("screen_set_list_value", Risk.write, true,
+            "Select a visible or scrollable list value and verify the selected value.", {
+                string("node", "Element id or resource id of the list or an item", required = true)
+                string("value", "Target display text", required = true)
+            }) {
+            override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
+                val r = read(call, t.displayId)
+                val hit = try { locate(call, t.displayId, args.only("node"), r) } catch (e: InvalidArgsException) {
+                    return ToolResult.error("list_not_found", e.message ?: "List not found")
+                }
+                val container = ListNodePort.container(hit?.node)
+                    ?: return ToolResult.error("list_not_found", "No scrollable list found for the given node")
+                val value = args.reqStr("value")
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
+                val out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ListValueSetter(ListNodePort(container)).set(value) }
+                if (out.code != null) return ToolResult.error(out.code, "${out.reason}; actual selected value: ${out.actual ?: "unknown"}")
+                return after(call, t, r.frame, "List selected value: ${out.actual}", watch)
+            }
+        },
         object : ScreenTool("screen_swipe", Risk.write, true, "Swipe/drag from (x1,y1) to (x2,y2), in screen pixels.", {
             number("x1", "Start X (screen pixels)", required = true); number("y1", "Start Y (screen pixels)", required = true)
             number("x2", "End X (screen pixels)", required = true); number("y2", "End Y (screen pixels)", required = true)
@@ -705,21 +733,25 @@ class ScreenTools @Inject constructor(
                 val d = t.displayId
                 val dir = args.reqStr("direction")
                 val r = read(call, d)
-                val n = locate(call, d, args.only("node"), r)?.node
-                if (n != null && n.isScrollable) {
-                    n.performAction(if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-                } else {
+                val hit = locate(call, d, args.only("node"), r)
+                val n = if (hit != null) ListNodePort.container(hit.node) else r.snap.nodes.firstOrNull { it.isScrollable }
+                val action = if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                if (n == null || !n.performAction(action)) {
+                    if (hit != null) return ToolResult.error("scroll_failed", "The selected element cannot scroll in that direction")
                     val m = metrics(d)
                     val cx = m.widthPixels / 2f; val cy = m.heightPixels / 2f
                     val dy = m.heightPixels * 0.3f; val dx = m.widthPixels * 0.3f
-                    when (dir) {
+                    val ok = when (dir) {
                         "down" -> svc().swipe(cx, cy + dy, cx, cy - dy, 350, d)
                         "up" -> svc().swipe(cx, cy - dy, cx, cy + dy, 350, d)
                         "right" -> svc().swipe(cx + dx, cy, cx - dx, cy, 350, d)
                         else -> svc().swipe(cx - dx, cy, cx + dx, cy, 350, d)
                     }
+                    if (!ok) return ToolResult.error("scroll_failed", "Scroll action and swipe failed")
                 }
-                return after(call, t, r.frame, "Scrolled $dir")
+                settle()
+                val after = read(call, d)
+                return ToolResult.text("Scrolled $dir\n" + full(call, t, after, Int.MAX_VALUE, forceOcr = false))
             }
         },
         object : ScreenTool("screen_key", Risk.write, true,

@@ -16,6 +16,8 @@ import io.github.mam15mon.dsh.BuildConfig
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
+import io.github.mam15mon.dsh.core.capability.tools.ListNodePort
+import io.github.mam15mon.dsh.core.capability.tools.ListValueSetter
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeoutException
@@ -84,6 +86,12 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
 
     private fun index(session: String, display: Int, args: JSONObject, r: Read): Int? {
         val id = args.optString("node").takeIf { it.isNotBlank() }
+        if (id != null && !Regex("e[0-9]+", RegexOption.IGNORE_CASE).matches(id) && id.toIntOrNull() == null) {
+            val key = id.removePrefix("#").substringAfterLast(":id/")
+            val matches = r.frame.elements.indices.filter { r.frame.elements[it].resId?.endsWith(key) == true }
+            require(matches.size == 1) { "Resource id $id matched ${matches.size} elements; use a unique id" }
+            return matches.single()
+        }
         if (id != null) return when (val found = views.getValue("$session|$display").resolve(StableIds.normalize(id), r.frame)) {
             is StableIds.Lookup.Found -> found.index
             is StableIds.Lookup.Relocated -> found.index
@@ -138,10 +146,11 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 }
                 "screen_scroll" -> {
                     val i = index(session, display, args, before)
-                    val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isScrollable }
+                    val node = i?.let { ListNodePort.container(before.nodes[it]) } ?: if (i == null) before.nodes.firstOrNull { it.isScrollable } else null
                     val direction = args.getString("direction")
                     require(direction in listOf("down", "up", "left", "right"))
                     if (node == null || !node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+                        check(i == null) { "The selected element cannot scroll in that direction" }
                         val b = before.bounds ?: error("No visible window bounds for scrolling")
                         val x1 = if (direction == "left") b.left + b.width() / 4 else if (direction == "right") b.right - b.width() / 4 else b.centerX()
                         val x2 = if (direction == "left") b.right - b.width() / 4 else if (direction == "right") b.left + b.width() / 4 else b.centerX()
@@ -154,6 +163,8 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                     val i = index(session, display, JSONObject().apply { if (args.has("node")) put("node", args.getString("node")) }, before)
                     val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
                     check(node != null && node.isEditable) { "No editable field is focused; tap the field first" }
+                    if (i != null && !node.isFocused && !node.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+                        node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     val text = args.getString("text")
                     val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
                     if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })) {
@@ -180,6 +191,16 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                         command("input -d $display keyevent $code")
                     }
                 }
+                "screen_set_list_value" -> {
+                    val i = try { index(session, display, args, before) } catch (e: Exception) {
+                        return JSONObject().put("ok", false).put("code", "list_not_found").put("text", e.message).toString()
+                    }
+                    val container = i?.let { ListNodePort.container(before.nodes[it]) }
+                        ?: return JSONObject().put("ok", false).put("code", "list_not_found").put("text", "No scrollable list found for the given node").toString()
+                    val result = ListValueSetter(ListNodePort(container)).set(args.getString("value"))
+                    if (result.code != null) return JSONObject().put("ok", false).put("code", result.code)
+                        .put("text", "${result.reason}; actual selected value: ${result.actual ?: "unknown"}").toString()
+                }
                 "screen_set_wheel" -> error("Wheel-specific node operations are not implemented by the privileged screen backend; use screen_swipe or choose accessibility")
                 else -> error("Unsupported screen method $method")
             } }
@@ -200,7 +221,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
 
     private fun result(r: Read, title: String) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
         .put("packageName", r.frame.packageName ?: "")
-        .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${r.frame.render().take(24000)}")
+        .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${r.frame.render()}")
 
     fun capture(): ByteArray = synchronized(uiLock) {
         val bitmap = automation.use { it.takeScreenshot() } ?: error("Screenshot unavailable or protected")

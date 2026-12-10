@@ -83,7 +83,7 @@ class PrivilegedScreen @Inject constructor(
         if (name == "screen_wait") screenTrace.recordStep("page_load", readMs, "screen_wait ${shell.label} display=$display")
         val result = JSONObject(response)
         val packageName = result.optString("packageName").takeIf { it.isNotBlank() }
-        if (!result.getBoolean("ok")) return PrivilegedResult(ToolResult.error("device_screen_failed", result.getString("text")), packageName)
+        if (!result.getBoolean("ok")) return PrivilegedResult(ToolResult.error(result.optString("code").ifBlank { "device_screen_failed" }, result.getString("text")), packageName)
         if (packageName != null) {
             lastPackageByDisplay.compute(display) { _, previous ->
                 if (previous != packageName) {

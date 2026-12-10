@@ -17,6 +17,7 @@ import io.github.mam15mon.dsh.core.capability.tools.SystemTools
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.RuleEntity
+import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.platform.ShellAccess
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
@@ -88,6 +89,17 @@ class CapabilityListTest {
         checkBudget(root = true)
     }
 
+    @Test fun `list setter is registered with required arguments`() {
+        val tool = build(ScreenTools::class.java).tools.single { it.name == "screen_set_list_value" }
+        assertEquals(ToolGroup.Screen, tool.group)
+        assertEquals(Risk.write, tool.risk)
+        assertTrue(tool.needsUnlock)
+        val schema = tool.descriptor.inputSchema
+        val props = schema.getValue("properties").jsonObject
+        for (name in listOf("node", "value", "screen")) assertEquals("string", props.getValue(name).jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals(setOf("node", "value"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    }
+
     @Test fun `screen read exposes and validates optional OCR region arguments`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         NativeRoot.setEnabled(context, false)
@@ -150,6 +162,6 @@ class CapabilityListTest {
         /** rule_create (the RuleSpec reference) is the largest at ~2.1k characters. */
         const val PER_TOOL = 2_200
         /** All ~67 tools, as JSON (descriptions are most of it): ~40k characters ≈ 11k tokens. */
-        const val TOTAL = 42_300
+        const val TOTAL = 42_900
     }
 }
