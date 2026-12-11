@@ -36,7 +36,7 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
     private fun descendants(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
         val result = mutableListOf<AccessibilityNodeInfo>()
         fun walk(n: AccessibilityNodeInfo) {
-            if (!n.isVisibleToUser) return
+            if (!n.isVisibleToUser || !sameWindow(root, n)) return
             result += n
             for (i in 0 until n.childCount) n.getChild(i)?.let(::walk)
         }

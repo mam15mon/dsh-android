@@ -212,8 +212,24 @@ class DatetimeNodePortTest {
         shadowOf(parent).setAccessibilityWindowInfo(other)
         add(parent, date); add(pager, month); add(root, parent, time, pager, sure)
         val port = DatetimeNodePort({ listOf(root, parent, date, time, pager, month, sure) })
-        assertTrue(port.read().picker)
+        assertFalse(port.read().picker)
         assertFalse(port.dateView())
         assertTrue(shadowOf(parent).performedActions.isEmpty())
+    }
+    @Test fun `clickable date behind another window is not recognized or clicked`() {
+        val root = node("content")
+        val parent = node("parent")
+        val date = node("tv_text", "2026年12月10日", true)
+        val time = node("tv_text", "08:35")
+        val pager = node("caleandar_widget_view_pager")
+        val month = node("calendar_widget_month_pager")
+        val sure = node("caleandar_widget_sure", "确定", true)
+        val other = AccessibilityWindowInfo.obtain().also { shadowOf(it).setId(20) }
+        shadowOf(parent).setAccessibilityWindowInfo(other)
+        add(parent, date); add(pager, month); add(root, parent, time, pager, sure)
+        val port = DatetimeNodePort({ listOf(root, parent, date, time, pager, month, sure) })
+        assertFalse(port.read().picker)
+        assertFalse(port.dateView())
+        assertTrue(shadowOf(date).performedActions.isEmpty())
     }
 }
