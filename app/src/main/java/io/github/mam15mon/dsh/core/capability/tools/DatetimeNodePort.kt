@@ -6,6 +6,7 @@ import android.graphics.Rect
 /** Accesses only nodes belonging to a recognized picker. Each read obtains fresh nodes. */
 internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeInfo>, private val lock: Any = Any()) : DatetimeSetter.Port {
     private var root: AccessibilityNodeInfo? = null
+    private var boundRoot: AccessibilityNodeInfo? = null
     private var boundPackage: String? = null
     private var date: AccessibilityNodeInfo? = null
     private var time: AccessibilityNodeInfo? = null
@@ -19,14 +20,14 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
     private fun sameWindow(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
         val x = a.windowId
         val y = b.windowId
-        return x < 0 || y < 0 || x == Int.MAX_VALUE || y == Int.MAX_VALUE || x == y
+        return x >= 0 && y >= 0 && x != Int.MAX_VALUE && y != Int.MAX_VALUE && x == y
     }
     private fun text(n: AccessibilityNodeInfo) = n.text?.toString()?.trim().orEmpty()
     private fun click(n: AccessibilityNodeInfo?): Boolean {
         var node = n
         repeat(5) {
             val current = node ?: return false
-            if (current == root) return false
+            if (current == root || pager?.let { !sameWindow(it, current) } != false) return false
             if (current.isClickable) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             node = current.parent
         }
@@ -59,6 +60,7 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
             }
             ancestor = ancestor.parent
         }
+        root?.let { boundRoot = it }
         root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { boundPackage = it }
         val scoped = root?.let(::descendants).orEmpty().filter { pager?.let { p -> sameWindow(p, it) } == true }
         val labels = scoped.filter { id(it) == "tv_text" }
@@ -74,8 +76,20 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
         val dateText = date?.let { Regex("^(\\d{4})年(\\d{1,2})月(\\d{1,2})日$").matchEntire(text(it)) }?.let {
             "%04d-%02d-%02d".format(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt())
         }
-        val pickerIds = setOf("caleandar_widget_view_pager", "calendar_widget_month_pager", "sw_wheel_view_hour", "sw_wheel_view_minute", "caleandar_widget_sure")
-        val remaining = all.any { id(it) in pickerIds || (id(it) == "tv_text" && (datePattern.matches(text(it)) || timePattern.matches(text(it)))) }
+        val pickerIds = setOf("caleandar_widget_view_pager", "calendar_widget_month_pager", "sw_wheel_view_hour", "sw_wheel_view_minute", "caleandar_widget_sure", "tv_day")
+        fun withinBoundRoot(node: AccessibilityNodeInfo): Boolean {
+            val original = boundRoot ?: return false
+            var current: AccessibilityNodeInfo? = node
+            while (current != null && sameWindow(original, current)) {
+                if (current == original) return true
+                current = current.parent
+            }
+            return false
+        }
+        val remaining = all.any {
+            id(it) in pickerIds || (id(it) == "tv_text" &&
+                (withinBoundRoot(it) || datePattern.matches(text(it)) || timePattern.matches(text(it))))
+        }
         val readable = boundPackage != null && all.any {
             it.packageName?.toString() == boundPackage && (it.text?.isNotBlank() == true || it.contentDescription?.isNotBlank() == true)
         }

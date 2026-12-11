@@ -140,4 +140,11 @@ class DatetimeSetterTest {
         assertEquals(0, wheelActions)
         assertEquals(0, fake.confirmed)
     }
+    @Test fun `confirmation fails when a calendar day remains visible`() = runBlocking {
+        val fake = Fake().apply { keepFragment = true }
+        val result = DatetimeSetter(fake).set("2026-12-10 08:35", true)
+        assertEquals(1, fake.confirmed)
+        assertEquals("datetime_readback_failed", result.code)
+        assertTrue(result.reason.contains("did not close"))
+    }
 }

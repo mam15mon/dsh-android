@@ -13,6 +13,8 @@ import org.robolectric.Shadows.shadowOf
 class DatetimeNodePortTest {
     private fun node(id: String, value: String = "", clickable: Boolean = false): AccessibilityNodeInfo =
         AccessibilityNodeInfo.obtain().apply {
+            val window = AccessibilityWindowInfo.obtain().also { shadowOf(it).setId(10) }
+            shadowOf(this).setAccessibilityWindowInfo(window)
             packageName = "example"
             viewIdResourceName = "example:id/$id"
             text = value
@@ -87,7 +89,7 @@ class DatetimeNodePortTest {
         assertTrue(port.read().picker)
         nodes = emptyList()
         assertFalse(port.read().treeReadable)
-        nodes = listOf(node("normal", "表单"))
+        nodes = listOf(node("tv_text", "表单"))
         val closed = port.read()
         assertTrue(closed.treeReadable)
         assertFalse(closed.pickerFragmentsPresent)
@@ -167,16 +169,51 @@ class DatetimeNodePortTest {
         var nodes = listOf(root, date, time, pager, month, sure)
         val port = DatetimeNodePort({ nodes })
         assertTrue(port.read().picker)
-        for (id in listOf("caleandar_widget_sure", "calendar_widget_month_pager", "sw_wheel_view_hour", "sw_wheel_view_minute")) {
+        for (id in listOf("caleandar_widget_sure", "calendar_widget_month_pager", "sw_wheel_view_hour", "sw_wheel_view_minute", "tv_day")) {
             nodes = listOf(node("normal", "表单"), node(id))
             val state = port.read()
             assertTrue(state.pickerFragmentsPresent)
         }
+        val leftover = node("tv_text", "加载中")
+        add(root, leftover)
+        nodes = listOf(node("normal", "表单"), leftover)
+        assertTrue(port.read().pickerFragmentsPresent)
         nodes = listOf(node("normal"))
         assertFalse(port.read().treeReadable)
         nodes = listOf(date, time)
         assertTrue(port.read().pickerFragmentsPresent)
         nodes = emptyList()
         assertFalse(port.read().treeReadable)
+    }
+    @Test fun `known and unknown window ids cannot be mixed`() {
+        val root = node("content")
+        val date = node("tv_text", "2026年12月10日")
+        val time = node("tv_text", "08:35")
+        val pager = node("caleandar_widget_view_pager")
+        val month = node("calendar_widget_month_pager")
+        val sure = node("caleandar_widget_sure", "确定", true)
+        val unknown = AccessibilityWindowInfo.obtain().also { shadowOf(it).setId(-1) }
+        shadowOf(sure).setAccessibilityWindowInfo(unknown)
+        add(pager, month); add(root, date, time, pager, sure)
+        val port = DatetimeNodePort({ listOf(root, date, time, pager, month, sure) })
+        assertFalse(port.read().picker)
+        assertFalse(port.confirm())
+        assertTrue(shadowOf(sure).performedActions.isEmpty())
+    }
+    @Test fun `click cannot cross a different window ancestor`() {
+        val root = node("content")
+        val parent = node("parent", clickable = true)
+        val date = node("tv_text", "2026年12月10日")
+        val time = node("tv_text", "08:35")
+        val pager = node("caleandar_widget_view_pager")
+        val month = node("calendar_widget_month_pager")
+        val sure = node("caleandar_widget_sure", "确定", true)
+        val other = AccessibilityWindowInfo.obtain().also { shadowOf(it).setId(20) }
+        shadowOf(parent).setAccessibilityWindowInfo(other)
+        add(parent, date); add(pager, month); add(root, parent, time, pager, sure)
+        val port = DatetimeNodePort({ listOf(root, parent, date, time, pager, month, sure) })
+        assertTrue(port.read().picker)
+        assertFalse(port.dateView())
+        assertTrue(shadowOf(parent).performedActions.isEmpty())
     }
 }
