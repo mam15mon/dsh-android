@@ -4,7 +4,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Uses only explicitly marked selections; positions are used to detect motion, never selection. */
-internal class ListValueSetter(private val port: Port, private val cycleSize: Int? = null, private val budgetMs: Long = 20_000) {
+internal class ListValueSetter(private val port: Port, private val cycleSize: Int? = null, private val budgetMs: Long = 20_000, private val beforeAction: () -> Unit = {}) {
     data class Item(val text: String, val top: Int, val bottom: Int, val selected: Boolean = false)
     data class Snapshot(val items: List<Item>, val center: Int) {
         fun current(): String? = items.filter { it.selected }.singleOrNull()?.text
@@ -45,6 +45,7 @@ internal class ListValueSetter(private val port: Port, private val cycleSize: In
                 val matches = state.items.filter { it.text == target }
                 if (matches.size > 1) return@withTimeoutOrNull Result("list_unreadable", actual, "Target appears more than once")
                 if (matches.size == 1) {
+                    beforeAction()
                     if (!port.click(matches.single())) return@withTimeoutOrNull Result("list_selection_mismatch", actual, "Could not click target")
                     val after = settled(true) ?: return@withTimeoutOrNull Result("list_selection_mismatch", null, "Selection did not become stable or readable")
                     actual = after.current()
@@ -56,6 +57,7 @@ internal class ListValueSetter(private val port: Port, private val cycleSize: In
                 val signature = state.items.map { it.text }
                 if (!seen.add(signature)) return@withTimeoutOrNull Result("list_not_reached", actual, "List returned to a previously seen window")
                 val before = state
+                beforeAction()
                 val accepted = port.scroll(direction)
                 val next = if (accepted) settled(true) ?: return@withTimeoutOrNull Result("list_unreadable", actual, "List did not become stable after scrolling") else before
                 if (next == before) {

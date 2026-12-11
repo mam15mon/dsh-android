@@ -3,6 +3,9 @@ package io.github.mam15mon.dsh.core.capability.tools
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,15 +19,20 @@ class DatetimeSetterTest {
         var picker = true
         var duplicate = false
         var failReadback = false
+        var pageOnDuplicate = false
+        var afterConfirmUnreadable = false
+        var keepPager = false
+        var pages = 0
         var confirmed = 0
         var dayClicks = 0
-        override fun read() = DatetimeSetter.State(if (failReadback) null else date.toString(), "%02d:%02d".format(hour, minute), picker, if (dateMode) page.monthValue else null, 42, !dateMode)
+        override fun read() = DatetimeSetter.State(if (failReadback) null else date.toString(), "%02d:%02d".format(hour, minute), picker, if (dateMode) page.monthValue else null, 42, !dateMode, picker || !afterConfirmUnreadable, picker || keepPager)
         override fun dateView(): Boolean { dateMode = true; return true }
         override fun timeView(): Boolean { dateMode = false; return true }
-        override fun page(forward: Boolean): Boolean { page = page.plusMonths(if (forward) 1 else -1); return true }
+        override fun page(forward: Boolean): Boolean { pages++; page = page.plusMonths(if (forward) 1 else -1); return true }
         override fun clickDay(day: String, index: Int): Boolean {
             dayClicks++
             date = if (duplicate && index == 0) page.minusMonths(1).atDay(day.toInt()) else page.atDay(day.toInt())
+            if (pageOnDuplicate && index == 0) page = YearMonth.from(date)
             return true
         }
         override fun wheel(hour: Boolean): ListValueSetter.Port = object : ListValueSetter.Port {
@@ -78,6 +86,58 @@ class DatetimeSetterTest {
         assertEquals("datetime_readback_mismatch", result.code)
         assertTrue(result.reason.contains("2026-12-11 08:35"))
         assertTrue(result.reason.contains("2026-12-10 08:35"))
+        assertEquals(0, fake.confirmed)
+    }
+    @Test fun `duplicate date that changes page restores target before retry`() = runBlocking {
+        val fake = Fake().apply { duplicate = true; pageOnDuplicate = true }
+        val result = DatetimeSetter(fake).set("2027-01-09 08:35", false)
+        assertNull(result.reason, result.code)
+        assertEquals(YearMonth.of(2027, 1), fake.page)
+        assertEquals(2, fake.pages)
+        assertEquals(2, fake.dayClicks)
+    }
+    @Test fun `confirmation requires a readable tree and absent pager`() = runBlocking {
+        for (fake in listOf(Fake().apply { afterConfirmUnreadable = true }, Fake().apply { keepPager = true })) {
+            val result = DatetimeSetter(fake).set("2026-12-10 08:35", true)
+            assertEquals("datetime_readback_failed", result.code)
+        }
+    }
+    @Test fun `expired budget prevents first action`() = runBlocking {
+        val fake = Fake()
+        var now = 0L
+        val result = DatetimeSetter(fake, budgetMs = 10, clock = { now.also { now += 10 } }).set("2027-01-10 08:35", true)
+        assertEquals("datetime_readback_failed", result.code)
+        assertEquals(0, fake.pages)
+        assertEquals(0, fake.confirmed)
+    }
+    @Test fun `cancellation before action prevents mutation`() = runBlocking {
+        val fake = Fake()
+        val job = Job()
+        val port = object : DatetimeSetter.Port by fake {
+            override fun read(): DatetimeSetter.State = fake.read().also { job.cancel() }
+        }
+        try { withContext(job) { DatetimeSetter(port).set("2027-01-10 08:35", true) }; fail("expected cancellation") }
+        catch (_: CancellationException) { }
+        assertEquals(0, fake.pages)
+        assertEquals(0, fake.confirmed)
+    }
+    @Test fun `budget expiry during wheel read prevents wheel action and confirmation`() = runBlocking {
+        val fake = Fake()
+        var now = 0L
+        var wheelActions = 0
+        val port = object : DatetimeSetter.Port by fake {
+            override fun wheel(hour: Boolean): ListValueSetter.Port {
+                val base = fake.wheel(hour)
+                return object : ListValueSetter.Port by base {
+                    override fun read(): ListValueSetter.Snapshot? = base.read().also { now = 100 }
+                    override fun click(item: ListValueSetter.Item): Boolean { wheelActions++; return base.click(item) }
+                    override fun scroll(forward: Boolean): Boolean { wheelActions++; return base.scroll(forward) }
+                }
+            }
+        }
+        val result = DatetimeSetter(port, budgetMs = 50, clock = { now }).set("2026-12-10 09:35", true)
+        assertEquals("datetime_readback_failed", result.code)
+        assertEquals(0, wheelActions)
         assertEquals(0, fake.confirmed)
     }
 }

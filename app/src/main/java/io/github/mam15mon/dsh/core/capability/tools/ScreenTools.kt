@@ -712,8 +712,24 @@ class ScreenTools @Inject constructor(
                 val r = read(call, t.displayId)
                 val watch = if (t.agent) agent.watch(call.sessionId) else null
                 val port = DatetimeNodePort({ read(call, t.displayId).snap.nodes })
-                val out = DatetimeSetter(port).set(args.reqStr("datetime"), args.bool("confirm") == true)
-                if (out.code != null) return ToolResult.error(out.code, out.reason)
+                val out = try {
+                    DatetimeSetter(port).set(args.reqStr("datetime"), args.bool("confirm") == true)
+                } catch (e: CancellationException) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        if (t.agent) agent.pullBack(call.sessionId, watch)
+                        if (t.agent) agent.showsProtected(t.displayId)
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    val spill = if (t.agent) agent.pullBack(call.sessionId, watch) else null
+                    if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
+                    return ToolResult.error("datetime_readback_failed", listOfNotNull(e.message, spill).joinToString("\n"))
+                }
+                if (out.code != null) {
+                    val spill = if (t.agent) agent.pullBack(call.sessionId, watch) else null
+                    if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
+                    return ToolResult.error(out.code, listOfNotNull(out.reason, spill).joinToString("\n"))
+                }
                 return after(call, t, r.frame, "Datetime set: ${out.actual}", watch)
             }
         },
