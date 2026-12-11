@@ -16,6 +16,8 @@ import io.github.mam15mon.dsh.BuildConfig
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
+import io.github.mam15mon.dsh.core.capability.tools.DatetimeNodePort
+import io.github.mam15mon.dsh.core.capability.tools.DatetimeSetter
 import io.github.mam15mon.dsh.core.capability.tools.ListNodePort
 import io.github.mam15mon.dsh.core.capability.tools.ListValueSetter
 import io.github.mam15mon.dsh.core.capability.tools.ScreenNodeId
@@ -126,6 +128,13 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 if (SystemClock.elapsedRealtime() >= until) return result(before, "Timed out waiting").toString()
                 Thread.sleep(500); before = read(session, display)
             }
+        }
+        if (method == "screen_set_datetime") {
+            val port = DatetimeNodePort({ read(session, display).nodes }, uiLock)
+            val outcome = runBlocking { DatetimeSetter(port).set(args.getString("datetime"), args.optBoolean("confirm", false)) }
+            if (outcome.code != null) return JSONObject().put("ok", false).put("code", outcome.code).put("text", outcome.reason).toString()
+            val after = read(session, display)
+            return result(after, "Datetime set: ${outcome.actual}").put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
         }
         if (method == "screen_set_list_value") {
             val i = try { index(session, display, args, before) } catch (e: Exception) {

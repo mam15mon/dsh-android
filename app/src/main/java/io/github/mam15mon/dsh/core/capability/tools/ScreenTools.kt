@@ -703,6 +703,20 @@ class ScreenTools @Inject constructor(
                 }
             }
         },
+        object : ScreenTool("screen_set_datetime", Risk.write, true,
+            "Set a date and time in the open picker; optionally confirm the picker.", {
+                string("datetime", "Target YYYY-MM-DD HH:mm or YYYY-MM-DDTHH:mm", required = true)
+                bool("confirm", "Confirm the picker after verification (default false)")
+            }) {
+            override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
+                val r = read(call, t.displayId)
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
+                val port = DatetimeNodePort({ read(call, t.displayId).snap.nodes })
+                val out = DatetimeSetter(port).set(args.reqStr("datetime"), args.bool("confirm") == true)
+                if (out.code != null) return ToolResult.error(out.code, out.reason)
+                return after(call, t, r.frame, "Datetime set: ${out.actual}", watch)
+            }
+        },
         object : ScreenTool("screen_set_list_value", Risk.write, true,
             "Select a visible or scrollable list value and verify the selected value.", {
                 string("node", "Element id or resource id of the list or an item", required = true)

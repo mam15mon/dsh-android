@@ -100,6 +100,19 @@ class CapabilityListTest {
         assertEquals(setOf("node", "value"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
     }
 
+    @Test fun `datetime setter is registered with required arguments`() {
+        val tool = build(ScreenTools::class.java).tools.single { it.name == "screen_set_datetime" }
+        assertEquals(ToolGroup.Screen, tool.group)
+        assertEquals(Risk.write, tool.risk)
+        assertTrue(tool.needsUnlock)
+        val schema = tool.descriptor.inputSchema
+        val props = schema.getValue("properties").jsonObject
+        assertEquals("string", props.getValue("datetime").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("boolean", props.getValue("confirm").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("string", props.getValue("screen").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals(setOf("datetime"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    }
+
     @Test fun `screen read exposes and validates optional OCR region arguments`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         NativeRoot.setEnabled(context, false)
@@ -162,6 +175,6 @@ class CapabilityListTest {
         /** rule_create (the RuleSpec reference) is the largest at ~2.1k characters. */
         const val PER_TOOL = 2_200
         /** All ~67 tools, as JSON (descriptions are most of it): ~40k characters ≈ 11k tokens. */
-        const val TOTAL = 42_900
+        const val TOTAL = 43_500
     }
 }
