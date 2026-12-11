@@ -10,7 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class DatetimeSetter(private val port: Port, private val budgetMs: Long = 45_000, private val clock: () -> Long = { System.nanoTime() / 1_000_000 }) {
-    data class State(val date: String?, val time: String?, val picker: Boolean, val month: Int?, val days: Int, val timeView: Boolean, val treeReadable: Boolean = true, val pagerPresent: Boolean = picker)
+    data class State(val date: String?, val time: String?, val picker: Boolean, val month: Int?, val days: Int, val timeView: Boolean, val treeReadable: Boolean = true, val pickerFragmentsPresent: Boolean = picker)
     interface Port {
         fun read(): State
         fun dateView(): Boolean
@@ -118,7 +118,7 @@ internal class DatetimeSetter(private val port: Port, private val budgetMs: Long
             if (confirm) {
                 checkAction()
                 if (!port.confirm()) return@withTimeoutOrNull failure("datetime_readback_failed", "Picker confirmation failed")
-                repeat(10) { if (read().let { it.treeReadable && !it.pagerPresent }) return@withTimeoutOrNull Result(null, expected, expected, "Datetime confirmed") }
+                repeat(10) { if (read().let { it.treeReadable && !it.pickerFragmentsPresent }) return@withTimeoutOrNull Result(null, expected, expected, "Datetime confirmed") }
                 return@withTimeoutOrNull failure("datetime_readback_failed", "Picker did not close")
             }
             Result(null, expected, actual(), "Datetime set")

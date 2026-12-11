@@ -21,11 +21,11 @@ class DatetimeSetterTest {
         var failReadback = false
         var pageOnDuplicate = false
         var afterConfirmUnreadable = false
-        var keepPager = false
+        var keepFragment = false
         var pages = 0
         var confirmed = 0
         var dayClicks = 0
-        override fun read() = DatetimeSetter.State(if (failReadback) null else date.toString(), "%02d:%02d".format(hour, minute), picker, if (dateMode) page.monthValue else null, 42, !dateMode, picker || !afterConfirmUnreadable, picker || keepPager)
+        override fun read() = DatetimeSetter.State(if (failReadback) null else date.toString(), "%02d:%02d".format(hour, minute), picker, if (dateMode) page.monthValue else null, 42, !dateMode, picker || !afterConfirmUnreadable, picker || keepFragment)
         override fun dateView(): Boolean { dateMode = true; return true }
         override fun timeView(): Boolean { dateMode = false; return true }
         override fun page(forward: Boolean): Boolean { pages++; page = page.plusMonths(if (forward) 1 else -1); return true }
@@ -96,8 +96,8 @@ class DatetimeSetterTest {
         assertEquals(2, fake.pages)
         assertEquals(2, fake.dayClicks)
     }
-    @Test fun `confirmation requires a readable tree and absent pager`() = runBlocking {
-        for (fake in listOf(Fake().apply { afterConfirmUnreadable = true }, Fake().apply { keepPager = true })) {
+    @Test fun `confirmation requires a readable tree and no picker fragments`() = runBlocking {
+        for (fake in listOf(Fake().apply { afterConfirmUnreadable = true }, Fake().apply { keepFragment = true })) {
             val result = DatetimeSetter(fake).set("2026-12-10 08:35", true)
             assertEquals("datetime_readback_failed", result.code)
         }

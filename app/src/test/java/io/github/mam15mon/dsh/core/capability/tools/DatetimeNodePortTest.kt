@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.capability.tools
 
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Rect
 import org.junit.Assert.*
 import org.junit.Test
@@ -54,7 +55,7 @@ class DatetimeNodePortTest {
         val submit = node("caleandar_widget_sure", "确定", true)
         add(pager, month); add(root, date, time, pager); add(outer, root, submit)
         val port = DatetimeNodePort({ listOf(outer, root, date, time, pager, month, submit) })
-        assertTrue(port.read().picker)
+        assertFalse(port.read().picker)
         assertFalse(port.dateView())
         assertFalse(port.confirm())
         assertTrue(shadowOf(outer).performedActions.isEmpty())
@@ -79,16 +80,17 @@ class DatetimeNodePortTest {
         val time = node("tv_text", "08:35")
         val pager = node("caleandar_widget_view_pager")
         val month = node("calendar_widget_month_pager")
-        add(pager, month); add(root, date, time, pager)
-        var nodes = listOf(root, date, time, pager, month)
+        val sure = node("caleandar_widget_sure", "确定", true)
+        add(pager, month); add(root, date, time, pager, sure)
+        var nodes = listOf(root, date, time, pager, month, sure)
         val port = DatetimeNodePort({ nodes })
         assertTrue(port.read().picker)
         nodes = emptyList()
         assertFalse(port.read().treeReadable)
-        nodes = listOf(node("normal"))
+        nodes = listOf(node("normal", "表单"))
         val closed = port.read()
         assertTrue(closed.treeReadable)
-        assertFalse(closed.pagerPresent)
+        assertFalse(closed.pickerFragmentsPresent)
     }
     @Test fun `prefers current month cell over edge cell`() {
         val root = node("content")
@@ -107,5 +109,74 @@ class DatetimeNodePortTest {
         port.read()
         assertTrue(port.clickDay("2", 0))
         assertEquals("current", clicked)
+    }
+    @Test fun `never clicks picker root even if root is clickable`() {
+        val root = node("content", clickable = true)
+        val date = node("tv_text", "2026年12月10日")
+        val time = node("tv_text", "08:35")
+        val pager = node("caleandar_widget_view_pager")
+        val month = node("calendar_widget_month_pager")
+        val sure = node("caleandar_widget_sure", "确定")
+        add(pager, month); add(root, date, time, pager, sure)
+        val port = DatetimeNodePort({ listOf(root, date, time, pager, month, sure) })
+        assertTrue(port.read().picker)
+        assertFalse(port.dateView())
+        assertFalse(port.confirm())
+        assertTrue(shadowOf(root).performedActions.isEmpty())
+    }
+    @Test fun `rejects confirmation text other than exact expected text`() {
+        for (label in listOf("提交", " 确定", "确定 ")) {
+            val root = node("content")
+            val date = node("tv_text", "2026年12月10日")
+            val time = node("tv_text", "08:35")
+            val pager = node("caleandar_widget_view_pager")
+            val month = node("calendar_widget_month_pager")
+            val sure = node("caleandar_widget_sure", label, true)
+            add(pager, month); add(root, date, time, pager, sure)
+            val port = DatetimeNodePort({ listOf(root, date, time, pager, month, sure) })
+            assertFalse(port.read().picker)
+            assertFalse(port.confirm())
+            assertTrue(shadowOf(sure).performedActions.isEmpty())
+        }
+    }
+    @Test fun `ignores descendants attributed to another window`() {
+        val root = node("content")
+        val date = node("tv_text", "2026年12月10日")
+        val time = node("tv_text", "08:35")
+        val pager = node("caleandar_widget_view_pager")
+        val month = node("calendar_widget_month_pager")
+        val sure = node("caleandar_widget_sure", "确定", true)
+        val first = AccessibilityWindowInfo.obtain().also { shadowOf(it).setId(10) }
+        val second = AccessibilityWindowInfo.obtain().also { shadowOf(it).setId(20) }
+        listOf(root, date, time, pager, month).forEach { shadowOf(it).setAccessibilityWindowInfo(first) }
+        shadowOf(sure).setAccessibilityWindowInfo(second)
+        add(pager, month); add(root, date, time, pager, sure)
+        val port = DatetimeNodePort({ listOf(root, date, time, pager, month, sure) })
+        assertFalse(port.read().picker)
+        assertFalse(port.confirm())
+        assertTrue(shadowOf(sure).performedActions.isEmpty())
+    }
+    @Test fun `remaining picker fragments and unreadable partial trees do not show closure`() {
+        val root = node("content")
+        val date = node("tv_text", "2026年12月10日")
+        val time = node("tv_text", "08:35")
+        val pager = node("caleandar_widget_view_pager")
+        val month = node("calendar_widget_month_pager")
+        val sure = node("caleandar_widget_sure", "确定", true)
+        add(pager, month); add(root, date, time, pager, sure)
+        var nodes = listOf(root, date, time, pager, month, sure)
+        val port = DatetimeNodePort({ nodes })
+        assertTrue(port.read().picker)
+        for (id in listOf("caleandar_widget_sure", "calendar_widget_month_pager", "sw_wheel_view_hour", "sw_wheel_view_minute")) {
+            nodes = listOf(node("normal", "表单"), node(id))
+            val state = port.read()
+            assertTrue(state.pickerFragmentsPresent)
+        }
+        nodes = listOf(node("normal"))
+        assertFalse(port.read().treeReadable)
+        nodes = listOf(date, time)
+        assertTrue(port.read().pickerFragmentsPresent)
+        nodes = emptyList()
+        assertFalse(port.read().treeReadable)
     }
 }

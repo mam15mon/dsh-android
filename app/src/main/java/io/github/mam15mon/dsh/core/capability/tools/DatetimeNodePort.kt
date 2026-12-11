@@ -16,13 +16,18 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
     private var sure: AccessibilityNodeInfo? = null
     private var dayNodes = emptyList<AccessibilityNodeInfo>()
     private fun id(n: AccessibilityNodeInfo) = n.viewIdResourceName?.substringAfterLast(":id/")
+    private fun sameWindow(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
+        val x = a.windowId
+        val y = b.windowId
+        return x < 0 || y < 0 || x == Int.MAX_VALUE || y == Int.MAX_VALUE || x == y
+    }
     private fun text(n: AccessibilityNodeInfo) = n.text?.toString()?.trim().orEmpty()
     private fun click(n: AccessibilityNodeInfo?): Boolean {
         var node = n
         repeat(5) {
             val current = node ?: return false
-            if (current.isClickable) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             if (current == root) return false
+            if (current.isClickable) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             node = current.parent
         }
         return false
@@ -45,8 +50,8 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
         val timePattern = Regex("[0-9]{2}:[0-9]{2}")
         root = null
         var ancestor = pager
-        while (ancestor != null) {
-            val children = descendants(ancestor)
+        while (ancestor != null && pager?.let { sameWindow(it, ancestor!!) } == true) {
+            val children = descendants(ancestor).filter { sameWindow(pager!!, it) }
             val labels = children.filter { id(it) == "tv_text" }
             if (labels.count { datePattern.matches(text(it)) } == 1 && labels.count { timePattern.matches(text(it)) } == 1) {
                 root = ancestor
@@ -55,21 +60,26 @@ internal class DatetimeNodePort(private val nodes: () -> List<AccessibilityNodeI
             ancestor = ancestor.parent
         }
         root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { boundPackage = it }
-        val scoped = root?.let(::descendants).orEmpty()
+        val scoped = root?.let(::descendants).orEmpty().filter { pager?.let { p -> sameWindow(p, it) } == true }
         val labels = scoped.filter { id(it) == "tv_text" }
         date = labels.filter { datePattern.matches(text(it)) }.singleOrNull()
         time = labels.filter { timePattern.matches(text(it)) }.singleOrNull()
         monthPager = scoped.filter { id(it) == "calendar_widget_month_pager" }.singleOrNull()
         hour = scoped.filter { id(it) == "sw_wheel_view_hour" }.singleOrNull()
         minute = scoped.filter { id(it) == "sw_wheel_view_minute" }.singleOrNull()
-        sure = scoped.filter { id(it) == "caleandar_widget_sure" && text(it) == "确定" }.singleOrNull()
-        val calendar = monthPager?.let(::descendants).orEmpty().filter { id(it) == "tv_day" }
+        sure = scoped.filter { id(it) == "caleandar_widget_sure" && it.text?.toString() == "确定" }.singleOrNull()
+        val calendar = monthPager?.let(::descendants).orEmpty().filter { id(it) == "tv_day" && pager?.let { p -> sameWindow(p, it) } == true }
         val month = calendar.mapNotNull { Regex("^([0-9]{1,2})月$").matchEntire(text(it))?.groupValues?.get(1)?.toIntOrNull() }.distinct().singleOrNull()
         dayNodes = calendar.filter { text(it).matches(Regex("[0-9]{1,2}")) }
         val dateText = date?.let { Regex("^(\\d{4})年(\\d{1,2})月(\\d{1,2})日$").matchEntire(text(it)) }?.let {
             "%04d-%02d-%02d".format(it.groupValues[1].toInt(), it.groupValues[2].toInt(), it.groupValues[3].toInt())
         }
-        DatetimeSetter.State(dateText, time?.let(::text), pager != null && date != null && time != null && (monthPager != null || (hour != null && minute != null)), month, dayNodes.size, hour != null && minute != null, boundPackage != null && all.any { it.packageName?.toString() == boundPackage }, pagers.isNotEmpty())
+        val pickerIds = setOf("caleandar_widget_view_pager", "calendar_widget_month_pager", "sw_wheel_view_hour", "sw_wheel_view_minute", "caleandar_widget_sure")
+        val remaining = all.any { id(it) in pickerIds || (id(it) == "tv_text" && (datePattern.matches(text(it)) || timePattern.matches(text(it)))) }
+        val readable = boundPackage != null && all.any {
+            it.packageName?.toString() == boundPackage && (it.text?.isNotBlank() == true || it.contentDescription?.isNotBlank() == true)
+        }
+        DatetimeSetter.State(dateText, time?.let(::text), pager != null && date != null && time != null && sure != null && (monthPager != null || (hour != null && minute != null)), month, dayNodes.size, hour != null && minute != null, readable, remaining)
     }
     override fun dateView() = synchronized(lock) { click(date) }
     override fun timeView() = synchronized(lock) { click(time) }
