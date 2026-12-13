@@ -19,6 +19,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,9 +36,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,7 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -58,12 +65,15 @@ import io.github.mam15mon.dsh.core.account.AccountRepository
 import io.github.mam15mon.dsh.core.account.PlatformPage
 import io.github.mam15mon.dsh.core.designsystem.BtnVariant
 import io.github.mam15mon.dsh.core.designsystem.DButton
+import io.github.mam15mon.dsh.core.designsystem.DDialog
 import io.github.mam15mon.dsh.core.designsystem.DTopBar
 import io.github.mam15mon.dsh.core.designsystem.Dsh
 import io.github.mam15mon.dsh.core.designsystem.DshType
 import io.github.mam15mon.dsh.core.designsystem.HDivider
 import io.github.mam15mon.dsh.core.designsystem.IconBtn
 import io.github.mam15mon.dsh.core.designsystem.Radius
+import io.github.mam15mon.dsh.core.platform.Browser
+import kotlinx.coroutines.delay
 
 /**
  * DeepSeek Platform inside the app: the sign-in authorization page and plain Platform pages
@@ -80,7 +90,11 @@ import io.github.mam15mon.dsh.core.designsystem.Radius
  *
  * Every http(s) navigation, popups included (a child WebView over the page, so `window.opener`
  * works), stays in this WebView session: the OAuth steps (Platform → Google / WeChat → loopback)
- * are bound to its cookies (SignInRouting, #13 / #49). Non-web schemes go to the app that handles them.
+ * are bound to its cookies (SignInRouting, #13 / #49). Non-web schemes, in any frame and as a
+ * popup's first URL, require confirmation before leaving the app. Payment cashiers (Alipay's
+ * 打开支付宝APP付款) launch their app from a hidden iframe or a window.open after an async step,
+ * not from a main-frame link (#98). When no app takes it, a notice says so; the top bar's
+ * 在浏览器中打开 is the way out on plain pages.
  *
  * Providers that refuse embedded browsers (Google's `disallowed_useragent` / "This browser or app
  * may not be secure") are detected from the URL or page text, and the screen offers 用浏览器登录:
@@ -88,20 +102,30 @@ import io.github.mam15mon.dsh.core.designsystem.Radius
  * page offers the same at any time.
  */
 @Composable
-fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) {
+fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page) {
     val c = Dsh.colors
+    val context = LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
     var popup by remember { mutableStateOf<WebView?>(null) }
+    var pageHasUrl by remember { mutableStateOf(false) }
+    var popupHasUrl by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var pageTitle by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var blocked by remember { mutableStateOf(false) }
-    val close: () -> Unit = { if (popup != null) popup = null else account.closePage() }
+    var notice by remember { mutableStateOf<Notice?>(null) }
+    val initialUrl = remember(page) { SignInRouting.webUrl(page.url) }
+    var pending by remember { mutableStateOf<AppLink?>(null) }
+    fun unavailable() {
+        notice = Notice(if (page.signIn) R.string.web_app_unavailable_short else R.string.web_app_unavailable)
+    }
+    val close: () -> Unit = { if (popup != null) { popup = null; failed = false; blocked = false } else account.closePage() }
     // This screen is a destination (PlatformWebRoute): Back walks the popup's and then the page's
     // history here, and with none left the NavHost pops the destination (MainActivity then closes the page).
     var canGoBack by remember { mutableStateOf(false) }
     BackHandler(popup != null || (canGoBack && web != null)) {
         blocked = false
+        failed = false
         val p = popup
         when {
             p == null -> web?.goBack()
@@ -119,11 +143,49 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) {
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
+    LaunchedEffect(notice) { if (notice != null) { delay(4000); notice = null } }
+
+    pending?.let { link ->
+        val store = link.intent.data?.takeIf { it.scheme == "market" && it.isHierarchical }?.getQueryParameter("id")
+        val dismiss: () -> Unit = {
+            pending = null
+            if (link.emptyPopup && popup === link.view) popup = null
+        }
+        DDialog(dismiss, stringResource(R.string.open_in_app), buttons = {
+            DButton(stringResource(R.string.cancel), dismiss, variant = BtnVariant.Outline)
+            DButton(stringResource(R.string.continue_), {
+                if (pending !== link || link.view !== (popup ?: web)) { dismiss(); return@DButton }
+                pending = null
+                val fallback = link.fallback
+                when {
+                    openOutside(context, link.intent) -> dismiss()
+                    fallback == null -> { unavailable(); dismiss() }
+                    fallback.startsWith("market:") -> {
+                        pending = link.copy(intent = Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).addCategory(Intent.CATEGORY_BROWSABLE), fallback = null)
+                    }
+                    else -> link.view.loadUrl(fallback)
+                }
+            })
+        }) {
+            val message = if (store == null) stringResource(R.string.web_confirm_external, link.intent.scheme.orEmpty())
+                else stringResource(R.string.web_confirm_store, store)
+            Text(message, style = DshType.s14, color = c.labelSecondary)
+        }
+    }
 
     val title = if (page.signIn) stringResource(R.string.web_sign_in_title)
         else pageTitle?.takeUnless { it.isBlank() || it.startsWith("http") || it.startsWith("data:") } ?: stringResource(R.string.web_platform_title)
     Column(Modifier.fillMaxSize().background(c.bgBase).statusBarsPadding().navigationBarsPadding().imePadding()) {
         DTopBar(title, onBack = null) {
+            // Sign-in has its own way out (用浏览器登录, below the page); a plain page (a payment
+            // cashier, …) opens as it is in the default browser.
+            if (!page.signIn) IconBtn(R.drawable.dsw_globe_outline, {
+                val url = SignInRouting.webUrl((popup ?: web)?.url)
+                if (url == null || !runCatching { Browser.openExternal(context, url) }.getOrDefault(false)) {
+                    notice = Notice(R.string.web_browser_unavailable)
+                }
+            }, contentDescription = stringResource(R.string.web_open_in_browser), iconSize = 18.dp, tint = c.labelPrimary,
+                enabled = if (popup == null) pageHasUrl else popupHasUrl)
             IconBtn(R.drawable.dsw_close_outline, close, contentDescription = stringResource(R.string.close), iconSize = 18.dp, tint = c.labelPrimary)
         }
         Box(Modifier.fillMaxWidth().height(2.dp)) {
@@ -131,13 +193,21 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) {
         }
         HDivider()
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(page) {
+            if (initialUrl != null) {
                 AndroidView(
                     factory = { ctx ->
-                        platformWebView(ctx, page, c.bgBase.toArgb(), account,
+                        val hooks = WebHooks(
                             onProgress = { progress = it }, onTitle = { pageTitle = it }, onFailed = { failed = it }, onHistory = { canGoBack = it },
-                            onGone = { web = null; popup = null; close() }, onPopup = { popup = it }, onBlocked = { if (page.signIn) blocked = true },
-                        ).also { web = it; it.loadUrl(page.url) }
+                            onGone = { web = null; popup = null; close() }, onPopup = { popup = it; popupHasUrl = false; pending = null; failed = false },
+                            onUrl = { view, url ->
+                                val valid = SignInRouting.webUrl(url) != null
+                                if (view === web) pageHasUrl = valid else if (view === popup) popupHasUrl = valid
+                            },
+                            onBlocked = { if (page.signIn) blocked = true },
+                            onExternal = { if (pending == null && it.view === (popup ?: web)) pending = it },
+                            onUnavailable = ::unavailable,
+                        )
+                        WebView(ctx).also { setUp(it, page, c.bgBase.toArgb(), account, hooks, main = true); web = it; it.loadUrl(initialUrl) }
                     },
                     modifier = Modifier.fillMaxSize(),
                     onRelease = { w ->
@@ -154,10 +224,10 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) {
                     AndroidView(factory = { p }, modifier = Modifier.fillMaxSize(), onRelease = { w -> w.stopLoading(); w.destroy() })
                 }
             }
-            if (failed) Column(Modifier.fillMaxSize().background(c.bgBase).padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            if (failed || initialUrl == null) Column(Modifier.fillMaxSize().background(c.bgBase).padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(stringResource(R.string.web_load_failed), style = DshType.s14, color = c.labelSecondary, textAlign = TextAlign.Center)
-                DButton(stringResource(R.string.retry), { failed = false; (popup ?: web)?.reload() }, variant = BtnVariant.Outline)
+                Text(stringResource(if (initialUrl == null) R.string.web_invalid_link else R.string.web_load_failed), style = DshType.s14, color = c.labelSecondary, textAlign = TextAlign.Center)
+                DButton(stringResource(R.string.retry), { failed = false; (popup ?: web)?.reload() }, variant = BtnVariant.Outline, enabled = initialUrl != null)
             }
             if (blocked) Column(Modifier.fillMaxSize().background(c.bgBase).padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally) {
@@ -169,67 +239,66 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) {
                     when { popup != null -> popup = null; web?.canGoBack() == true -> web?.goBack() }
                 }, variant = BtnVariant.Outline)
             }
+            // The dsh toast (as AccountToastHost), over the bottom of the page.
+            Box(Modifier.fillMaxSize().padding(bottom = 24.dp), contentAlignment = Alignment.BottomCenter) {
+                androidx.compose.animation.AnimatedVisibility(notice != null, enter = fadeIn(), exit = fadeOut()) {
+                    var shown by remember { mutableIntStateOf(R.string.web_app_unavailable) }
+                    notice?.let { shown = it.text }  // kept while fading out
+                    Text(stringResource(shown),
+                        Modifier.padding(horizontal = 24.dp).widthIn(max = 420.dp).clip(Radius.md).background(c.toastBg).padding(horizontal = 16.dp, vertical = 10.dp),
+                        style = DshType.s14, color = Color.White)
+                }
+            }
         }
         if (page.signIn) {
             HDivider()
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.web_use_browser_hint), style = DshType.xs13, color = c.labelTertiary)
-                Text(stringResource(R.string.web_use_browser), Modifier.clip(Radius.sm).clickable { account.signInWithBrowser() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                Text(stringResource(R.string.web_use_browser), Modifier.clip(Radius.sm).clickable(enabled = initialUrl != null) { account.signInWithBrowser() }.padding(horizontal = 4.dp, vertical = 2.dp),
                     style = DshType.xs13, color = c.link)
             }
         }
     }
 }
 
+/** A notice over the page; a new instance each time, so the same text shows (and times out) again. */
+private class Notice(@StringRes val text: Int)
+
+private data class AppLink(val view: WebView, val intent: Intent, val fallback: String?, val emptyPopup: Boolean)
+
 private const val TAG = "PlatformWeb"
 
-@SuppressLint("SetJavaScriptEnabled")
-private fun platformWebView(
-    context: Context,
-    page: PlatformPage,
-    background: Int,
-    account: AccountRepository,
-    onProgress: (Int) -> Unit,
-    onTitle: (String?) -> Unit,
-    onFailed: (Boolean) -> Unit,
-    onHistory: (canGoBack: Boolean) -> Unit,
-    onGone: () -> Unit,
-    onPopup: (WebView?) -> Unit,
-    onBlocked: () -> Unit,
-): WebView = WebView(context).apply {
-    setUp(this, page, background, account, onProgress, onTitle, onFailed, onHistory, onGone, onPopup, onBlocked, main = true)
-}
+/** What the WebViews (the page's and its popups') report to the screen. */
+private class WebHooks(
+    val onProgress: (Int) -> Unit,
+    val onTitle: (String?) -> Unit,
+    val onFailed: (Boolean) -> Unit,
+    val onHistory: (canGoBack: Boolean) -> Unit,
+    val onGone: () -> Unit,
+    val onPopup: (WebView?) -> Unit,
+    val onUrl: (WebView, String?) -> Unit,
+    val onBlocked: () -> Unit,
+    val onExternal: (AppLink) -> Unit,
+    val onUnavailable: () -> Unit,
+)
 
 /** Settings and clients of the page's WebView and of its popups (the same session and routing). */
 @SuppressLint("SetJavaScriptEnabled")
-private fun setUp(
-    web: WebView,
-    page: PlatformPage,
-    background: Int,
-    account: AccountRepository,
-    onProgress: (Int) -> Unit,
-    onTitle: (String?) -> Unit,
-    onFailed: (Boolean) -> Unit,
-    onHistory: (canGoBack: Boolean) -> Unit,
-    onGone: () -> Unit,
-    onPopup: (WebView?) -> Unit,
-    onBlocked: () -> Unit,
-    main: Boolean,
-): Unit = with(web) {
-    val context = web.context
+private fun setUp(web: WebView, page: PlatformPage, background: Int, account: AccountRepository, hooks: WebHooks, main: Boolean): Unit = with(web) {
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     setBackgroundColor(background)
     with(settings) {
-        // What a sign-in provider's pages need in a WebView: JavaScript, DOM storage, popups
-        // (multiple windows; scripted window.open on the sign-in page, where providers open their
-        // popup after an async step), and cookies incl. third-party ones (below).
+        // What sign-in providers' and payment cashiers' pages need in a WebView: JavaScript, DOM
+        // storage, popups (multiple windows, scripted window.open too: providers and cashiers open
+        // theirs after an async step, when the tap's user gesture has expired), and cookies incl.
+        // third-party ones (below).
         javaScriptEnabled = true
         domStorageEnabled = true
         allowFileAccess = false
         allowContentAccess = false
         @Suppress("DEPRECATION") run { allowFileAccessFromFileURLs = false; allowUniversalAccessFromFileURLs = false }
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        javaScriptCanOpenWindowsAutomatically = page.signIn
+        javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(true)
         setSupportZoom(false)
         // The mobile Chrome UA minus the WebView markers ("; wv", "Version/4.0"): Platform's login
@@ -238,37 +307,62 @@ private fun setUp(
     }
     CookieManager.getInstance().let { it.setAcceptCookie(true); it.setAcceptThirdPartyCookies(web, true) }
 
+    // A popup that has not shown a web page yet: one opened only to launch an app closes again.
+    var showedWeb = false
+
     /** true = handled here (the WebView must not load it). */
-    fun route(view: WebView, uri: Uri): Boolean {
-        if (page.signIn && SignInRouting.embeddedBlocked(uri.toString())) onBlocked()
-        return when (SignInRouting.route(uri)) {
-            WebNav.Load -> false
-            WebNav.Returned -> { account.onSignInReturned(); true }
-            WebNav.IntentUrl -> { openIntentUrl(view, uri.toString()); true }
-            WebNav.Outside -> { openOutside(context, Intent(Intent.ACTION_VIEW, uri)); true }
-            WebNav.Drop -> true
+    fun route(view: WebView, uri: Uri, mainFrame: Boolean): Boolean {
+        if (page.signIn && mainFrame && SignInRouting.embeddedBlocked(uri.toString())) hooks.onBlocked()
+        when (val nav = SignInRouting.route(uri, page.signIn, mainFrame)) {
+            WebNav.Load -> return false
+            WebNav.Returned -> account.onSignInReturned()
+            WebNav.IntentUrl, WebNav.Outside -> {
+                val intent = SignInRouting.externalIntent(uri)
+                if (intent != null) {
+                    val fallback = if (nav == WebNav.IntentUrl) SignInRouting.intentFallback(uri.toString(), mainFrame) else null
+                    hooks.onExternal(AppLink(view, intent, fallback, !main && !showedWeb))
+                    return true
+                }
+                hooks.onUnavailable()
+            }
+            WebNav.Drop -> Unit
         }
+        if (!main && !showedWeb && mainFrame) view.post { hooks.onPopup(null) }
+        return true
     }
 
     webViewClient = object : WebViewClient() {
+        // Every frame: an iframe's app link (alipays://, weixin://, intent:…) leaves like a page's;
+        // its http(s) loads stay (route → Load).
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-            request.isForMainFrame && route(view, request.url)
+            route(view, request.url, request.isForMainFrame)
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-            onFailed(false)
-            if (page.signIn && SignInRouting.embeddedBlocked(url)) onBlocked()
+            hooks.onFailed(false)
+            hooks.onUrl(view, url)
+            if (SignInRouting.webUrl(url) != null) showedWeb = true
+            if (page.signIn && SignInRouting.embeddedBlocked(url)) hooks.onBlocked()
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
             // Google's refusal page does not always say so in its URL: read the page text.
             if (!page.signIn || !SignInRouting.isGoogleAccounts(url?.let(Uri::parse)?.host)) return
-            view.evaluateJavascript(BODY_TEXT) { text -> if (SignInRouting.blockedPageText(text)) onBlocked() }
+            view.evaluateJavascript(BODY_TEXT) { text -> if (SignInRouting.blockedPageText(text)) hooks.onBlocked() }
         }
 
-        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { if (main) onHistory(view.canGoBack()) }
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            hooks.onUrl(view, url)
+            if (main) hooks.onHistory(view.canGoBack())
+        }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) { Log.i(TAG, "load failed: ${error.errorCode} ${error.description}"); onFailed(true) }
+            // An app link that reached the loader anyway (a navigation the WebView did not offer to
+            // shouldOverrideUrlLoading, e.g. a new window's first one on some versions): route it now.
+            if (error.errorCode == WebViewClient.ERROR_UNSUPPORTED_SCHEME && route(view, request.url, request.isForMainFrame)) {
+                if (request.isForMainFrame && view.canGoBack()) view.goBack()
+                return
+            }
+            if (request.isForMainFrame) { Log.i(TAG, "load failed: ${error.errorCode}"); hooks.onFailed(true) }
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
@@ -276,59 +370,46 @@ private fun setUp(
             // the browser is the way out.
             if (page.signIn && request.isForMainFrame && response.statusCode >= 400 && SignInRouting.isGoogleAccounts(request.url.host)) {
                 Log.i(TAG, "Google answered ${response.statusCode} on ${request.url.path}")
-                onBlocked()
+                hooks.onBlocked()
             }
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             Log.w(TAG, "renderer gone (crash=${detail.didCrash()})")
-            onGone()
+            hooks.onGone()
             return true
         }
     }
     webChromeClient = object : WebChromeClient() {
-        override fun onProgressChanged(view: WebView, newProgress: Int) = onProgress(newProgress)
-        override fun onReceivedTitle(view: WebView, title: String?) { if (main) onTitle(title) }
+        override fun onProgressChanged(view: WebView, newProgress: Int) = hooks.onProgress(newProgress)
+        override fun onReceivedTitle(view: WebView, title: String?) { if (main) hooks.onTitle(title) }
 
         /**
-         * target=_blank / window.open: a child WebView over the page, in the same session and with
-         * the same routing (a sign-in provider's popup reports back to its opener).
+         * target=_blank / window.open, with or without a live user gesture: a child WebView over the
+         * page, in the same session and with the same routing (a sign-in provider's popup reports
+         * back to its opener). Its first URL is routed like any navigation; a window opened only to
+         * launch an app (window.open('alipays://…')) closes again.
          */
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            if (!isUserGesture && !page.signIn) return false
             val child = WebView(view.context)
-            setUp(child, page, background, account, onProgress, onTitle, onFailed, onHistory, onGone, onPopup, onBlocked, main = false)
+            setUp(child, page, background, account, hooks, main = false)
             (resultMsg.obj as WebView.WebViewTransport).webView = child
             resultMsg.sendToTarget()
-            onPopup(child)
+            hooks.onPopup(child)
             return true
         }
 
-        override fun onCloseWindow(window: WebView) { if (!main) onPopup(null) }
+        override fun onCloseWindow(window: WebView) { if (!main) hooks.onPopup(null) }
     }
 }
 
 private const val BODY_TEXT = "(function(){return document.body?document.body.innerText.slice(0,4000):''})()"
 
-/**
- * `intent:` URLs for other apps (the completion page's app link is [WebNav.Returned]): started as a
- * browsable intent with no explicit component; with no app for it, its `S.browser_fallback_url`
- * loads here, in the same session.
- */
-private fun openIntentUrl(view: WebView, url: String) {
-    val intent = runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return
-    intent.component = null
-    intent.selector = null
-    if (!openOutside(view.context, intent)) intent.getStringExtra("browser_fallback_url")
-        ?.takeIf { SignInRouting.route(Uri.parse(it)) == WebNav.Load && it.startsWith("http", ignoreCase = true) }
-        ?.let { view.post { runCatching { view.loadUrl(it) } } }
-}
-
 private fun openOutside(context: Context, intent: Intent): Boolean = try {
-    context.startActivity(intent.addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    context.startActivity(intent)
     true
 } catch (e: ActivityNotFoundException) {
-    Log.i(TAG, "no handler for ${intent.data?.scheme}: ${e.message}"); false
+    false
 } catch (e: SecurityException) {
-    Log.i(TAG, "not allowed: ${e.message}"); false
+    false
 }

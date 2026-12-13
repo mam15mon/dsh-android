@@ -1,0 +1,9 @@
+<resources>
+    <string name="web_open_in_browser">Open in browser</string>
+    <string name="web_app_unavailable">Couldn\'t open the app for this link; it may not be installed. You can also open this page in your browser with the globe icon at the top right.</string>
+    <string name="web_app_unavailable_short">Couldn\'t open the app for this link; it may not be installed.</string>
+    <string name="web_browser_unavailable">No browser available.</string>
+    <string name="web_confirm_external">This page wants to open an app (%1$s). Review and confirm any payment in that app.</string>
+    <string name="web_confirm_store">App unavailable. View %1$s in the app store?</string>
+    <string name="web_invalid_link">Missing or invalid link</string>
+</resources>
