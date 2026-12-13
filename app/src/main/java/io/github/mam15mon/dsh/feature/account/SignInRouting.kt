@@ -37,9 +37,15 @@ internal object SignInRouting {
 
     fun route(uri: Uri, signIn: Boolean, mainFrame: Boolean): WebNav {
         val intent = uri.scheme.equals("intent", ignoreCase = true)
-        val target = if (intent) parseIntent(uri.toString())?.data ?: return WebNav.Drop else uri
+        val parsed = if (intent) parseIntent(uri.toString()) ?: return WebNav.Drop else null
+        val target = if (intent) parsed?.data ?: return WebNav.Drop else uri
         return when (target.scheme?.lowercase()) {
-            "http", "https", "about", "data", "blob", "javascript" -> if (intent) WebNav.Drop else WebNav.Load
+            "http", "https" -> when {
+                !intent -> WebNav.Load
+                !signIn && !parsed?.`package`.isNullOrBlank() && !target.host.isNullOrBlank() -> WebNav.IntentUrl
+                else -> WebNav.Drop
+            }
+            "about", "data", "blob", "javascript" -> if (intent) WebNav.Drop else WebNav.Load
             null, "file", "content", "android.resource", "intent" -> WebNav.Drop
             APP_SCHEME -> if (signIn && mainFrame && isCallback(target)) WebNav.Returned else WebNav.Drop
             else -> if (intent) WebNav.IntentUrl else WebNav.Outside
@@ -57,7 +63,7 @@ internal object SignInRouting {
             WebNav.IntentUrl -> parseIntent(uri.toString()) ?: return null
             else -> return null
         }
-        return Intent(Intent.ACTION_VIEW, parsed?.data ?: uri)
+        return Intent(Intent.ACTION_VIEW, (parsed?.data ?: uri).normalizeScheme())
             .setPackage(parsed?.`package`)
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
