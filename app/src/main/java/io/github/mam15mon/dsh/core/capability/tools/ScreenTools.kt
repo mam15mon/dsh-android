@@ -148,8 +148,8 @@ class ScreenTools @Inject constructor(
     private suspend fun after(
         call: CallContext, t: ScreenTarget, args: JsonObject, name: String, before: Frame, done: String, watch: AgentScreen.Watch? = null,
     ): ToolResult {
-        val info = info(t)
         return try {
+            val info = info(t)
             var spill: String? = null
             val (frame, stable) = settledFrame(name) {
                 if (watch != null) spill = agent.pullBack(call.sessionId, watch)
@@ -170,7 +170,8 @@ class ScreenTools @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            ToolResult.error("verification_failed", "${info.action(null, true, null, null)}\nAction sent; read screen before continuing")
+            val receipt = ScreenInfo(t.displayId, null, null).action(null, true, null, null)
+            ToolResult.error("verification_failed", "$receipt\nAction sent; read screen before continuing")
         }
     }
 
