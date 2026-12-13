@@ -46,7 +46,9 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
     suspend fun invoke(name: String, args: JsonObject, call: CallContext, display: Int): ToolResult =
         invokeDetailed(name, args, call, display).toolResult
 
-    internal suspend fun invokeDetailed(name: String, args: JsonObject, call: CallContext, display: Int): PrivilegedResult {
+    internal suspend fun invokeDetailed(
+        name: String, args: JsonObject, call: CallContext, display: Int, canWrite: () -> Boolean = { true },
+    ): PrivilegedResult {
         if (name == "screen_capture") {
             val bitmap = capture(display)
             val toolResult = try { val image = Images.encode(bitmap)
@@ -97,6 +99,8 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
                 params.put("x", line.x).put("y", line.y)
             }
         }
+        if (!canWrite()) return PrivilegedResult(ToolResult.error("screen_changed", "Display unavailable or taken over")
+            .prependText(info.action(before, false, null, null).toString()), before.packageName)
         val sent = rpc(name, params)
         if (!sent.getBoolean("ok")) {
             val acknowledged = if (sent.isNull("action_sent")) null else sent.getBoolean("action_sent")
@@ -105,7 +109,9 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         }
         return try {
             val (after, stable) = settledFrame(name, ::read)
-            val result = state.result(request, info, after, recognize(after), before, sent.getString("text"), stable)
+            val title = sent.getString("text") + if (after.packageName != null && after.packageName != before.packageName)
+                "\nEffect: switched to ${after.packageName} (${after.packageName})." else ""
+            val result = state.result(request, info, after, recognize(after), before, title, stable)
             PrivilegedResult(result, after.packageName)
         } catch (e: CancellationException) {
             throw e

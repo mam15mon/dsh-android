@@ -5,7 +5,6 @@ import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
-import android.os.Bundle
 import android.os.DeadObjectException
 import android.os.HandlerThread
 import android.os.Looper
@@ -17,6 +16,9 @@ import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
 import io.github.mam15mon.dsh.core.capability.matches
+import io.github.mam15mon.dsh.core.capability.withNodeContent
+import io.github.mam15mon.dsh.core.capability.actualText
+import io.github.mam15mon.dsh.core.capability.setOnce
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import java.util.zip.GZIPOutputStream
@@ -81,8 +83,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
             }
             nodes += n
             elements += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", text, desc,
-                n.viewIdResourceName?.substringAfter(":id/"), bounds.centerX(), bounds.centerY(), depth, flags, n.isEditable, system,
-                listOf(bounds.left, bounds.top, bounds.right, bounds.bottom), n.isPassword, n.windowId)
+                n.viewIdResourceName?.substringAfter(":id/"), bounds.centerX(), bounds.centerY(), depth, flags, n.isEditable, system).withNodeContent(n, bounds)
         }
         for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1, system, nodes, elements) }
     }
@@ -183,13 +184,16 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                             val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
                             check(node != null && node.isEditable && node.matches(before.frame.elements[before.nodes.indexOf(node)])) { "No editable field is focused; tap the field first" }
                             val text = args.getString("text")
-                            val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
+                            require(!args.optBoolean("append") || !node.isPassword) { "Cannot append to a hidden value" }
+                            require(!args.optBoolean("submit") || node.isFocused) { "Focus the field before submitting" }
+                            val value = if (args.optBoolean("append")) node.actualText().orEmpty() + text else text
                             sent = null
-                            check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-                            })) { "Text entry was not acknowledged; verify before retrying" }
+                            check(node.setOnce(value)) { "Input not acknowledged; verify before continuing" }
                             sent = true
-                            if (args.optBoolean("submit")) command("input -d $display keyevent 66")
+                            if (args.optBoolean("submit")) {
+                                check(node.refresh() && node.isFocused && node.actualText() == value) { "Input sent; submission withheld" }
+                                command("input -d $display keyevent 66")
+                            }
                         }
                         "screen_key" -> {
                             val key = args.getString("key")

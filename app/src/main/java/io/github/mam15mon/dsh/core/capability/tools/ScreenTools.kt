@@ -82,9 +82,7 @@ class ScreenTools @Inject constructor(
         val elements = snap.elements.mapIndexed { i, e ->
             val node = snap.nodes[i]
             val b = Rect().also(node::getBoundsInScreen)
-            val secret = node.isPassword
-            e.copy(text = e.text.takeUnless { secret }, desc = e.desc.takeUnless { secret }, sensitive = secret,
-                bounds = listOf(b.left, b.top, b.right, b.bottom), windowId = node.windowId)
+            e.withNodeContent(node, b)
         }
         return Read(snap, view(call, d).ids.assign(snap.packageName, elements))
     }
@@ -325,12 +323,15 @@ class ScreenTools @Inject constructor(
         abstract suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult
 
         override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+            val initial = agent.current(call.sessionId)
             val t = agent.target(call.sessionId, args.optStr("screen"))
             val action = risk == Risk.write || name == "screen_wait"
             val tree = name == "screen_read" && args.str("return_mode") == "tree"
             val result = try {
                 if (action || name == "screen_read") ScreenRequest(name, args)
-                dispatch(args, call, t, tree)
+                if (!screenBound(args.optStr("screen"), initial, t, agent.current(call.sessionId)))
+                    ToolResult.error("screen_changed", "Requested display no longer available")
+                else dispatch(args, call, t, tree)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: InvalidArgsException) {
@@ -344,7 +345,7 @@ class ScreenTools @Inject constructor(
             if (tree && result.ok && text?.startsWith("{") != true)
                 return ToolResult.error("screen_unavailable", text ?: "Tree unavailable")
             if (action && text?.startsWith("{\"action_sent\":") != true) {
-                val sent = if (result.errorCode in listOf("invalid_args", "agent_display_off", "user_took_over", "no_focus")) false else null
+                val sent = if (result.errorCode in listOf("invalid_args", "screen_changed", "agent_display_off", "user_took_over", "no_focus")) false else null
                 return result.prependText(ScreenInfo(t.displayId, null, null).action(null, sent, null, null).toString())
             }
             return result
@@ -359,7 +360,9 @@ class ScreenTools @Inject constructor(
                 if (t.agent && name in setOf("screen_read", "screen_capture") && agent.showsProtected(t.displayId))
                     return protectedScreen(call, t, name)
                 val watch = if (t.agent && risk == Risk.write) agent.watch(call.sessionId) else null
-                val pr = privileged.invokeDetailed(name, args, call, t.displayId)
+                val pr = privileged.invokeDetailed(name, args, call, t.displayId) {
+                    !t.agent || agent.current(call.sessionId) == t.displayId && !agent.userTookOver(call.sessionId)
+                }
                 var result = pr.toolResult
                 if (t.agent && risk == Risk.write) {
                     val spill = agent.pullBack(call.sessionId, watch)
@@ -508,7 +511,7 @@ class ScreenTools @Inject constructor(
                 }
                 val watch = if (t.agent) agent.watch(call.sessionId) else null
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (t.agent && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over", "User took over")
+                if (t.agent && (agent.current(call.sessionId) != d || agent.userTookOver(call.sessionId))) return ToolResult.error("user_took_over", "User took over")
                 val c = hit.node?.let(::clickable)
                 val tapped = if (c != null && (!long || c.isLongClickable)) {
                     c.performAction(if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK)
@@ -549,6 +552,21 @@ class ScreenTools @Inject constructor(
                         "Tap the field first (screen_tap), or pass its id as node, then call screen_type again.")
                 val target = hit?.node ?: focused
                 val before = target?.takeUnless { it.isPassword }?.let { TextInput.shownText(it) }
+                if (hit != null) {
+                    val field = hit.node ?: throw InvalidArgsException("Missing editable field")
+                    if (append && field.isPassword) throw InvalidArgsException("Cannot append to a hidden value")
+                    if (args.bool("submit") == true && !field.isFocused) return ToolResult.error("no_focus", "Focus the field before submitting")
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (t.agent && (agent.current(call.sessionId) != d || agent.userTookOver(call.sessionId)))
+                        return ToolResult.error("user_took_over", "Display unavailable or taken over")
+                    val value = if (append) before.orEmpty() + text else text
+                    if (!field.setOnce(value)) return ToolResult.error("input_failed", "Input not acknowledged; verify before continuing")
+                    if (args.bool("submit") == true && (!field.refresh() || !field.isFocused || field.actualText() != value ||
+                            pressEnter(false, d, r) == null))
+                        return ToolResult.error("submit_failed", "Input sent; submission unconfirmed")
+                            .prependText(info(t).action(null, true, null, null).toString())
+                    return after(call, t, args, name, r.frame, "Input sent", if (t.agent) agent.watch(call.sessionId) else null)
+                }
                 val out = textInput.type(svc(), target, text, append, d)
                     ?: return ToolResult.error("input_failed", if (target == null) "No focused input field; tap the field first, then call screen_type again."
                         else "The field did not accept text by any method (set text, keyboard, Shizuku, paste). Tap the field and retry, or ask the user to type it.")

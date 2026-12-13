@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.capability
 
 import android.graphics.Rect
+import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
@@ -49,9 +50,9 @@ internal class ScreenRequest(val name: String, val args: JsonObject) {
         val editable = e.bool("editable")
         val label = e.str("text")
         if (elements.any { !it.sensitive && (id == null || it.resId == id) &&
-                (editable == null || it.editable == editable) && (label == null || it.containsText(label)) }) return true
+                (editable == null || it.editable == editable) && (label == null || it.text == label || it.desc == label) }) return true
         if (label != null && id == null && editable == null) {
-            if (ocr.lines.any { it.text.contains(label, true) }) return true
+            if (ocr.lines.any { it.text == label }) return true
             if (ocr.error != null) return null
         }
         return false
@@ -98,8 +99,7 @@ internal class ScreenState {
             throw InvalidArgsException("Ambiguous OCR node; call screen_read")
         val query = old?.text ?: text ?: throw InvalidArgsException("Missing text")
         val exact = fresh.filter { it.text == query }
-        val candidates = if (old == null && exact.isEmpty()) fresh.filter { it.text.contains(query, true) } else exact
-        return candidates.singleOrNull()?.takeIf {
+        return exact.singleOrNull()?.takeIf {
             old == null || kotlin.math.hypot((it.x - old.x).toDouble(), (it.y - old.y).toDouble()) <= 48
         } ?: throw InvalidArgsException("Text missing, moved or ambiguous; call screen_read")
     }
@@ -142,9 +142,10 @@ internal class ScreenState {
         shown = frame
         seenAt = System.nanoTime()
         val visible = request.visible(frame)
+        val expected = if (stable) request.matches(frame, ocr) else null
         val text = if (request.mode == "tree") buildJsonObject {
             info.metadata(frame).forEach { (k, v) -> put(k, v) }
-            put("truncated", visible.size > request.limit || ocr.lines.size > lines.size)
+            put("truncated", visible.size > request.limit || ocr.lines.size > lines.size || visible.any { frame.elements[it].truncated })
             putJsonArray("nodes") {
                 visible.take(request.limit).forEach { i ->
                     val e = frame.elements[i]
@@ -168,7 +169,6 @@ internal class ScreenState {
             if (request.read) {
                 appendLine("App: ${frame.packageName} · read #${frame.seq} · ${info.metadata(frame)}")
             } else {
-                val expected = if (stable) request.matches(frame, ocr) else null
                 appendLine(info.action(frame, !request.wait, changed, expected, before))
                 appendLine(done)
                 if (!stable) appendLine("Screen still moving; read again before acting.")
@@ -205,6 +205,12 @@ internal class ScreenState {
             changed == false -> ActionOutcome.NoEffect
             else -> null
         }
+        // ActionGuard appends notices to the last text block. Keep the first tree block parseable.
+        if (request.mode == "tree" && unchanged) return ToolResult(true,
+            listOf(Content.Text(text), Content.Text("Screen unchanged.")), outcome = outcome, screen = frame.fingerprint)
+        if (!request.read && "expect" in request.args && expected != true) {
+            return ToolResult.error("expect_unconfirmed", text).withOutcome(null, frame.fingerprint)
+        }
         return ToolResult.text(text).withOutcome(outcome, frame.fingerprint)
     }
 }
@@ -230,5 +236,25 @@ internal fun AccessibilityNodeInfo.matches(e: UiElement): Boolean {
         (className?.toString()?.substringAfterLast('.') ?: "View") != e.cls) return false
     val box = Rect().also(::getBoundsInScreen)
     return !box.isEmpty && listOf(box.left, box.top, box.right, box.bottom) == e.bounds &&
-        (e.sensitive || text?.toString()?.take(120) == e.text && contentDescription?.toString()?.take(120) == e.desc)
+        (e.sensitive || !e.truncated && actualText() == e.text && contentDescription?.toString() == e.desc)
 }
+
+internal fun AccessibilityNodeInfo.actualText(): String? =
+    if (isPassword) null else if (isEditable) TextInput.shownText(this) else text?.toString()
+
+internal fun UiElement.withNodeContent(node: AccessibilityNodeInfo, box: Rect): UiElement {
+    val raw = node.actualText()
+    val description = if (node.isPassword) null else node.contentDescription?.toString()
+    return copy(text = raw?.take(512), desc = description?.take(512), sensitive = node.isPassword,
+        bounds = listOf(box.left, box.top, box.right, box.bottom), windowId = node.windowId,
+        truncated = (raw?.length ?: 0) > 512 || (description?.length ?: 0) > 512)
+}
+
+internal fun AccessibilityNodeInfo.setOnce(value: String): Boolean =
+    performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+    })
+
+internal fun screenBound(requested: String?, initial: Int?, resolved: ScreenTarget, current: Int?): Boolean =
+    if (resolved.agent) requested != "main" && resolved.displayId == initial && initial == current
+    else requested != "agent" && (requested == "main" || initial == null && current == null)

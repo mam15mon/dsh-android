@@ -21,6 +21,7 @@ data class UiElement(
     val bounds: List<Int>? = null,
     val sensitive: Boolean = false,
     val windowId: Int? = null,
+    val truncated: Boolean = false,
 ) {
     /** What makes two reads' elements "the same": an edit field keeps its identity while its text changes. */
     @kotlinx.serialization.Transient
@@ -56,9 +57,8 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
 
     fun textIndex(text: String): Int? {
         val exact = elements.indices.filter { !elements[it].sensitive && (elements[it].text == text || elements[it].desc == text) }
-        val candidates = exact.ifEmpty { elements.indices.filter { elements[it].containsText(text) } }
-        if (candidates.size > 1) throw InvalidArgsException("Ambiguous text; use a current node id")
-        return candidates.singleOrNull()
+        if (exact.size > 1) throw InvalidArgsException("Ambiguous text; use a current node id")
+        return exact.singleOrNull()
     }
 
     private val index by lazy { ids.withIndex().associate { it.value to it.index } }
