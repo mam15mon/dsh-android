@@ -169,7 +169,7 @@ fun ChatStream(
             // Forking needs the conversation at rest (no turn running, no fork being made).
             val turnActions = actions?.takeIf { !live.running && !live.blocked && !live.reviewOnly }
             items(conv.turns, key = { it.key }) { turn ->
-                val isLast = turn === conv.turns.last()
+                val isLast = turn === conv.lastModelTurn
                 TurnView(turn, isLast, live, details, onInspect, onRetry, onOpenSettings, onContinue, compact,
                     actions?.let { a -> TurnActions(a, conv.turns, turn, enabled = turnActions != null) })
             }
@@ -212,7 +212,7 @@ private fun TurnView(
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             turn.user?.let { UserMessage(it, compact, null) }
             Spacer(Modifier.height(8.dp))
-            CommandResult(cmd, live = isLast && !live.blocked && !live.hasPendingRequest)
+            CommandResult(cmd, live = cmd.commandId in live.activeCommandIds && !live.blocked && !live.hasPendingRequest)
         }
         return
     }
@@ -269,7 +269,7 @@ private fun ProcessBlocks(turnKey: String, blocks: List<Block>, live: Boolean, s
 
 /**
  * What a plugin's "/" command answered (#100): its text as the plugin wrote it (lists, usage lines), or how it
- * stands. [live]: only the newest entry outside a pause or user wait shows a running indicator.
+ * stands. [live] comes from the current engine, never the position in the log.
  */
 @Composable
 private fun CommandResult(b: Block.Command, live: Boolean) {

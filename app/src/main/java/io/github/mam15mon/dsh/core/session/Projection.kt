@@ -342,7 +342,8 @@ object Projector {
         var context = 0L
         var total = Usage()
         var cwd: String? = null
-        fun open(): TurnB? = turns.lastOrNull()?.takeIf { it.end == null && it.blocks.singleOrNull() !is Block.Command }
+        fun lastModelTurn() = turns.lastOrNull { it.blocks.singleOrNull() !is Block.Command }
+        fun open(): TurnB? = lastModelTurn()?.takeIf { it.end == null }
         var interrupted = false
         fun close(t: TurnB, time: Long, status: TurnStatus) {
             t.end = time; t.status = status
@@ -402,7 +403,7 @@ object Projector {
                     interrupted = false
                     val into = resumeInto
                     resumeInto = null
-                    if (into != null && turns.lastOrNull() === into) { resume(into, d.i("turn")); continue }
+                    if (into != null && lastModelTurn() === into) { resume(into, d.i("turn")); continue }
                     open()?.let { close(it, e.time, TurnStatus.Stopped) }
                     // Todo state is session-level in dsh (last write wins), so it carries across turns.
                     turns += TurnB("t${e.seq}", d.i("turn"), e.time)
@@ -424,7 +425,7 @@ object Projector {
                         if (prev != null && t != null && t !== prev && t.user == null && t.blocks.isEmpty() && turns.lastOrNull() === t) {
                             turns.removeAt(turns.lastIndex)
                             resume(prev, t.number)
-                        } else if (prev != null && turns.lastOrNull() === prev) resumeInto = prev
+                        } else if (prev != null && lastModelTurn() === prev) resumeInto = prev
                         continue
                     }
                     val msg = UserMsg(e.seq, e.time, textOf(content), countOf(content, "image"), countOf(content, "file"), d.s("id"),
@@ -531,9 +532,9 @@ object Projector {
                 "app/notice" -> {
                     // The failure it follows is not final: the turn stays open until the continuation (or a stop).
                     val kind = d.s("kind")
-                    if (kind == NETWORK_WAIT) turns.lastOrNull()?.takeIf { it.status == TurnStatus.Failed && it.blocks.singleOrNull() !is Block.Command }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null }
+                    if (kind == NETWORK_WAIT) lastModelTurn()?.takeIf { it.status == TurnStatus.Failed }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null }
                     // 继续 on an end card: the continuation is the rest of the same task.
-                    if (kind == USER_CONTINUE) turns.lastOrNull()?.takeIf { it.end != null && it.blocks.singleOrNull() !is Block.Command }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null; it.outcome = null }
+                    if (kind == USER_CONTINUE) lastModelTurn()?.takeIf { it.end != null }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null; it.outcome = null }
                     val t = current(e.time, e.seq)
                     t.blocks += Block.Notice("n${e.seq}", d.s("text") ?: "", kind)
                     if (kind in CONTINUATION_NOTICES) awaiting = t
