@@ -84,8 +84,8 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
         }
     }
 
-    private companion object {
-        const val SHADE_DELTA = 3
+    companion object {
+        private const val SHADE_DELTA = 3
     }
 }
 
