@@ -213,6 +213,9 @@ class RunWatchTest {
         assertEquals(p.copy(achieved = null), saved.batch)
         assertNull(ScreenProgress.parse("screen_batch", text.replace("verified", "observed"), true, 850)!!.lastSuccessAt)
         assertNull(ScreenProgress.parse("screen_batch", text.replace("agent", "main"))!!.displayId)
+        val read = """{"screen":"main","display_id":0,"package":"app","activity":"app.Cart"}"""
+        assertEquals("app.Cart", ScreenProgress.parse("screen_read", read)!!.page)
+        assertNull(ScreenProgress.parse("screen_read", read.replace("main", "agent"))!!.page)
         assertNull(ScreenProgress(1).percent)
         assertNull(ScreenProgress(3, 2).remaining)
         assertEquals(100, ScreenProgress(3, 3).percent)

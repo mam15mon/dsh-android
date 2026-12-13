@@ -10,6 +10,7 @@ import android.util.Base64
 import android.os.ParcelFileDescriptor
 import io.github.mam15mon.dsh.core.capability.*
 import io.github.mam15mon.dsh.core.capability.tools.Images
+import io.github.mam15mon.dsh.core.platform.IShellService
 import io.github.mam15mon.dsh.service.FloatingBallService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,7 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         val info = ScreenInfo(display, metrics.widthPixels.takeIf { it > 0 }, metrics.heightPixels.takeIf { it > 0 })
 
         // Reuse the binder that produced this frame. Metadata must never start a second service.
-        lateinit var source: io.github.mam15mon.dsh.core.platform.IShellService
+        lateinit var source: IShellService
         suspend fun tasks() = withContext(Dispatchers.IO) {
             runCatching { TaskRow.parse(source.tasks()) }.getOrDefault(emptyList())
         }

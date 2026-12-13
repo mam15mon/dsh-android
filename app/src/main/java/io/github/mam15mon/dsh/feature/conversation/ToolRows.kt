@@ -95,7 +95,8 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit, activ
     val info = remember(t.name) { ToolPresentation.info(t.name) }
     var open by rememberSaveable(t.key) { mutableStateOf(false) }
     val live = active && t.state == ToolState.Running
-    val summary = t.screen?.summary(context)?.takeIf { it.isNotBlank() } ?: when (t.state) {
+    val screenSummary = t.screen?.summary(context)?.takeIf { it.isNotBlank() }
+    val summary = screenSummary ?: when (t.state) {
         ToolState.Error -> t.error ?: ToolPresentation.summary(context, t)
         ToolState.Rejected -> stringResource(R.string.tool_rejected)
         ToolState.Stopped -> stringResource(R.string.tool_stopped)
@@ -119,8 +120,8 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit, activ
             })
         ExpandBody(open) {
             Column(Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (t.screen != null && !summary.isNullOrBlank())
-                    Text(summary, style = DshType.xs13, color = if (t.state == ToolState.Error) c.warnLabel else c.labelSecondary)
+                if (screenSummary != null)
+                    Text(screenSummary, style = DshType.xs13, color = if (t.state == ToolState.Error) c.warnLabel else c.labelSecondary)
                 ToolBody(t, info.body)
                 shots.forEach { Screenshot(it) }
                 InspectPill { onInspect(t.callId) }

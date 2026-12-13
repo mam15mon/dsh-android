@@ -297,10 +297,11 @@ data class Turn(
 ) {
     val screenProgress: ScreenProgress? get() {
         if (status != TurnStatus.Running) return null
-        val tools = blocks.asReversed().filterIsInstance<Block.Tool>().filter { it.name.startsWith("screen_") }
+        val tools = blocks.asReversed().asSequence().filterIsInstance<Block.Tool>().filter { it.name.startsWith("screen_") }
         val latest = tools.firstOrNull()?.screen ?: return null
         if (latest.lastSuccessAt != null || latest.displayId == null) return latest
-        val success = tools.takeWhile { it.screen?.displayId == latest.displayId }.firstNotNullOfOrNull { it.screen?.lastSuccessAt }
+        val success = tools.takeWhile { it.screen?.displayId == latest.displayId }
+            .firstNotNullOfOrNull { it.screen?.lastSuccessAt } ?: return latest
         return latest.copy(lastSuccessAt = success)
     }
 

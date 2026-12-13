@@ -98,8 +98,18 @@ data class ScreenProgress(
     val focusChanged: Boolean = false,
     val lastSuccessAt: Long? = null,
 ) {
-    val remaining: Int? get() = if (total != null && total > 0 && completed != null && completed in 0..total) total - completed else null
-    val percent: Int? get() = remaining?.let { (completed!!.toLong() * 100 / total!!).toInt() }
+    val remaining: Int?
+    val percent: Int?
+
+    init {
+        if (total != null && total > 0 && completed != null && completed in 0..total) {
+            remaining = total - completed
+            percent = (completed * 100L / total).toInt()
+        } else {
+            remaining = null
+            percent = null
+        }
+    }
 
     companion object {
         internal val actions = setOf("screen_tap", "screen_type", "screen_set_wheel", "screen_swipe", "screen_scroll", "screen_key")
@@ -140,6 +150,8 @@ data class ScreenProgress(
             val display = d?.i("display_id")?.takeIf { id ->
                 id >= 0 && d.s("screen") == (if (id == 0) "main" else "agent")
             }
+            val app = d?.s("package")?.takeIf(component::matches)
+            val page = if (display != null && app != null) d.s("activity")?.takeIf(component::matches) else null
             // A failed batch may contain a verified write. Its failure time is never that write's time.
             val success = when {
                 name in actions && !error && d?.get("action_sent") == JsonPrimitive(true) &&
@@ -147,13 +159,12 @@ data class ScreenProgress(
                 done != null && total != null && steps != null && steps.take(done).any {
                     it is JsonObject && it.s("status") in listOf("verified", "verified_after_read") &&
                         it["expected_result"] == JsonPrimitive(true)
-                } -> d?.l("last_success_at") ?: resultTime?.takeIf { stop == null && !error }
+                } -> d.l("last_success_at")
                 else -> null
             }
             return ScreenProgress(done?.takeUnless { invalidCounts }, total, stop,
                 last?.b("action_sent"), last?.b("expected_result"),
-                d?.s("package")?.takeIf(component::matches), d?.s("activity")?.takeIf(component::matches),
-                display, d?.get("focus_changed") == JsonPrimitive(true), success?.takeIf { it > 0 })
+                app, page, display, d?.get("focus_changed") == JsonPrimitive(true), success?.takeIf { it > 0 })
         }
     }
 }
