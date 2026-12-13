@@ -99,6 +99,10 @@ class RouteTracker {
         if (errorCode == "loop_guard" || text.contains(LOOP_STOP)) { t.failed = true; t.steps = null; return }
         if (errorCode == "user_took_over") { t.steps = null; return }
         SWITCHED.find(text)?.groupValues?.get(1)?.let { p -> if (p != t.pkg) { t.pkg = p; t.steps = null } }
+        if ("expect" in args && (!ok || !text.confirmedExpectation())) {
+            t.steps = null
+            return
+        }
         val steps = t.steps
         when (tool) {
             "app_launch" -> if (ok) {

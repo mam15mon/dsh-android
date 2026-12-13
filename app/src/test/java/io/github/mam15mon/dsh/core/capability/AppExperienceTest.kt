@@ -73,6 +73,10 @@ class AppExperienceTest {
             return r.route("s1") == null
         }
         assertTrue(broken { observe("s1", "screen_type", args("text" to "hello"), true, "Typed", ActionOutcome.Effective, null) })
+        assertTrue(broken {
+            observe("s1", "screen_tap", args("node" to "e1", "expect" to "goal"), true,
+                """{"expected_result":false}""" + "\nTapped [订单]", ActionOutcome.Effective, null)
+        })
         assertTrue(broken { tap(null, a = arrayOf("x" to "10", "y" to "20")) })
         assertTrue(broken { tap("收藏", a = arrayOf("node" to " ", "text" to "")) })
         assertTrue(broken { tap("收藏", a = arrayOf("node" to "e1", "kind" to "long")) })

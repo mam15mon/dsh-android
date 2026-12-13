@@ -1,0 +1,157 @@
+package io.github.mam15mon.dsh.core.capability
+
+import android.app.Application
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [36])
+class ScreenBatchIntegrationTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val quantity = """{"resource_id":"item_quantity","quantity":120,"operation_id":"cart"}"""
+    private val info = ScreenInfo(7, 1080, 2400)
+    private val state = ScreenState()
+    private var ids = StableIds()
+    private val input = AccessibilityNodeInfo().apply { isEditable = true; text = "1" }
+    private var focused = true
+    private var button = "加入"
+    private var ocr = Recognition()
+    private var delayed = false
+    private var revert = false
+    private var resolved = ScreenTarget(7, true)
+    private val approvals = mutableListOf<String>()
+    private var taps = 0
+
+    private fun frame(): Frame {
+        val field = UiElement("EditText", null, null, "item_quantity", 20, 20, editable = true,
+            flags = if (focused) listOf("focused") else emptyList()).withNodeContent(input, Rect(0, 0, 40, 40))
+        return ids.assign("shop", listOf(field, UiElement("Button", button, null, "status", 20, 60)))
+    }
+
+    // Recreate the executor on each request. Only the gate and the app's response are simulated.
+    private suspend fun runTool(reason: String, name: String = "screen_set_quantity", raw: String = quantity): JsonObject {
+        val executor = ScreenBatch(folder.root, { 7 }, { false }) { action, args, call, dispatch ->
+            val request = ScreenRequest(action, args)
+            if (!request.read && !request.wait) approvals += action
+            dispatch()
+            val before = frame()
+            when {
+                request.read -> {
+                    call.batchFrame = before
+                    state.result(request, info, before, ocr)
+                }
+                request.wait -> state.observe(request, info, ::frame, { ocr })
+                !screenBound(args.str("screen"), resolved.displayId, resolved, resolved.displayId, call.boundDisplayId) ->
+                    ToolResult.error("screen_changed", info.action(null, false, null, null).toString())
+                else -> {
+                    call.checkBatchFrame(before)
+                    if (action == "screen_type") {
+                        assertEquals(before.ids.first(), args.str("node"))
+                        assertEquals(false, args.bool("append"))
+                        assertEquals(false, args.bool("submit"))
+                        assertTrue(input.setOnce(args.reqStr("text")))
+                        if (!delayed) {
+                            input.isShowingHintText = false
+                            input.text = args.str("text")
+                        }
+                    } else {
+                        assertEquals("screen_tap", action)
+                        taps++
+                        button = "已加入购物车"
+                    }
+                    state.result(request, info, frame(), ocr, before).also {
+                        if (revert) { focused = false; input.text = "1" }
+                    }
+                }
+            }
+        }
+        val result = executor.tools.single { it.name == name }.invoke(
+            Json.parseToJsonElement(raw).jsonObject, CallContext("session", "outer", false))
+        val json = Json.parseToJsonElement((result.content.first() as Content.Text).text).jsonObject
+        assertEquals(reason, json.str("stopReason"))
+        assertEquals(reason in listOf("completed", "already_satisfied"), result.ok)
+        return json
+    }
+
+    @Test fun absolute120SurvivesTrackerRestartAndDoesNotSubmit() = runBlocking {
+        runTool("completed")
+        ids = StableIds()
+        runTool("already_satisfied")
+        runTool("already_satisfied", raw = quantity.replace("cart", "new"))
+        val action = shadowOf(input).performedActionsWithArgs.single()
+        assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action.first.toInt())
+        assertEquals("120", action.second.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE))
+        assertEquals(listOf("screen_type"), approvals)
+    }
+
+    @Test fun initial120NeedsNoApprovalOrWrite() = runBlocking {
+        input.text = "120"
+        runTool("already_satisfied")
+        assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun hintAndOcrAreNotInputAndLateEvidenceDoesNotWriteAgain() = runBlocking {
+        input.text = "120"
+        input.isShowingHintText = true
+        ocr = Recognition(listOf(OcrLine("120", 20, 20)))
+        delayed = true
+        val failed = runTool("expect_unconfirmed").getValue("steps").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), failed["action_sent"])
+        assertEquals(JsonPrimitive(false), failed["expected_result"])
+        runTool("unresolved_write")
+        input.isShowingHintText = false
+        val late = runTool("already_satisfied").getValue("steps").jsonArray.single().jsonObject
+        assertEquals(JsonNull, late["action_sent"])
+        assertEquals(listOf(AccessibilityNodeInfo.ACTION_SET_TEXT), shadowOf(input).performedActions)
+    }
+
+    @Test fun losingFocusAndRevertingCannotVerifyOrRepeatTheWrite() = runBlocking {
+        revert = true
+        runTool("state_changed")
+        runTool("unresolved_write")
+        assertEquals(1, shadowOf(input).performedActions.size)
+    }
+
+    @Test fun exactReadbackRejectsSuffixAndTruncatedTree() = runBlocking {
+        input.text = "1200"
+        delayed = true
+        runTool("verification_failed")
+        input.text = "120".padEnd(513, '0')
+        runTool("incomplete_tree")
+        assertEquals(1, shadowOf(input).performedActions.size)
+    }
+
+    @Test fun finalResolutionCannotMoveToMainOrAnotherAgentDisplay() = runBlocking {
+        for (target in listOf(ScreenTarget(0, false), ScreenTarget(9, true))) {
+            resolved = target
+            runTool("screen_changed")
+        }
+        assertEquals("1", input.text.toString())
+        assertEquals(0, taps)
+        assertEquals(2, approvals.size)
+    }
+
+    @Test fun actualReceiptsAndTreeAgreeOnOcrSubstringsAndNodeAttributes() = runBlocking {
+        val wait = """{"expect":{"text":"added"}}"""
+        val tap = """{"text":"加入","expect":{"text":"added"}}"""
+        ocr = Recognition(listOf(OcrLine("Already ADDED!", 20, 20)))
+        runTool("completed", "screen_wait_until", wait)
+        runTool("already_satisfied", "screen_find_and_tap", tap)
+        assertEquals(0, taps)
+        runTool("completed", "screen_find_and_tap",
+            """{"text":"加入","expect":{"text":"已加入","resource_id":"status","editable":false}}""")
+        runTool("already_satisfied", "screen_find_and_tap", """{"text":"加入","expect":{"text":"已加入"}}""")
+        runTool("target_missing", "screen_find_and_tap", """{"text":"加入","expect":{"text":"added","editable":false}}""")
+        assertEquals(1, taps)
+    }
+}

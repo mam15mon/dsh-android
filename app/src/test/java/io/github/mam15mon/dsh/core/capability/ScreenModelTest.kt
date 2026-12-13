@@ -147,4 +147,36 @@ class ScreenModelTest {
         listOf(null, "", "设置", "Posts", "Sender info", "这是一段很长的说明文字里提到了发送").forEach { assertFalse("$it", OutwardAction.matches(it)) }
         listOf("已关注", "取消关注", "查看3条回复", "查看全部评论", "发送验证码", "获取验证码").forEach { assertFalse(it, OutwardAction.matches(it)) }
     }
+
+    @Test fun expiredOrReplacedPageCannotReuseEvenAnIdenticalButton() {
+        var time = 0L
+        val ids = StableIds(now = { time })
+        val old = ids.assign("app", listOf(el("A"), el("B"), el("OK")))
+        val page = ids.assign("app", listOf(el("C"), el("D"), el("OK")))
+        assertNotEquals(old.pageVersion, page.pageVersion)
+        assertEquals(StableIds.Lookup.Gone, ids.resolve(old.ids.last(), page))
+        time += 31_000
+        val late = ids.assign("app", page.elements)
+        assertEquals(StableIds.Lookup.Gone, ids.resolve(page.ids.last(), late))
+        assertEquals(StableIds.Lookup.Gone, ids.resolve(page.ids.last(), page))
+    }
+
+    @Test fun duplicateAndRecycledRowsAreNotSafeRelocations() {
+        val ids = StableIds()
+        val button = el("Buy").copy(resId = "buy", desc = "first")
+        ids.assign("app", listOf(button))
+        val duplicate = ids.assign("app", listOf(button, button.copy(y = 110)))
+        assertEquals(StableIds.Lookup.Gone, ids.resolve("e1", duplicate))
+        val changed = ids.assign("app", listOf(button.copy(desc = "second")))
+        assertEquals(StableIds.Lookup.Gone, ids.resolve("e1", changed))
+    }
+
+    @Test fun focusAndMovementAreObservedEvenWithIdenticalText() {
+        val ids = StableIds()
+        val a = ids.assign("app", listOf(el("A", flags = listOf("focused")), el("B")))
+        val b = ids.assign("app", listOf(el("A"), el("B", flags = listOf("focused"))))
+        assertNotEquals(a.focused, b.focused)
+        assertFalse(a.sameLayout(b))
+        assertFalse(b.sameLayout(ids.assign("app", b.elements.map { it.copy(y = 130) })))
+    }
 }
