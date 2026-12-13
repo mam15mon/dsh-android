@@ -1,18 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import vm from 'node:vm'
 
 const source = readFileSync(join(process.env.DSH_STAGE_NM, '@deepseek-ai/dsh-attachment-local/lib/index.js'), 'utf8')
-const start = source.indexOf('async function syncDirectory(path) {')
-const end = source.indexOf('\n}\n', start) + 2
+const start = source.indexOf('function androidSystemDirectory(path) {')
+const end = source.indexOf('\n}\n', source.indexOf('async function ownedAncestor(home) {')) + 2
 assert.ok(start >= 0 && end > start)
 const syncSource = source.slice(start, end)
 
 function harness(platform, failure) {
   const calls = []
-  const sync = vm.runInNewContext(`(${syncSource})`, {
+  const { sync, ownedAncestor } = vm.runInNewContext(`${syncSource}\n({ sync: syncDirectory, ownedAncestor })`, {
+    dirname, stat: async () => ({ uid: 0 }),
     process: { platform, getuid: () => 0 },
     constants: { O_RDONLY: 0 },
     open: async path => {
@@ -23,13 +24,17 @@ function harness(platform, failure) {
       }
     },
   })
-  return { sync, calls }
+  return { sync, ownedAncestor, calls }
 }
 
 test('Root on Android never attempts fsync on system-owned ancestors', async () => {
-  const { sync, calls } = harness('android', Object.assign(new Error('unsupported system root'), { code: 'EINVAL' }))
+  const { sync, ownedAncestor, calls } = harness('android', Object.assign(new Error('unsupported system root'), { code: 'EINVAL' }))
   for (const path of ['/', '/data', '/data/data', '/data/user', '/data/user/0', '/data/user/10', '/data/user_de', '/data/user_de/0']) await sync(path)
   assert.deepEqual(calls, [])
+  for (const prefix of ['/data/data', '/data/user/0', '/data/user/10', '/data/user_de/0']) {
+    const app = join(prefix, 'com.dsh.android')
+    assert.equal(await ownedAncestor(join(app, 'files/dsh')), app)
+  }
 })
 
 test('App sandbox and attachment entries retain their durability checks', async () => {

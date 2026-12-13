@@ -179,6 +179,15 @@ an offset past its log (`LogSeqs`), never treating a seq as a cross-generation i
   `efforts: []` = no reasoning control. Works before `initialize`. The app sends it after every engine start for all
   enabled third-party models and stores the answer; the composer's 推理强度 section lists exactly these levels plus
   默认 (none when `efforts` is empty or the engine has not answered yet).
+- `android/models/list` → `{ providers: [{ id, name?, models: [{ id, name?, description?, inputModalities? }] }] }` (plugin-guard,
+  `engine-models.js`; #97): every provider route registered in dsh's `llm` service, in registration order, with what
+  its adapter lists now (`llm.listModels`, asked in parallel, 20 s per route; a route that cannot list answers
+  `models: []`). Includes the DeepSeek routes and the app's own providers; the app shows only the others (routes a
+  plugin registered with `registerAdapter` / `registerModelDiscovery`) as read-only sections after its own providers.
+  Asked after every engine start (not awaited) and whenever the model menu opens; the last answer is stored
+  (`Settings.engineCatalog`). For a route with no app provider entry the directory decides availability: listed =
+  available, route listed without the model = gone (the conversation falls back), no answer / `models: []` = unknown,
+  kept. Such a model is routed by `android/session/model` with no effort; it gets images unless its `inputModalities` omit `image`.
 - `session/prompt`, `session/resume`, `shutdown`. There is no per-session cancel: stopping a run stops the engine.
   `session/prompt` creates a session the process does not have open; one stored by an earlier engine process must be
   `session/resume`d first (the app does that once per generation for a conversation with logged engine events),
@@ -475,6 +484,42 @@ Notification: `workbuddy.changed {site, state}` when a sign-in attempt settles o
 (the app also polls `workbuddy/state` while a sign-in waits). Tests: `node --test js/test/workbuddy.test.mjs` (a fake
 gateway; no stage tree needed).
 
+### 2.9 Plugin "/" commands — `session/query` (patch 31) and `android/ext/commands` (#100)
+
+A third-party plugin registers human commands in dsh's command registry (`ctx.commands.register({ name, description,
+input?: { hint }, handler })`, e.g. dsh-rewind's `/rewind`). dsh's own composers run a typed `/name …` line through
+the registry instead of sending it to the model; the phone does the same.
+
+- **Listing.** `android/ext/commands` → `{ commands: [{ name, description, hint?, plugin }] }` (plugin-extensions): the
+  global registrations whose Loader row belongs to a third-party bundle (js patch 19 `commands.ownerOf`), so dsh's own
+  commands (`compact`, `plan`, `goal`, `permission`, `feedback`, `export`) are never listed. The same list is pushed as
+  `android.ext.commands { commands }` after every boot and whenever the registry changes (debounced 200 ms). The app
+  keeps the last one (`ExtensionsStore.commands`) and asks again when the composer's "/" list opens on a running engine.
+  The list shows them after the app's own commands as `/name` with description, input hint and plugin; picking one
+  writes `/name ` (with a space when it takes input) into the draft.
+- **Running.** A sent draft whose first word is `/name` of a listed command (dsh's `parseCommand`: lowercase
+  `[a-z][a-z0-9_-]*`, then the end or whitespace; a name the last list lacks is checked with the engine first, starting
+  it if needed) goes to `session/query { sessionId, contentBlocks }` at once — not queued behind a running turn, never
+  steered — after the conversation's preset, mode, model and pending working directory, as for a prompt. Stock dsh's
+  `session/query` routes only `compact` / `permission` / `plan` / `goal`; **patch 31** routes any definition that is not
+  first-party as typed (`/name` + its raw input). The answer is `{ kind: 'command', execution: { commandId, result:
+  { kind: 'success' | 'error', text? } } }`; a handler that throws is a JSON-RPC error (dsh still logs its
+  `command/done` error). Everything else — an unknown `/word`, a path like `/sdcard/a.txt`, any other text — stays a
+  `session/prompt`. SSH sessions keep their existing routing and do not use the phone's plugin command list.
+- **Log.** dsh appends log-only `command/run { commandId, name, args?, source }` and `command/done { commandId, kind,
+  text?, sourceEventSeq? }` (no turn; the model never sees them) and notifies `session.query.completed { sessionId,
+  commandId, finishReason, finalResponse }` (ignored by the app). The conversation shows each command as its own entry
+  — the line as typed, then 正在执行 / 已执行 / 执行失败 and the plugin's text verbatim — after the turn it was sent
+  during. A failure before the engine ran it (engine start, no model) is an app record `app/command { line, error }`
+  shown the same way.
+- **What a command changes** arrives as ordinary events. A rewind (dsh-rewind-plugin, dsh-purge-community, …)
+  appends an **empty** `user/message` or `assistant/message` whose `surfaceOp` is `{ op: 'replace', startSeq, endSeq }`:
+  the model no longer sees that range, and the conversation hides it (`Surface.removed`): the events from `startSeq`
+  (plus the `turn/start` / inbox entry that opened its turn) up to the marker, except later commands (the rewind's own
+  `command/run`). A replacement with content (a compaction summary, a pruned tool result) hides nothing. The app keeps
+  `startSeq` / `endSeq` in log seqs (shifted by the generation's `LogSeqs` offset). Usage of hidden replies still
+  counts. dsh-rewind 0.11.x (`{ op, start, end }`, `session.events`) predates dsh 0.2.2 and fails there with its own error.
+
 ## 3. Capability channel (`DSH_BRIDGE_FD`)
 
 A `socketpair(AF_UNIX, SOCK_STREAM)`; Node opens it with `new net.Socket({ fd })`. Newline-delimited JSON-RPC 2.0, both directions.
@@ -571,5 +616,9 @@ later, or send an SMS twice after a retry). The rules:
   through `llm-service-lite` instead (`@snnh/dsh-llm-service-lite` 0.2.1, MIT, vendored as built in
   `js/packages/llm-service-lite/`: one ~220 KB module + `eventsource-parser`, no vendor SDK), mounted dormant: no
   route until the user patch layer (§1.1) supplies providers.
+- Local Android shell and file mutations inherit the current session sandbox policy when `sandbox_permissions`
+  and `justification` are omitted. Patch 32 treats `workspace-write` as redundant only when the resolved mode is
+  already `danger-full-access`. It preserves the whole policy, command rules, tool approvals and Android permissions.
+  A real widening still requires the original validation and approval. Remote engines are unchanged.
 - Profile `android`: dsh-base minus web-app/HMR/office/voice/inspector/browser-use/ssh/experimental bundles; shell → `/system/bin/sh`; DeepSeek web search on.
-- `patches/`: platform `android` support (flock loader → `DSH_NATIVE_DIR`, require-builtin → `--expose-internals`), `bash -c` → `/system/bin/sh -c`, attachment hard-link → copy fallback, ripgrep path → `PATH`, android profile template, SDK approval/user-question backport, sharp wasm, SDK extension methods, SDK prompt time zone; sandbox chain: none on android (approval-only). node-pty is not patched (no terminal row is mounted; `libdsh_pty.so` is unused).
+- `patches/`: platform `android` support (flock loader → `DSH_NATIVE_DIR`, require-builtin → `--expose-internals`), `bash -c` → `/system/bin/sh -c`, attachment hard-link → copy fallback, ripgrep path → `PATH`, android profile template, SDK approval/user-question backport, sharp wasm, SDK extension methods, SDK prompt time zone, SDK plugin command routing (31); sandbox chain: none on android (approval-only). node-pty is not patched (no terminal row is mounted; `libdsh_pty.so` is unused).

@@ -217,6 +217,19 @@ export function apply(ctx) {
     return out
   }
 
+  /** Third-party bundles' "/" commands (global registrations): what the composer offers and sends through `session/query`. */
+  const pluginCommands = () => {
+    const out = []
+    try {
+      const reg = ctx.get('commands')
+      for (const c of reg?.list?.(undefined) ?? []) {
+        const plugin = rowOwners.get(reg.ownerOf?.(c.name)?.rowId)
+        if (plugin !== undefined) out.push({ name: c.name, description: c.description, ...c.input?.hint ? { hint: c.input.hint } : {}, plugin })
+      }
+    } catch {}
+    return out
+  }
+
   // ── list ───────────────────────────────────────────────────────────────────
   async function list() {
     const manager = await pm()
@@ -231,13 +244,7 @@ export function apply(ctx) {
     const names = [...new Set([...deps, ...selected.filter(isThirdParty), ...Object.keys(state.suspended)])].filter(isThirdParty)
     const tools = toolsByBundle()
     const commands = new Map()
-    try {
-      const reg = ctx.get('commands')
-      for (const c of reg?.list?.(undefined) ?? []) {
-        const b = rowOwners.get(reg.ownerOf?.(c.name)?.rowId)
-        if (b !== undefined) commands.set(b, [...commands.get(b) ?? [], c.name])
-      }
-    } catch {}
+    for (const c of pluginCommands()) commands.set(c.plugin, [...commands.get(c.plugin) ?? [], c.name])
     const skills = new Map()
     try {
       const { bundlesOwning } = await import('./boot.js')
@@ -763,6 +770,7 @@ export function apply(ctx) {
       const url = need(params, 'url')
       try { const entry = await (await market()).entry(url, need(params, 'name')); return { entry: entry ? withWebOnly(entry) : null } } catch (error) { return { error: marketError(error, url) } }
     },
+    'android/ext/commands': () => ({ commands: pluginCommands() }),
     // skills
     'android/ext/skills/list': async () => {
       const registry = ctx.get('skills')
@@ -809,7 +817,15 @@ export function apply(ctx) {
   }
 
   ctx.on('sdk-extensions/resolve', method => methods.get(method))
-  ctx.on('plugin-manager/changed', () => { void computeRowOwners() })
+  // The composer's "/" list follows plugin commands as they come and go (boot, a row toggled, a restart).
+  let commandsTimer
+  const commandsChanged = () => {
+    clearTimeout(commandsTimer)
+    commandsTimer = setTimeout(() => NOTIFY(ctx, 'android.ext.commands', { commands: pluginCommands() }), 200)
+  }
+  ctx.on('commands/change', commandsChanged)
+  ctx.effect(() => () => clearTimeout(commandsTimer), 'android-extensions: commands notice')
+  ctx.on('plugin-manager/changed', () => { void computeRowOwners().then(commandsChanged) })
 
   // A first boot creates the profile inside dsh's boot, after main.mjs prepared it.
   try { if (existsSync(join(p.profile, 'package.json'))) preparePnpmProject(p.profile, p) } catch {}
@@ -819,6 +835,7 @@ export function apply(ctx) {
     try { await ctx.loader.await?.() } catch {}
     await computeRowOwners().catch(() => {})
     try { ctx.emit('tools/change') } catch {}
+    commandsChanged()
     for (const nm of [...state.pendingRemoval]) {
       if (bundlesOf(readManifest(p)).includes(nm) || (profile.startedBundles ?? []).includes(nm)) continue
       await exclusive(() => removeNow(nm)).catch(error => log('warn', `deferred removal of ${nm} failed: ${error?.message ?? error}`))

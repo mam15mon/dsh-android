@@ -22,6 +22,61 @@ function fakeContext(services) {
   return { ctx, listeners }
 }
 
+test('dispatch checks the root after approval, including exempt writes, without reusing a permit', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-run-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = { session: { id: 'root' } }
+  const child = { session: { id: 'child', header: { parentSession: 'root' } } }
+  const agent = { session: { id: 'leaf', header: { parentSession: 'child' } } }
+  const signal = new AbortController().signal
+  const calls = []
+  let allowed = true
+  const { ctx, listeners } = fakeContext({
+    agents: { list: () => [root, child, agent] },
+    androidBridge: { request: async (method, params, options) => {
+      calls.push([method, params])
+      assert.equal(options.signal, signal)
+      assert.ok(options.timeoutMs > 0)
+      return { allowed }
+    } },
+    approval: { request: async () => { calls.push('approval'); allowed = false; return 'allowed-once' } },
+  })
+  apply(ctx, { ledgerPath: join(dir, 'budget.json') })
+  const pre = listeners.get('tools/pre-execute')[0]
+  const dispatch = listeners.get('tools/execute')[0]
+  const preset = listeners.get('sdk-extensions/resolve')[0]('android/session/permission')
+  const run = async (name, file = join(dir, 'a')) => {
+    const exec = { name, agent, signal, arguments: { file_path: file } }
+    assert.equal((await pre(exec, async () => ({ kind: 'allow' }))).kind, 'allow')
+    return dispatch(exec, () => calls.push(name))
+  }
+  const check = ['run/check', { sessionId: 'root' }]
+  preset({ sessionId: 'root', preset: 'workspace-write' })
+  await run('write')
+  allowed = false
+  await assert.rejects(run('edit'), /RUN_BLOCKED/)
+  preset({ sessionId: 'root', preset: 'danger-full-access' })
+  await assert.rejects(run('write'), /RUN_BLOCKED/)
+  allowed = true
+  await assert.rejects(run('write', '/outside/private.txt'), /RUN_BLOCKED/)
+  assert.deepEqual(calls, [check, 'write', check, check, 'approval', check])
+})
+
+test('a failed or invalid run check never dispatches, standalone execution still works', async () => {
+  const services = {}
+  const { ctx, listeners } = fakeContext(services)
+  apply(ctx)
+  const dispatch = listeners.get('tools/execute')[0]
+  let count = 0
+  const run = () => dispatch({ name: 'read', agent: { session: { id: 's' } } }, () => ++count)
+  await run()
+  services.androidBridge = { request: async () => ({ allowed: 'true' }) }
+  await assert.rejects(run(), /RUN_BLOCKED/)
+  services.androidBridge.request = async () => { throw new Error('bridge closed') }
+  await assert.rejects(run(), /bridge closed/)
+  assert.equal(count, 1)
+})
+
 test('ask-before-call turns an allowed plugin tool call into an approval request', async () => {
   process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'guard-ask-'))
   const requests = []

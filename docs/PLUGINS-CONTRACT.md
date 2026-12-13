@@ -181,6 +181,7 @@ errors; a JSON-RPC error means a bad request (missing parameter) or an engine bu
 | `android/ext/market/setIndexes` | `{urls}` → `{indexes}` (stored in extensions-state.json; default `https://cdn.jsdelivr.net/gh/jackwener/DSH-Android@main/plugins/index.json`; a stored former address `…/jackwener/DeepseekHarness-Android@main/…` is rewritten to it at boot and on set) |
 | `android/ext/market/search` | `{url, query?, offset?, limit?, refresh?, category?, sort?}` → dsh plugin-market `search` result (index format 1, entries annotated with install state and per-version compatibility), or `{error}` (`index-unreachable`, `index-invalid`, `unknown`). A GitHub-hosted index (jsDelivr `/gh/…`, raw.githubusercontent.com, github.com `raw`/`blob`) is read from the first of its equivalent sources that answers — cdn / fastly / gcore / testingcf.jsdelivr.net, raw.githubusercontent.com — started 2 s apart (at once after 6 s without headers; earlier ones keep running, the first answer wins; 25 s overall), the last working one first next time (`sourcePreferences` in extensions-state.json; `fetch-sources.js`, js patch 20) |
 | `android/ext/market/entry` | `{url, name}` → `{entry \| null}` or `{error}` as for search |
+| `android/ext/commands` | `{}` → `{commands: {name, description, hint?, plugin}[]}`: third-party bundles' "/" commands (also pushed as `android.ext.commands {commands}` after boot and on every registry change); run through `session/query` (ENGINE-CONTRACT §2.9) |
 | `android/ext/skills/list` | `{}` → `{skills: {name, description, source: 'imported'\|'plugin'\|'agents'\|'builtin'\|…, enabled, removable, scripts: string[], path?}[]}` |
 | `android/ext/skills/preview` | `{input}` (absolute .md / .zip / .skill / directory, any URL, GitHub repo / tree / blob / raw link, §5.1) → `{previewId, skills: {name, description, path, files, scripts, valid, problem?, exists}[]}` or `{error}` |
 | `android/ext/skills/import` | `{previewId, names, overwrite?}` → `{imported, skipped: {name, reason: 'invalid'\|'exists'}[]}` |
@@ -209,6 +210,7 @@ and local `.zip`/directories (repacked); local `.tgz`; `git+ssh:`, `git@…` →
 | `android.ext.progress` | `{requestId, phase: 'resolving'\|'installing'\|'checking'\|'applying', registry?, index?, total?}` |
 | `android.ext.changed` | `{}`: refresh the list |
 | `android.ext.notice` | `Notice` (§2), sent once dsh's tree is up; the same notices are in `ExtList.notices` for this boot |
+| `android.ext.commands` | `{commands}` as `android/ext/commands`: after boot and on every command registry change (200 ms debounce) |
 
 ## 5. Error codes
 

@@ -201,6 +201,12 @@ grep -q 'TRANSLATION_TEXT_LIMIT' "$NM/@deepseek-ai/dsh-experimental-translator/l
 grep -q 'js patch 19' "$NM/@deepseek-ai/dsh-tools/lib/index.js" && grep -q 'js patch 19' "$NM/@deepseek-ai/dsh-commands/lib/index.js" || die "tool/command owner patch (19) missing"
 grep -q 'js patch 20' "$NM/@deepseek-ai/dsh-plugin-market/lib/index.js" || die "plugin-market fetch hook patch (20) missing"
 grep -q 'js patch 21' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK prompt steer patch (21) missing"
+[[ -f "$NM/@dsh-android/plugin-guard/engine-models.js" ]] || die "engine model directory missing"
+grep -q 'ownedAncestor' "$NM/@deepseek-ai/dsh-attachment-local/lib/index.js" || die "attachment directory-sync patch (13) missing"
+grep -q 'js patch 31' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || die "SDK plugin-command query patch (31) missing"
+for tool in bash fs; do
+  grep -q 'js patch 32' "$NM/@deepseek-ai/dsh-tool-$tool/lib/index.js" || die "Android sandbox inheritance patch (32) missing for $tool"
+done
 PNPM_VERSION="$(node -p 'require(process.argv[1]).dependencies.pnpm' "$JS_DIR/engine/package.json")"
 have_pnpm="$(node "$NM/pnpm/bin/pnpm.mjs" --version 2>/dev/null || true)"
 [[ "$have_pnpm" == "$PNPM_VERSION" ]] || die "bundled pnpm does not run after pruning (got '$have_pnpm', want $PNPM_VERSION)"

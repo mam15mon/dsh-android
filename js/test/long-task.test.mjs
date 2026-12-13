@@ -118,6 +118,7 @@ before(async () => {
   engine.stderr.on('data', d => { stderr += d })
   bridge = rpcPeer(engine.stdio[3], engine.stdio[3], async (method, params) => {
     if (method === 'capability/list') return { tools: TOOLS }
+    if (method === 'run/check') return { allowed: true }
     if (method === 'capability/invoke') { sideEffects.push(params.args?.account); return { ok: true, content: [{ type: 'text', text: `Unfollowed ${params.args?.account}.` }] } }
     if (method === 'experience/turn') return { reflect: false }
     throw new Error(`unexpected ${method}`)

@@ -1,7 +1,7 @@
 # js/ — the engine package
 
-DeepSeek Harness (dsh) **0.2.1-rc.5**, installed unmodified from npm and customized only by a dsh bundle (profile
-`android`), three plugins, one vendored third-party LLM adapter and a few patches applied at build time. The app side of the interface is
+DeepSeek Harness (dsh) **0.2.2-rc.5**, installed unmodified from npm and customized only by a dsh bundle (profile
+`android`), plugins, one vendored third-party LLM adapter and a few patches applied at build time. The app side of the interface is
 [`../docs/ENGINE-CONTRACT.md`](../docs/ENGINE-CONTRACT.md).
 
 ## Layout
@@ -27,6 +27,7 @@ DeepSeek Harness (dsh) **0.2.1-rc.5**, installed unmodified from npm and customi
 | `test/workbuddy-compat.test.mjs` | upstream WorkBuddy request compatibility: bounded channel retries and per-site caching, schema/name conversion and streamed tool-name restoration, tool-result boundaries, preserved error details; no live accounts |
 | `test/provider-output-cap.test.mjs` | patch 28 end to end: a server that refuses `max_tokens` (OpenAI wording and a relay's own) is asked again with `max_completion_tokens` and remembered; one that knows only `max_tokens`, and an unrelated 400, are left alone; same `DSH_STAGE_NM` |
 | `test/workbuddy-engine.test.mjs` | plugin-workbuddy in the real engine on a built stage (`DSH_STAGE_NM`, ~2 s): the plugin mounts from the app's profile, `workbuddy/state` / `models` / `probe` / `sign-out` answer over the SDK channel, a signed-out probe is refused by the plugin itself |
+| `test/attachment-dir-sync.test.mjs` | patch 13 (#7, #99): saving an image fsyncs only the directories the app uid owns (never `/data`, `/`), skips one it cannot open, tolerates a filesystem without directory fsync (EINVAL / EROFS / ENOTSUP), still fails on EIO: `node js/test/attachment-dir-sync.test.mjs <WORK_DIR>/stage/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js` |
 | `test/hardline.test.mjs` | hardline unit tests: `node --test js/test/hardline.test.mjs` |
 | `test/prompt.test.mjs` | system prompt section tests: `node --test js/test/prompt.test.mjs` |
 | `test/mode.test.mjs` | plugin-mode unit tests (categories, payload validation, restriction / guard / record on a fake context; deferred tools: catalog, `load_tools`, loaded set across subagents and resume, stable prompt): `node --test js/test/mode.test.mjs` |
@@ -40,12 +41,14 @@ DeepSeek Harness (dsh) **0.2.1-rc.5**, installed unmodified from npm and customi
 | `test/links.test.mjs` | user-supplied links (§5.1 of PLUGINS-CONTRACT): GitHub link normalization (blob/tree/raw/refs-heads/jsDelivr/gist), fake slow servers (answers after 3 s: a lone slow source and the last mirror left are not cut off; earlier attempts keep running), deadline, root-cause codes in failures, plugin `.zip` via mirrors; skill import from a SKILL.md blob link (jsDelivr listing → codeload → single file) when `DSH_STAGE_NM` is set: `node --test js/test/links.test.mjs` |
 | `test/extensions.test.mjs` | plugins end to end on a built stage with two fake registries, fake MCP servers and real restarts (native refusal before download, scan rollback, web-service precheck, peers, config forms, mirror fallback, integrity, updates, deferred removal, crash suspension, safe mode, engine replacement, MCP, skills); `DSH_STAGE_NM` as below, ~4 min |
 | `test/guard-ask.test.mjs` | plugin-guard's per-plugin ask-before-call |
+| `test/engine-models.test.mjs` | Model directory (#97), including provider timeouts and input modalities. `session-model-engine.test.mjs` also checks the live SDK response. |
 | `test/session-model.test.mjs` | plugin-guard `session-model.js` (#53): `android/session/model` payload validation, installed on the root agent at creation or in place while live (never on subagents or other sessions), `null` forgets, a refused route / level changes nothing: `node --test js/test/session-model.test.mjs` |
 | `test/host-e2e.mjs` | host end-to-end run of the built `engine.zip` with a fake bridge; phase H checks deferred tool loading on the wire (capture proxy in front of DeepSeek); phase X installs real plugins from npm |
 | `test/host-ac8-resume.mjs` | host repro of engine kill + `session/resume` + continuation |
 | `test/session-open-engine.test.mjs` | #57 on a built stage: a session an earlier engine process opened is refused by `session/prompt` with `session "<id>" already exists` (the exact text the app's `SessionOpen` matches); `session/resume` + prompt continues it with its history; `DSH_STAGE_NM` as below |
 | `test/continuation.test.mjs` | plugin-guard `continuation.js` (#37): when a text-only stop is continued (open todos, "will continue" claims), questions, no-progress and cap stops, the outcome record: `node --test js/test/continuation.test.mjs` |
 | `test/long-task.test.mjs` | long tasks end to end on a built stage (real engine, scripted fake OpenAI-compatible model, fake bridge): "next round" text with open todos continues in the same turn (no idle gap), `pending_work` / `needs_user` / `continue_limit` / `budget` outcomes, no goal tools; same `DSH_STAGE_NM` (`DSH_NATIVE_DIR` defaults to its `../../host-native`), ~1 min |
+| `test/plugin-commands.test.mjs` | plugin "/" commands on a built stage (#100, patch 31, `android/ext/commands`): a plugin from a fake registry registers commands; the list names them with their plugin and is announced after boot (`android.ext.commands`); a `session/query` line runs the command (`command/run` / `command/done`, the handler's result, no turn); an error result stays a command; an unknown `/word` is a prompt; same `DSH_STAGE_NM` |
 | `test/steer.test.mjs` | steering end to end on a built stage (patch 21; real engine, scripted fake model, fake bridge with a tool that blocks until released): a `mode: "steer"` prompt sent during a tool call reaches the very next model request of the same turn (one turn, no idle gap); without `mode` it still waits for a turn of its own; a steer sent during a model request that then fails runs as a turn of its own; steering an idle session starts a turn; an unknown mode is refused; after an engine kill a steer the dead process never ran is not claimed by the next prompt; same `DSH_STAGE_NM` |
 
 Our packages are plain ESM with no dependencies outside `node:` built-ins; there is no compile step (the vendored adapter is shipped as built upstream).
@@ -54,7 +57,7 @@ Our packages are plain ESM with no dependencies outside `node:` built-ins; there
 
 ```sh
 WORK_DIR=$(mktemp -d)
-export WORK_DIR
+export WORK_DIR OUT_DIR="$PWD/toolchains/out/engine"
 TMPDIR_OVERRIDE="$WORK_DIR/tmp" bash js/build-engine.sh
 ```
 
@@ -71,11 +74,12 @@ by vmoeak, with additional coverage and handling for multiple assistant message 
 
 Gradle packages the checked-in `app/src/main/assets/engine.zip`, `engine.sha256`, and `engine-version.txt`. To update the bundle, build it with Node.js 24, npm, `patch`, and Python 3 on Linux or WSL, then copy those three files from `OUT_DIR` into `app/src/main/assets/`.
 
-Before copying the files, run the Android attachment and session-model regressions against the staged engine:
+Before copying the files, verify the digest and run the attachment, sandbox, model and command tests against the staged engine:
 
 ```sh
-DSH_STAGE_NM="$WORK_DIR/stage/node_modules" \
-  node --test js/test/attachment-durability.test.mjs js/test/session-model.test.mjs
+(cd "$OUT_DIR" && sha256sum -c engine.sha256)
+export DSH_STAGE_NM="$WORK_DIR/stage/node_modules" DSH_NATIVE_DIR="$WORK_DIR/host-native"
+node --test --test-concurrency=2 js/test/{attachment-dir-sync,attachment-durability,sandbox-policy,engine-models,session-model,session-model-engine,plugin-commands}.test.mjs
 ```
 
 Steps:
@@ -222,6 +226,7 @@ silently skipping. All patches are inert on desktop Linux unless the correspondi
 | `09-sharp-wasm-android` | `sharp` | no bionic libvips: on `android-*` sharp loads its WebAssembly build. Attachments (tool images, prompt images) need it. |
 | `10-sdk-extension-methods` | `dsh-sdk-jsonrpc-server` | unknown SDK methods resolve through an optional `sdkExtensions` service or a `sdk-extensions/resolve` listener (works before `initialize`); plugins emit SDK notifications with `ctx.emit('sdk-extensions/notify', method, params)`. Used by plugin-account, plugin-guard and plugin-mode. Re-check on every dsh bump. |
 | `11-sdk-prompt-time-zone` | `dsh-sdk-jsonrpc-server` | SDK prompts carried no time zone, so `dsh-time-context` reported "time zone unavailable". Prompts now carry `clientTimeZone` from `session/prompt`, else the process `TZ`. |
+| `13-attachment-dir-sync-android` | `dsh-attachment-local` | Stop at the UID boundary and keep Android system ancestors out of the durability walk even for Root (formerly patch 27). Unsupported directory sync is tolerated. I/O errors propagate. |
 | `14-llm-lite-transport-cause` | `@snnh/dsh-llm-service-lite` (vendored) | a fetch failure surfaced as a bare `provider transport failed`: the cause chain does not reach the app. The message now carries the root cause and the target, e.g. `…: ECONNREFUSED 192.168.1.5:8080 (connection refused)` (undici's `cause` / `AggregateError` attempts, TLS codes; URLs reduced to their origin, never the key). Code stays `TRANSPORT` for any fetch `TypeError`; bare-code throws also count `EHOSTUNREACH`/`ENETUNREACH`/`UND_ERR_HEADERS_TIMEOUT`/…, not `ENOTFOUND`. Exports `classifyTransport` / `describeTransportCause` for the unit test. The app maps the code to a hint (`NetDiagnose`). |
 | `15-http-proxy-exclusion-globs` | `dsh-http-proxy` | `NO_PROXY` entries with a `*` other than a leading `*.` match as a whole-host glob, so Android exclusion lists (`192.168.*`, `10.*`) bypass the proxy as they do for `HttpURLConnection`. |
 | `16-llm-lite-usage-null-parse-errors` | `@snnh/dsh-llm-service-lite` (vendored) | (#20, #28) OpenAI-compatible gateways (and OpenAI itself with `include_usage`) send `"usage": null` on every content frame; `usageOf` only skipped `undefined`, threw a `TypeError` on the first frame, and `classifyTransport` called every `TypeError` a network failure: `TRANSPORT`, retried ~25 s, shown as "can't reach the model service" with only `host:port`. Now: chat-completions treats null / non-object `usage`, `prompt_tokens_details`, `error`, `choices[i]`, `delta`, `tool_calls[i]` as absent (anthropic / responses already went through `asRecord`). `TRANSPORT` = undici `TypeError('fetch failed')`, a `TypeError` over a coded cause (`terminated` ← `UND_ERR_SOCKET`), or a bare network code; any other uncoded `TypeError`/`RangeError`/`SyntaxError` is `MALFORMED_RESPONSE` (not retried): `llm-service-lite: could not parse the provider's response: <Name>: <message>` (the app shows 模型服务返回的数据格式不兼容). A cause-less transport failure names the error itself (`(TypeError: fetch failed)`). A 404 says `HTTP 404 Not Found from <origin>` and, for a base URL without a path, suggests `<origin>/v1` (NVIDIA NIM). Exports `notFoundMessage`. |
@@ -230,6 +235,8 @@ silently skipping. All patches are inert on desktop Linux unless the correspondi
 | `19-tool-command-owners` | `dsh-tools`, `dsh-commands` | `register()` records the Loader entry (fiber chain → `fiber.entry`) that registers each tool / command; `ownerOf(name)` returns `{ entryId, rowId, moduleName }`. plugin-extensions maps rows to third-party bundles: mode category `extensions`, ask-before-call, "provides" lists. Relies on cordis-loader's `fiber.entry`: re-check on every dsh bump. |
 | `20-plugin-market-fetch-hook` | `dsh-plugin-market` | `fetchIndex` calls `PluginMarket.fetchResponse` when it is set (else the global `fetch`). plugin-extensions sets it to its mirror fetch (`fetch-sources.js`): a GitHub-hosted index (jsDelivr `/gh/…` or raw.githubusercontent.com) is read from the first of its equivalent sources that answers (cdn / fastly / gcore / testingcf.jsdelivr.net, raw.githubusercontent.com), started in order a few seconds apart, the last working one first next time. The index URL stays the identity (cache key, icon base, error). |
 | `21-sdk-prompt-steer` | `dsh-sdk-jsonrpc-server` | SDK `session/prompt` always queued a new turn (`agent.followup`), so a message sent while a turn ran (插话发送 / 立即发送) reached the model only after the turn ended (#41). `mode: "steer"` now uses dsh's `Agent.steer` (the Web host's steer mode) while the session runs: the message is claimed at the next step boundary, before the next model request of the same turn; an idle session starts a turn as before. The result adds `delivery: "step" \| "turn"`. A turn that fails with a steer still unclaimed (sent during its last model request) leaves dsh idle with the steer pending, to be claimed by the next prompt; it now runs at once as a turn of its own. `session/resume` drops input still pending in the log (a dead process's unclaimed steer or queued prompt; the app hands it back to the user). |
+| `31-sdk-query-plugin-commands` | `dsh-sdk-jsonrpc-server` | Route third-party commands through `session/query` with their raw input (#100, ENGINE-CONTRACT §2.9). |
+| `32-android-sandbox-inherit` | `dsh-tool-bash`, `dsh-tool-fs` | A redundant `workspace-write` retry on an Android session already at `danger-full-access` inherits the resolved policy. Restricted sessions keep the original escalation checks. |
 
 Not patched: `terminal-bash` (`/bin/bash` default) and `dsh-api-workspace-controller` are not mounted by
 dsh-base/sdk-app; `subprocess-local`'s `/bin/sh` fallback is Linux-only (Android uses plain `child_process.spawn`; its
