@@ -93,22 +93,25 @@ object Surface {
             if (from < 0 || to < from || to >= m) return@forEachIndexed
             // The turn the first removed message opened goes with it (its start and the inbox entry before it).
             while (from > 0 && events[from - 1].type in TURN_OPENERS) from--
-            for (i in from until m) {
-                // Commands after the range ran later (the rewind itself): they stay.
-                if (i > to && events[i].type in COMMAND_RECORDS) continue
-                out += i
-            }
+            for (i in from..to) out += i
+            // Remove a matching turn closer, never events from the next turn.
+            if (events[from].type in TURN_OPENERS && events.getOrNull(to + 1)?.type == "turn/end") out += to + 1
         }
         return out
     }
 
-    /** [op] with its seqs moved by [offset] (an engine generation logged after an offset, LogSeqs). */
-    fun shifted(op: JsonObject, offset: Long): JsonObject = JsonObject(op.mapValues { (k, v) ->
-        if ((k == "startSeq" || k == "endSeq") && v is JsonPrimitive) v.longOrNull?.let { JsonPrimitive(it + offset) } ?: v else v
+    // Persist the original seq only when LogSeqs had to move an event. A replacement may span
+    // generations, and after a restart a reused engine seq belongs to its most recent occurrence.
+    const val ENGINE_SEQ = "_engineSeq"
+
+    fun mapped(op: JsonObject, events: List<LoggedEvent>): JsonObject = JsonObject(op.mapValues { (k, v) ->
+        if (k != "startSeq" && k != "endSeq") return@mapValues v
+        val raw = (v as? JsonPrimitive)?.longOrNull ?: return@mapValues v
+        val target = events.lastOrNull { it.seq >= 0 && (it.data.l(ENGINE_SEQ) ?: it.seq) == raw }
+        target?.let { JsonPrimitive(it.seq) } ?: kotlinx.serialization.json.JsonNull
     })
 
     private val TURN_OPENERS = setOf("turn/start", "agent/inbox/spliced")
-    private val COMMAND_RECORDS = setOf("command/run", "command/done", "app/command")
 
     private fun LoggedEvent.isEmptyMessage(): Boolean {
         val content = when (type) {

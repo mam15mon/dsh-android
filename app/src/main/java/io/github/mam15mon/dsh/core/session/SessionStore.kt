@@ -1066,8 +1066,9 @@ class SessionStore @Inject constructor(
                 val time = event.l("time") ?: System.currentTimeMillis()
                 if (type in UNLOGGED) return
                 // A replace names engine seqs: kept in log seqs, like the events it covers (LogSeqs).
-                val op = event["surfaceOp"].let { o -> if (o is JsonObject && seq != engineSeq) Surface.shifted(o, seq - engineSeq) else o }
-                val data = slim(type, event.o("data") ?: JsonObject(emptyMap())).let { d ->
+                val op = event["surfaceOp"].let { o -> if (o is JsonObject) Surface.mapped(o, flowOf(sessionId).value.events) else o }
+                val data = slim(type, event.o("data") ?: JsonObject(emptyMap())).let { raw ->
+                    val d = if (seq == engineSeq) raw else JsonObject(raw + (Surface.ENGINE_SEQ to JsonPrimitive(engineSeq)))
                     // Keep a non-append surfaceOp (the pruner's `replace` of an old tool result): it is not a new result.
                     if (op == null || (op is JsonPrimitive && op.contentOrNull == "append")) d else JsonObject(d + (SURFACE_OP_KEY to op))
                 }
