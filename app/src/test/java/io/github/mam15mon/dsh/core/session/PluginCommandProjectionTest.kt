@@ -9,6 +9,17 @@ import org.junit.Test
 
 /** #100: a plugin's "/" commands in the conversation, and what a rewind takes back from it. */
 class PluginCommandProjectionTest {
+    @Test fun consecutiveRewindsResolveBothEndpointsInTheReplacedSurface() {
+        fun rewind(seq: Long, from: Long, to: Long) = ev(seq, "user/message",
+            """{"content":[],"$SURFACE_OP_KEY":{"op":"replace","startSeq":$from,"endSeq":$to}}""")
+        val events = turn(0, 1, "first") + turn(5, 2, "second") + turn(10, 3, "third") + rewind(15, 7, 8)
+        for ((marker, kept) in listOf(rewind(16, 2, 15) to "third", rewind(16, 15, 13) to "first")) {
+            val c = Projector.conversation(events + marker, false)
+            assertEquals(kept, c.turns.single().user?.text)
+            assertEquals(330L, c.usage.total)
+        }
+    }
+
     @Test fun selectedCommandRemovedBeforeSendCannotDispatchItsDraftOrAttachments() {
         val picked = PluginCommand("once")
         val text = "/once private"
