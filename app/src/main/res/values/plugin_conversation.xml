@@ -1,3 +1,10 @@
 <resources>
     <string name="plugin_models_failed">插件模型加载失败，点此重试</string>
+    <string name="command_running">正在执行</string>
+    <string name="command_done">已执行</string>
+    <string name="command_failed">执行失败</string>
+    <string name="slash_plugin_command">插件 %1$s</string>
+    <string name="command_unknown">尚未收到执行结果</string>
+    <string name="plugin_commands_failed">插件命令加载失败，点此重试</string>
+    <string name="slash_no_matches">没有匹配的命令</string>
 </resources>

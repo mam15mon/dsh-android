@@ -46,6 +46,7 @@ object ExtMethods {
     const val MARKET_SET_INDEXES = "android/ext/market/setIndexes"
     const val MARKET_SEARCH = "android/ext/market/search"
     const val MARKET_ENTRY = "android/ext/market/entry"
+    const val COMMANDS = "android/ext/commands"
     const val SKILLS_LIST = "android/ext/skills/list"
     const val SKILLS_PREVIEW = "android/ext/skills/preview"
     const val SKILLS_IMPORT = "android/ext/skills/import"
@@ -60,6 +61,8 @@ object ExtMethods {
     const val N_PROGRESS = "android.ext.progress"
     const val N_CHANGED = "android.ext.changed"
     const val N_NOTICE = "android.ext.notice"
+    /** Third-party plugins' "/" commands, after boot and whenever they change (`{commands}`). */
+    const val N_COMMANDS = "android.ext.commands"
 }
 
 /** Error codes the app itself produces (the rest come from the engine, §15). */
@@ -96,6 +99,7 @@ class ExtensionsClient(private val rpc: ExtRpc) {
     }
 
     suspend fun list(): ExtList = call(ExtMethods.LIST, ExtList.serializer())
+    suspend fun commands(): List<PluginCommand> = call(ExtMethods.COMMANDS, PluginCommandList.serializer()).commands
     suspend fun resolve(input: String): ResolveResult = call(ExtMethods.RESOLVE, ResolveResult.serializer(), obj { put("input", input) })
     suspend fun inspect(input: String): InspectResult = call(ExtMethods.INSPECT, InspectResult.serializer(), obj { put("input", input) })
     suspend fun install(input: String, requestId: String, force: Boolean = false): ChangeView =

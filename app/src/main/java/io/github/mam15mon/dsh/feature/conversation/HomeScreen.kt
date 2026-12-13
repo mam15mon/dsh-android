@@ -221,7 +221,7 @@ private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Sett
 @Composable
 private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit) {
     Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (live.running) TodoDock(conv.todos, writtenThisTurn = conv.turns.lastOrNull()?.let { it.status == io.github.mam15mon.dsh.core.session.TurnStatus.Running && it.todos != null } == true)
+        if (live.running) TodoDock(conv.todos, writtenThisTurn = conv.lastModelTurn?.let { it.status == io.github.mam15mon.dsh.core.session.TurnStatus.Running && it.todos != null } == true)
         QueueDock(live.queue, onEdit = { q -> vm.removeQueued(q.id); composer.text = q.text }, onDelete = { vm.removeQueued(it.id) }, onSendNow = { vm.sendQueuedNow(it.id) })
         Box(Modifier.padding(horizontal = 8.dp)) { ComposerSlot(vm, composer, settings, live, conv, hero = false, onAutomation = onAutomation, onManageModes = { onSettings("Modes") },
             onPrices = { onSettings("Model") }) }
@@ -252,6 +252,8 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
     // Models only the engine's directory lists (a plugin's adapters): the composer's menu shows them read-only.
     val engineProviders by vm.engineModels.collectAsStateWithLifecycle()
     val modelLoad by vm.modelLoad.collectAsStateWithLifecycle()
+    val pluginCommands by vm.pluginCommands.collectAsStateWithLifecycle()
+    val commandLoad by vm.commandLoad.collectAsStateWithLifecycle()
     val remote by vm.remote.collectAsStateWithLifecycle()
     // 工作目录 (#76, #92): a folder in DSH, or on shared storage (internal storage, SD card) with all-files access,
     // picked in the system folder picker.
@@ -343,6 +345,10 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
             ),
             showChips = showChips,
             canSendEmpty = canSendEmpty,
+            // A computer's dsh has no android/ext (#51): its plugins' commands are not listed here.
+            pluginCommands = if (live.hostId == null) pluginCommands else emptyList(),
+            commandLoad = if (live.hostId == null) commandLoad else io.github.mam15mon.dsh.core.engine.DirectoryLoad.Idle,
+            onSlash = { if (live.hostId == null) vm.refreshPluginCommands() },
             modelChangePending = modelChangePending,
             // A computer's dsh (#51) has no session modes (plugin-mode is the phone engine's).
             mode = if (remote == null) settings.mode(live.modeId) else null,

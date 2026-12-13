@@ -75,7 +75,7 @@ object AgentStatus {
     /** The newest turn, projected from its own events only (the log can be long). */
     fun lastTurn(events: List<LoggedEvent>, running: Boolean): Turn? {
         val from = events.indexOfLast { it.type == "turn/start" }.coerceAtLeast(0)
-        return Projector.conversation(events.subList(from, events.size), running).turns.lastOrNull()
+        return Projector.conversation(events.subList(from, events.size), running).lastModelTurn
     }
 
     /**

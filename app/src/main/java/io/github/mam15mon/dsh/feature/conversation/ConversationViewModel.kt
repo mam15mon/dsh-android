@@ -211,6 +211,10 @@ open class ConversationController(
     /** The composer's model menu opened: ask the engine for its current directory (a plugin's models change daily). */
     fun refreshEngineModels() = engine.refreshModels()
     val modelLoad = engine.modelLoad
+    /** Third-party plugins' "/" commands for the composer (#100). */
+    val pluginCommands: StateFlow<List<io.github.mam15mon.dsh.core.extensions.PluginCommand>> get() = store.pluginCommands
+    val commandLoad get() = store.commandLoad
+    fun refreshPluginCommands() = store.refreshPluginCommands()
 
     /** This conversation's DeepSeek 推理等级. */
     fun setEffort(e: Effort) = viewModelScope.launch {

@@ -1,5 +1,6 @@
 package io.github.mam15mon.dsh.core.extensions
 
+import io.github.mam15mon.dsh.core.engine.DirectoryLoad
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -83,6 +84,11 @@ class ExtensionsStore(
     val progress: StateFlow<Map<String, ExtProgress>> = _progress.asStateFlow()
     private val _events = MutableSharedFlow<ExtEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<ExtEvent> = _events.asSharedFlow()
+    private val _commandLoad = MutableStateFlow(DirectoryLoad.Idle)
+    val commandLoad: StateFlow<DirectoryLoad> = _commandLoad.asStateFlow()
+    private val _commands = MutableStateFlow<List<PluginCommand>>(emptyList())
+    /** Third-party plugins' "/" commands as the running engine last reported them (#100). */
+    val commands: StateFlow<List<PluginCommand>> = _commands.asStateFlow()
     private val _updates = MutableStateFlow<List<UpdateEntry>>(emptyList())
     val updates: StateFlow<List<UpdateEntry>> = _updates.asStateFlow()
 
@@ -170,8 +176,25 @@ class ExtensionsStore(
         }
     }
 
+    /** Asks the engine (starting it if needed) for the plugins' commands; null when it cannot say (an older engine). */
+    suspend fun refreshCommands(): List<PluginCommand>? {
+        _commandLoad.value = DirectoryLoad.Loading
+        return try {
+            client.commands().also { _commands.value = it }
+        } catch (e: ExtException) {
+            _commandLoad.value = DirectoryLoad.Failed
+            null
+        } finally {
+            _commandLoad.compareAndSet(DirectoryLoad.Loading, DirectoryLoad.Idle)
+        }
+    }
+
     fun onNotification(method: String, params: JsonObject) {
         when (method) {
+            ExtMethods.N_COMMANDS -> runCatching { RpcJson.decodeFromJsonElement(PluginCommandList.serializer(), params) }.getOrNull()?.let {
+                _commands.value = it.commands
+                _commandLoad.value = DirectoryLoad.Idle
+            }
             ExtMethods.N_PROGRESS -> runCatching { RpcJson.decodeFromJsonElement(ExtProgress.serializer(), params) }.getOrNull()?.let { p ->
                 _progress.update { it + (p.requestId to p) }
             }

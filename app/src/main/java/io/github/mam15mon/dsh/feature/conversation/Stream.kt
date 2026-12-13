@@ -80,6 +80,7 @@ import io.github.mam15mon.dsh.core.designsystem.copyText
 import io.github.mam15mon.dsh.core.designsystem.elevated
 import io.github.mam15mon.dsh.core.designsystem.pressable
 import io.github.mam15mon.dsh.core.session.Block
+import io.github.mam15mon.dsh.core.session.CommandState
 import io.github.mam15mon.dsh.core.session.Conversation
 import io.github.mam15mon.dsh.core.session.EndReason
 import io.github.mam15mon.dsh.core.session.SessionLive
@@ -174,7 +175,7 @@ fun ChatStream(
             items(live.steers, key = { "steer/${it.id}" }) { PendingSteer(it) }
             item(key = "tail") {
                 Box(Modifier.fillMaxWidth().heightIn(min = 8.dp)) {
-                    if (live.running) RunningIndicator(live, conv.turns.lastOrNull())
+                    if (live.running) RunningIndicator(live, conv.lastModelTurn)
                 }
             }
         }
@@ -205,6 +206,14 @@ private fun TurnView(
         WorkDetails.Detailed -> true
     }
     var open by rememberSaveable(turn.key) { mutableStateOf(defaultOpen) }
+    turn.command?.let { cmd ->
+        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            turn.user?.let { UserMessage(it, compact, null) }
+            Spacer(Modifier.height(8.dp))
+            CommandResult(cmd, live = isLast)
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         turn.user?.let { if (DshNotice.isNotice(it.text)) DshNoticeRow(it.text) else UserMessage(it, compact, actions?.takeIf { _ -> it.messageId != null }) }
         if (process.isNotEmpty()) {
@@ -251,6 +260,34 @@ private fun ProcessBlocks(turnKey: String, blocks: List<Block>, live: Boolean, s
                 is Block.Notice -> NoticeRow(b)
                 else -> StepGroup("$turnKey/$i", seg, segLive, sessionId, onInspect)
             }
+        }
+    }
+}
+
+/**
+ * What a plugin's "/" command answered (#100): its text as the plugin wrote it (lists, usage lines), or how it
+ * stands. [live]: the newest entry, so a command without an answer yet is still running.
+ */
+@Composable
+private fun CommandResult(b: Block.Command, live: Boolean) {
+    val c = Dsh.colors
+    val failed = b.state == CommandState.Failed
+    val running = b.state == CommandState.Running && live
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (running) io.github.mam15mon.dsh.core.designsystem.Spinner(10.dp)
+            else Box(Modifier.size(6.dp).clip(CircleShape).background(if (failed) c.error else c.labelTertiary))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(when {
+                running -> R.string.command_running
+                failed -> R.string.command_failed
+                b.state == CommandState.Done -> R.string.command_done
+                else -> R.string.command_unknown
+            }),
+                style = DshType.xs13, color = if (failed) c.error else c.labelTertiary)
+        }
+        b.text?.takeIf { it.isNotBlank() }?.let { text ->
+            SelectionContainer { Text(text, style = DshType.s14, color = if (failed) c.error else c.labelPrimary) }
         }
     }
 }

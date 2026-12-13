@@ -1,3 +1,10 @@
 <resources>
     <string name="plugin_models_failed">Не удалось загрузить модели плагинов. Нажмите для повтора.</string>
+    <string name="command_running">Выполняется</string>
+    <string name="command_done">Выполнено</string>
+    <string name="command_failed">Не удалось</string>
+    <string name="slash_plugin_command">Плагин %1$s</string>
+    <string name="command_unknown">Результат не получен</string>
+    <string name="plugin_commands_failed">Не удалось загрузить команды плагинов. Нажмите для повтора.</string>
+    <string name="slash_no_matches">Нет подходящих команд</string>
 </resources>

@@ -57,6 +57,23 @@ class ExtensionsStoreTest {
         assertEquals("a", store().list.value!!.plugins.single().name)
     }
 
+    @Test fun `plugin commands come from the engine's list and its notice, an older engine has none (#100)`() = runBlocking {
+        val s = store()
+        assertNull(s.refreshCommands())
+        assertEquals(io.github.mam15mon.dsh.core.engine.DirectoryLoad.Failed, s.commandLoad.value)
+        assertEquals(emptyList<PluginCommand>(), s.commands.value)
+        engine.on(ExtMethods.COMMANDS, """{"commands":[{"name":"rewind","description":"Rewind","hint":"n","plugin":"dsh-rewind"}]}""")
+        assertEquals(listOf(PluginCommand("rewind", "Rewind", "n", "dsh-rewind")), s.refreshCommands())
+        s.onNotification(ExtMethods.N_COMMANDS, kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"commands":[{"name":"unrewind","description":"Undo","plugin":"dsh-rewind"}]}""") as JsonObject)
+        assertEquals(listOf(PluginCommand("unrewind", "Undo", null, "dsh-rewind")), s.commands.value)
+        assertEquals(io.github.mam15mon.dsh.core.engine.DirectoryLoad.Idle, s.commandLoad.value)
+        s.onNotification(ExtMethods.N_COMMANDS, kotlinx.serialization.json.buildJsonObject {
+            put("commands", kotlinx.serialization.json.JsonArray(emptyList()))
+        })
+        assertTrue(s.commands.value.isEmpty())
+    }
+
     @Test fun `an engine without plugin support is reported, not crashed on`() = runBlocking {
         val s = store()
         assertNull(s.refresh())

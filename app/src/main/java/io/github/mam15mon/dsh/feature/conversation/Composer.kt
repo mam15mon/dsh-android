@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -154,6 +155,10 @@ class ComposerState {
     var focusRequest by mutableStateOf(0)
     val isEmpty get() = text.isBlank() && images.isEmpty() && files.isEmpty() && editing?.attachments.isNullOrEmpty()
     fun clear() { text = ""; images.clear(); files.clear(); editing = null }
+
+    fun pickCommand(command: io.github.mam15mon.dsh.core.extensions.PluginCommand) {
+        editor.setTextAndPlaceCursorAtEnd("/${command.name}" + if (command.hint != null) " " else "")
+    }
 
     /** 编辑 on a sent message: its text in the editor, its attachments kept. */
     fun edit(target: EditTarget, text: String) {
@@ -310,6 +315,11 @@ fun Composer(
      * is the host's, so the chip only shows it; files on the phone cannot be referenced there (images are sent).
      */
     remoteLabel: String? = null,
+    /** Third-party plugins' "/" commands (#100): listed after the app's; picking one starts the line in the draft. */
+    pluginCommands: List<io.github.mam15mon.dsh.core.extensions.PluginCommand> = emptyList(),
+    /** The "/" list opened: a plugin's commands come and go, so ask again. */
+    onSlash: () -> Unit = {},
+    commandLoad: DirectoryLoad = DirectoryLoad.Idle,
 ) {
     val c = Dsh.colors
     val context = LocalContext.current
@@ -415,13 +425,27 @@ fun Composer(
     }
     // "/" + a word: the matching commands, listed in the card above the editor (#76). Not a popup: a popup
     // takes the keyboard's taps as taps outside it and closed (and cleared the "/") on the next key.
-    val slash = SlashCommands.query(state.text)?.let { q -> commands.filter { SlashCommands.matches(q, it.id, it.label) } }.orEmpty()
+    val slashQuery = SlashCommands.query(state.text)
+    androidx.compose.runtime.LaunchedEffect(slashQuery != null) { if (slashQuery != null) onSlash() }
+    // A plugin's command runs once sent (with its input after it), so picking one only writes "/name ".
+    val pluginEntries = if (slashQuery == null || state.editing != null) emptyList() else pluginCommands.map { p ->
+        ComposerCommand(p.name, "/${p.name}", R.drawable.dsw_cordis_plugin_outline,
+            listOfNotNull(p.description.takeIf { it.isNotBlank() }, p.hint, stringResource(R.string.slash_plugin_command, p.plugin)).joinToString(" · ")) {
+            state.pickCommand(p)
+        }
+    }
+    val slash = slashQuery?.let { q -> (commands + pluginEntries).filter { SlashCommands.matches(q, it.id, it.label) } }.orEmpty()
 
     Column(
         modifier.fillMaxWidth().elevated(Radius.panel, c.borderL2, 8.dp).clip(Radius.panel).background(c.inputMajor).padding(top = 8.dp),
     ) {
-        if (slash.isNotEmpty()) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp)) {
+        if (slashQuery != null) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp)) {
             slash.forEach { cmd -> MenuItem(cmd.label, { state.text = ""; cmd.run() }, cmd.icon, cmd.description) }
+            when (commandLoad) {
+                DirectoryLoad.Loading -> MenuItem(stringResource(R.string.loading), {}, enabled = false)
+                DirectoryLoad.Failed -> MenuItem(stringResource(R.string.plugin_commands_failed), onSlash, danger = true)
+                DirectoryLoad.Idle -> if (slash.isEmpty()) MenuItem(stringResource(R.string.slash_no_matches), {}, enabled = false)
+            }
         }
         state.editing?.let { e -> EditStrip(e, onCancel = { state.editing = null; state.text = "" }, onDropAttachments = { state.editing = e.copy(attachments = emptyList()) }) }
         if (state.images.isNotEmpty() || state.files.isNotEmpty() || state.pending > 0) Row(Modifier.padding(horizontal = 10.dp, vertical = 2.dp).horizontalScroll(rememberScrollState()),
