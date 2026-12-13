@@ -548,7 +548,7 @@ private fun EndCard(turn: Turn, end: EndReason, canContinue: Boolean, onContinue
         Text(title, style = DshType.xs13.copy(fontWeight = FontWeight(600)), color = c.amber)
         if (todos != null && todos.total > 0) Text(stringResource(R.string.end_progress, todos.completed, todos.total), style = DshType.xs13, color = c.labelSecondary)
         next?.let { Text(stringResource(R.string.end_next, it.content), style = DshType.xs13, color = c.labelSecondary) }
-        Text(hint, style = DshType.xs13, color = c.labelTertiary)
+        if (canContinue) Text(hint, style = DshType.xs13, color = c.labelTertiary)
         if (canContinue) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DButton(stringResource(R.string.continue_task), onContinue, size = BtnSize.Sm)
             if (end == EndReason.Budget) DButton(stringResource(R.string.end_budget_settings), { onOpenSettings("Agent") }, size = BtnSize.Sm, variant = BtnVariant.Outline)

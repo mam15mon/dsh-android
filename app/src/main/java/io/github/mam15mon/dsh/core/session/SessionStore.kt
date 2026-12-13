@@ -175,8 +175,7 @@ class SessionStore @Inject constructor(
     }
 
     init {
-        // Rows still marked running belong to a previous app process (both processes died): the
-        // turn is gone, so show it as interrupted with 继续 rather than silently idle.
+        // A previous process cannot supply a live engine callback for an interrupted turn.
         scope.launch {
             dao.running().forEach { row ->
                 dao.setRunning(row.id, false)
@@ -199,11 +198,20 @@ class SessionStore @Inject constructor(
         val entity = dao.get(sessionId)
         if (entity != null && entity.parentId == null) ownedRoots += sessionId
         // Parsing a long log (tool results included) is real work: never on the caller's (often Main) thread.
-        val events = dao.events(sessionId).let { rows -> withContext(Dispatchers.Default) { rows.map { it.toLogged() } } }
+        val events = dao.events(sessionId).let { rows -> withContext(Dispatchers.Default) { rows.mapTo(mutableListOf()) { it.toLogged() } } }
+        val watch = RunWatch.restore(events)
+        // Persist the loss before publishing the state. Dismissing the dock must not make the turn retryable.
+        val latest = RunWatch.latest(events)
+        if (latest != null && watch.hold == RunHold.Expired && latest.data.s("hold") != RunHold.Expired.name) {
+            val seq = localSeq.updateAndGet { minOf(it, latest.seq) - 1 }
+            val expired = LoggedEvent(seq, RunWatch.EVENT, System.currentTimeMillis(), watch.checkpoint())
+            dao.insertEvent(EventEntity(sessionId, seq, expired.type, expired.data.toString(), expired.time))
+            events += expired
+        }
         val preset = entity?.preset?.let { PermissionPreset.of(it) } ?: settings.current().defaultPreset
         android.util.Log.i(TAG, "session $sessionId loaded: preset ${preset.id} (${if (entity?.preset != null) "session row" else "settings default"})")
         MutableStateFlow(SessionLive(sessionId, entity?.title ?: "", events, running = false, preset = preset, modeId = entity?.modeId,
-            model = SessionModels.of(entity), workspace = entity?.workspace, exists = entity != null, hostId = entity?.hostId, watch = RunWatch.restore(events)))
+            model = SessionModels.of(entity), workspace = entity?.workspace, exists = entity != null, hostId = entity?.hostId, watch = watch))
             .also { states[sessionId] = it }
     }
 
@@ -978,6 +986,7 @@ class SessionStore @Inject constructor(
     private suspend fun branch(sessionId: String, beforeMessageId: String?, kind: ForkKind, show: (String) -> Unit): String? {
         val source = flowOf(sessionId).value
         if (source.running) { toast(context.getString(R.string.fork_busy)); return null }
+        if (source.blocked || source.reviewOnly) { toast(context.getString(R.string.watch_review_hint)); return null }
         val row = dao.get(sessionId)
         if (row?.hostId != null) { toast(context.getString(R.string.remote_fork_unsupported)); return null }
         val cut = Forks.cut(source.events, beforeMessageId)

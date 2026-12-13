@@ -67,6 +67,24 @@ class RunWatchTest {
         assertEquals(RunWatch(), RunWatch.restore(listOf(checkpoint(-2, RunWatch()), paused)))
     }
 
+    @Test fun restoredRequestsRemainReviewOnlyAfterDismissalAndReload() {
+        for (original in listOf(watch, RunWatch(hold = RunHold.Manual), watch.copy(hold = RunHold.Timeout))) {
+            val pending = checkpoint(-1, original)
+            val restored = RunWatch.restore(listOf(pending))
+            assertEquals(RunHold.Expired, restored.hold)
+            assertTrue(SessionLive("a", watch = restored).reviewOnly)
+            val history = listOf(checkpoint(-3, RunWatch()), checkpoint(-2, restored), pending)
+            val after = SessionLive("a", events = history, watch = RunWatch.restore(history))
+            assertFalse(after.blocked)
+            assertTrue(after.reviewOnly)
+            assertFalse(after.localRunAllowed)
+            val next = after.copy(events = history + LoggedEvent(5, "turn/start", 120, JsonObject(emptyMap())))
+            assertFalse(next.reviewOnly)
+            assertTrue(next.localRunAllowed)
+        }
+        assertFalse(SessionLive("a", events = listOf(checkpoint(-1, watch), checkpoint(-2, RunWatch()))).reviewOnly)
+    }
+
     @Test fun bridgeRejectsHeldWorkWithoutWaitingForTheSdkLog() {
         val a = SessionLive("a", running = true)
         val b = SessionLive("b", running = true)
