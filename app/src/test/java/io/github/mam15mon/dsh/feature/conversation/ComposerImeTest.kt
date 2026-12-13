@@ -31,6 +31,21 @@ import org.robolectric.shadows.ShadowLooper
 @Config(application = Application::class, sdk = [36])
 @GraphicsMode(GraphicsMode.Mode.LEGACY)
 class ComposerImeTest {
+    @Test fun commandArgumentsStayInMemoryAndChangingTheFirstWordClearsTheBinding() {
+        val state = ComposerState()
+        state.pickCommand(PluginCommand("once", hint = "value"))
+        state.text = "/once private"
+        assertEquals("once", state.pickedCommand)
+        assertEquals("", state.savedText)
+        state.text = "/different private"
+        state.text = "/once ordinary"
+        assertEquals(null, state.pickedCommand)
+        assertEquals(state.text, state.savedText)
+        state.pickCommand(PluginCommand("once"))
+        state.clear()
+        assertEquals(null, state.pickedCommand)
+    }
+
     @Test fun `the slash list keeps the editor, its input connection and the keyboard`() {
         val state = ComposerState()
         var view: View? = null

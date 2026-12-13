@@ -309,11 +309,18 @@ class SessionStore @Inject constructor(
      * (dsh 排队发送) unless [now] is set (插话发送) or it carries images: then it is steered into the
      * running turn ([steer]).
      */
-    suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false) {
+    suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false,
+                     pickedCommand: String? = null) {
         // The session's preset is the store's (row value, or the settings default for a new id;
         // setPreset changes it): a caller's copy can belong to the previously shown session.
         val session = flowOf(sessionId)
         val initial = session.value
+        // A menu selection never becomes a prompt, queue entry, steer or unbound restored draft.
+        if (pickedCommand != null) {
+            if (initial.blocked || initial.hostId != null || !PluginQuery.stillListed(pickedCommand, text, pluginCommands.value))
+                return toast(context.getString(R.string.command_unavailable))
+            return command(sessionId, text.trim(), images)
+        }
         if (initial.blocked) return restoreDraft(sessionId, text)
         // Resolving an unknown slash word may start the engine. Re-read the session before dispatch.
         val pluginCommand = initial.hostId == null && PluginCommand.nameOf(text)?.let { extensions.get().store.hasCommand(it) } == true
@@ -357,7 +364,7 @@ class SessionStore @Inject constructor(
     private suspend fun command(sessionId: String, line: String, images: List<Pair<String, String>>) {
         val now = System.currentTimeMillis()
         val live = flowOf(sessionId).value
-        if (live.hostId != null) return
+        if (live.hostId != null || live.blocked) return toast(context.getString(R.string.command_unavailable))
         val request = PluginQuery(line)
         val existing = dao.get(sessionId)
         if (existing == null) {
@@ -387,7 +394,9 @@ class SessionStore @Inject constructor(
             sendModel(sdk, sessionId, engine.sessionRoute(model))
             applyWorkspace(sdk, sessionId)
             pluginQueries.send(sessionId, request) {
-                if (flowOf(sessionId).value.blocked) return@send restoreDraft(sessionId, line)
+                val current = flowOf(sessionId).value
+                if (current.blocked || current.hostId != null || !PluginQuery.stillListed(request.name, line, pluginCommands.value))
+                    return@send toast(context.getString(R.string.command_unavailable))
                 sdk.request("session/query", request.params(sessionId, images))
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

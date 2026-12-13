@@ -7,4 +7,5 @@
     <string name="command_unknown">Результат не получен</string>
     <string name="plugin_commands_failed">Не удалось загрузить команды плагинов. Нажмите для повтора.</string>
     <string name="slash_no_matches">Нет подходящих команд</string>
+    <string name="command_unavailable">Команда плагина недоступна. Ничего не отправлено. Выберите команду снова.</string>
 </resources>

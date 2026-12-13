@@ -9,6 +9,18 @@ import org.junit.Test
 
 /** #100: a plugin's "/" commands in the conversation, and what a rewind takes back from it. */
 class PluginCommandProjectionTest {
+    @Test fun selectedCommandRemovedBeforeSendCannotDispatchItsDraftOrAttachments() {
+        val picked = PluginCommand("once")
+        val text = "/once private"
+        assertEquals(true, PluginQuery.stillListed(picked.name, text, listOf(picked)))
+        assertEquals(false, PluginQuery.stillListed(picked.name, text, emptyList()))
+        assertEquals(false, PluginQuery.stillListed(picked.name, "/other private", listOf(picked)))
+        val query = PluginQuery(text)
+        assertEquals("/once", query.label)
+        assertEquals("""{"line":"/once"}""", query.failure().toString())
+        assertNull(query.failure().s("retryText"))
+    }
+
     private fun ev(seq: Long, type: String, json: String, time: Long = seq * 1000) =
         LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)
 

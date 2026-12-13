@@ -279,13 +279,15 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
     }
     awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
     val send = {
-        val text = prepare(composer.outgoingText(context))
+        val picked = composer.pickedCommand
+        val draft = composer.outgoingText(context)
+        val text = if (picked != null) draft else prepare(draft)
         val images = composer.images.map { it.mime to it.base64 }
         val editing = composer.editing
         composer.clear()
         // 编辑 (#2): the edited message goes to a new version of the conversation.
         if (editing != null) vm.resend(editing.messageId, io.github.mam15mon.dsh.core.session.ForkKind.Edit, text, images, editing.attachments)
-        else vm.send(text, images, now = settings.busySend == io.github.mam15mon.dsh.core.data.BusySend.Steer)
+        else vm.send(text, images, now = settings.busySend == io.github.mam15mon.dsh.core.data.BusySend.Steer, pickedCommand = picked)
     }
     val voice = io.github.mam15mon.dsh.feature.voice.rememberVoiceInput(composer) {
         // Attachments still loading: leave the spoken text in the draft for a manual send.

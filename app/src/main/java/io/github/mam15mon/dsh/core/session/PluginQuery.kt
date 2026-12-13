@@ -14,6 +14,11 @@ internal class PluginQuery(private val line: String) {
     val label = "/$name"
     val started = CompletableDeferred<String?>()
 
+    companion object {
+        fun stillListed(picked: String, line: String, commands: List<PluginCommand>): Boolean =
+            picked == PluginCommand.nameOf(line) && commands.any { it.name == picked }
+    }
+
     fun failure() = buildJsonObject { put("line", label) }
 
     fun params(sessionId: String, images: List<Pair<String, String>>) = buildJsonObject {
