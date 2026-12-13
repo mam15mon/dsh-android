@@ -7,6 +7,7 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -53,6 +54,9 @@ class ScreenOcr @Inject constructor() {
     }
 
     companion object {
+        internal fun forTarget(args: JsonObject): JsonObject =
+            if (args.bool("ocr") == false) args else JsonObject(args + ("ocr" to JsonPrimitive(true)))
+
         internal fun enabled(args: JsonObject, readable: Int) = args.bool("ocr") ?: (readable < SPARSE)
 
         internal fun region(args: JsonObject): List<Int>? {

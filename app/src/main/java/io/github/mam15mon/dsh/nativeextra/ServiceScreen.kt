@@ -16,6 +16,7 @@ import io.github.mam15mon.dsh.BuildConfig
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
+import io.github.mam15mon.dsh.core.capability.matches
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import java.util.zip.GZIPOutputStream
@@ -107,6 +108,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         return try {
             val args = JSONObject(raw)
             val client = args.optBoolean("_frame")
+            val previous = synchronized(uiLock) { views["$session|$display"]?.latest }
             var before = read(session, display)
             if (client && method == "screen_read") {
                 // Keep large trees below the Binder transaction limit without splitting a live snapshot.
@@ -134,17 +136,14 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 var tapY = 0
                 synchronized(uiLock) {
                     if (client) {
-                        check(before.frame.seq == args.getInt("_seq") + 1 && before.frame.pageVersion == args.getLong("_page") &&
-                            before.frame.fingerprint == args.getInt("_fingerprint") &&
-                            before.frame.elements.hashCode() == args.getInt("_layout")) { "Screen changed before dispatch; read again" }
+                        check(previous != null && previous.seq == args.getInt("_seq") && previous.pageVersion == args.getLong("_page") &&
+                            before.frame.seq == previous.seq + 1 && previous.sameLayout(before.frame)) { "Screen changed before dispatch; read again" }
                     }
                     check(views.getValue("$session|$display").latest === before.frame) { "Screen expired; read again" }
                     when (method) {
                         "screen_tap" -> {
                             val i = index(session, display, args, before)
-                            if (i != null) check(before.nodes[i].refresh() && before.nodes[i].isVisibleToUser && before.nodes[i].isEnabled) {
-                                "Tap target expired; read again"
-                            }
+                            if (i != null) check(before.nodes[i].matches(before.frame.elements[i])) { "Tap target expired; read again" }
                             val x = i?.let { before.frame.elements[it].x } ?: args.getInt("x")
                             val y = i?.let { before.frame.elements[it].y } ?: args.getInt("y")
                             tapLabel = i?.let { before.frame.elements[it].label }
@@ -165,7 +164,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                             val direction = args.getString("direction")
                             require(direction in listOf("down", "up", "left", "right"))
                             if (node != null) {
-                                check(node.refresh() && node.isVisibleToUser && node.isScrollable) { "Scroll target expired" }
+                                check(node.matches(before.frame.elements[before.nodes.indexOf(node)]) && node.isScrollable) { "Scroll target expired" }
                                 sent = null
                                 check(node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                                     else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) { "Scroll was not acknowledged" }
@@ -182,7 +181,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                         "screen_type" -> {
                             val i = index(session, display, JSONObject().apply { if (args.has("node")) put("node", args.getString("node")) }, before)
                             val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
-                            check(node != null && node.refresh() && node.isEditable && node.isEnabled && node.isVisibleToUser) { "No editable field is focused; tap the field first" }
+                            check(node != null && node.isEditable && node.matches(before.frame.elements[before.nodes.indexOf(node)])) { "No editable field is focused; tap the field first" }
                             val text = args.getString("text")
                             val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
                             sent = null

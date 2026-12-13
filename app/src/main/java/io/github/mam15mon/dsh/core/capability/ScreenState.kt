@@ -1,5 +1,7 @@
 package io.github.mam15mon.dsh.core.capability
 
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
@@ -215,4 +217,14 @@ internal suspend fun settledFrame(name: String, read: suspend () -> Frame): Pair
         frame = next
     }
     return frame to false
+}
+
+/** A refreshed Android node can now describe a different row in a recycled view. */
+internal fun AccessibilityNodeInfo.matches(e: UiElement): Boolean {
+    if (!refresh() || !isVisibleToUser || !isEnabled || windowId != e.windowId || isPassword != e.sensitive ||
+        isEditable != e.editable || viewIdResourceName?.substringAfter(":id/") != e.resId ||
+        (className?.toString()?.substringAfterLast('.') ?: "View") != e.cls) return false
+    val box = Rect().also(::getBoundsInScreen)
+    return !box.isEmpty && listOf(box.left, box.top, box.right, box.bottom) == e.bounds &&
+        (e.sensitive || text?.toString()?.take(120) == e.text && contentDescription?.toString()?.take(120) == e.desc)
 }

@@ -23,18 +23,19 @@ data class UiElement(
     val windowId: Int? = null,
 ) {
     /** What makes two reads' elements "the same": an edit field keeps its identity while its text changes. */
-    val identity: String get() = listOf(windowId, system, cls, editable, if (editable) null else text, desc, resId, sensitive)
-        .joinToString("\u0000")
-    val label: String? get() = text?.takeIf { it.isNotBlank() } ?: desc?.takeIf { it.isNotBlank() }
+    @kotlinx.serialization.Transient
+    val identity: String = listOf(windowId, system, cls, editable, if (editable) null else text, desc, resId, sensitive)
+        .joinToString("\u0000") { if (it == null) "-" else "+$it" }
+    val label: String? get() = if (sensitive) null else text?.takeIf { it.isNotBlank() } ?: desc?.takeIf { it.isNotBlank() }
     val readable: Boolean get() = !text.isNullOrBlank() || !desc.isNullOrBlank()
 
-    fun containsText(value: String) = text?.contains(value, true) == true || desc?.contains(value, true) == true
+    fun containsText(value: String) = !sensitive && (text?.contains(value, true) == true || desc?.contains(value, true) == true)
 
     /** `[e3] Button "OK" desc="…" #res {flags} @x,y`, without indentation. */
     fun line(id: String): String = buildString {
         append('[').append(id).append("] ").append(cls)
-        if (!text.isNullOrBlank()) append(" \"").append(text.replace('\n', ' ')).append('"')
-        if (!desc.isNullOrBlank() && desc != text) append(" desc=\"").append(desc.replace('\n', ' ')).append('"')
+        if (!sensitive && !text.isNullOrBlank()) append(" \"").append(text.replace('\n', ' ')).append('"')
+        if (!sensitive && !desc.isNullOrBlank() && desc != text) append(" desc=\"").append(desc.replace('\n', ' ')).append('"')
         resId?.let { append(" #").append(it) }
         if (flags.isNotEmpty()) append(" {").append(flags.joinToString(",")).append('}')
         append(" @").append(x).append(',').append(y)
@@ -54,7 +55,7 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
         elements.filterNot { it.system } == other.elements.filterNot { it.system } && !systemUiChanged(other)
 
     fun textIndex(text: String): Int? {
-        val exact = elements.indices.filter { elements[it].text == text || elements[it].desc == text }
+        val exact = elements.indices.filter { !elements[it].sensitive && (elements[it].text == text || elements[it].desc == text) }
         val candidates = exact.ifEmpty { elements.indices.filter { elements[it].containsText(text) } }
         if (candidates.size > 1) throw InvalidArgsException("Ambiguous text; use a current node id")
         return candidates.singleOrNull()
@@ -125,22 +126,25 @@ class StableIds(
         val prev = latest?.takeIf { it.packageName == packageName && time - lastRead <= TTL && samePage(it, elements) }
         if (prev == null) { version++; retired.clear() }
         val groups = prev?.elements?.indices?.groupBy { prev.elements[it].identity }.orEmpty()
-        val counts = elements.groupingBy { it.identity }.eachCount()
+        val current = elements.groupBy { it.identity }
         val ids = elements.map { e ->
             val old = groups[e.identity].orEmpty()
             // Never hand an old id to one of several new or equally plausible rows.
-            val match = old.takeIf { it.size == counts[e.identity] }?.singleOrNull { i ->
+            val match = old.takeIf { it.size == current[e.identity]?.size }?.singleOrNull { i ->
                 dist(prev!!.elements[i], e) <= maxShift
             }?.takeIf { i ->
-                old.size == 1 || elements.count { it.identity == e.identity && dist(prev!!.elements[i], it) <= maxShift } == 1
+                old.size == 1 || current.getValue(e.identity).count { dist(prev!!.elements[i], it) <= maxShift } == 1
             }
             if (match == null) "$prefix${next++}" else prev!!.ids[match]
+        }
+        retired.entries.removeAll { (_, record) ->
+            time - record.seen > TTL || current[record.element.identity]?.size != 1
         }
         prev?.let { old ->
             val kept = ids.toSet()
             old.ids.forEachIndexed { i, id ->
                 val e = old.elements[i]
-                if (id !in kept && groups[e.identity]?.size == 1 && counts[e.identity] == 1 &&
+                if (id !in kept && groups[e.identity]?.size == 1 && current[e.identity]?.size == 1 &&
                     !e.sensitive && (!e.resId.isNullOrBlank() || !e.desc.isNullOrBlank() || (!e.editable && e.readable)))
                     retired[id] = Retired(e, version, lastRead)
             }

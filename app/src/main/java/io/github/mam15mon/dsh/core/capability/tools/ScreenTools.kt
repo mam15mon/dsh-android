@@ -247,33 +247,37 @@ class ScreenTools @Inject constructor(
     private class Hit(val node: AccessibilityNodeInfo?, val x: Int, val y: Int, val label: String?, val note: String? = null)
 
     /** Resolves `node` (e…, t…, or a bare number) / `text` against the fresh read [r]. Null when neither was given. */
-    private suspend fun locate(call: CallContext, t: ScreenTarget, args: JsonObject, r: Read): Hit? {
+    private suspend fun locate(call: CallContext, t: ScreenTarget, args: JsonObject, r: Read, refresh: Boolean = true): Hit? {
         val id = args.optStr("node")?.let(StableIds::normalize)
         val text = args.optStr("text")
         val v = view(call, t.displayId)
+        suspend fun current(i: Int, note: String?): Hit {
+            val node = r.snap.nodes[i]
+            val element = r.frame.elements[i]
+            if (node.matches(element)) return Hit(node, element.x, element.y, element.label, note)
+            if (refresh) {
+                val fresh = read(call, t.displayId)
+                if (fresh.frame.pageVersion == r.frame.pageVersion && fresh.frame.packageName == r.frame.packageName) {
+                    val original = JsonObject(mapOf("node" to kotlinx.serialization.json.JsonPrimitive(r.frame.ids[i])))
+                    return locate(call, t, original, fresh, false) ?: throw InvalidArgsException("Target missing")
+                }
+            }
+            throw InvalidArgsException("Target changed; call screen_read again")
+        }
         if (id != null && !id.startsWith("t")) {
             return when (val l = v.ids.resolve(id, r.frame)) {
-                is StableIds.Lookup.Found -> hit(r, l.index, null)
-                is StableIds.Lookup.Relocated -> hit(r, l.index, "$id relocated to ${l.newId}.")
+                is StableIds.Lookup.Found -> current(l.index, null)
+                is StableIds.Lookup.Relocated -> current(l.index, "$id relocated to ${l.newId}.")
                 else -> throw InvalidArgsException("Stale or ambiguous node; call screen_read again")
             }
         }
         if (id == null) {
             if (text == null) return null
-            r.frame.textIndex(text)?.let { return hit(r, it, null) }
+            r.frame.textIndex(text)?.let { return current(it, null) }
         }
-        val line = v.state.freshLine(r.frame, id, text, recognize(args, t, r.frame).lines)
+        val line = v.state.freshLine(r.frame, id, text, recognize(ScreenOcr.forTarget(args), t, r.frame).lines)
         if (!read(call, t.displayId).frame.sameLayout(r.frame)) throw InvalidArgsException("Screen changed during OCR")
         return Hit(null, line.x, line.y, line.text)
-    }
-
-    private fun hit(r: Read, i: Int, note: String?): Hit {
-        val e = r.frame.elements[i]
-        val node = r.snap.nodes[i]
-        if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled || node.windowId != e.windowId ||
-            !e.sensitive && (node.text?.toString()?.take(120) != e.text || node.contentDescription?.toString()?.take(120) != e.desc))
-            throw InvalidArgsException("Target changed; call screen_read again")
-        return Hit(node, e.x, e.y, e.label, note)
     }
 
     /** The labelled element nearest to a coordinate tap (for pacing), within 80 px. */
@@ -491,8 +495,15 @@ class ScreenTools @Inject constructor(
                 var r = read(call, d)
                 var hit = target(r)
                 // The wait can be long: find the target again on the screen as it is after it.
-                val paced = pace(call, r.frame.packageName, hit)?.also { r = read(call, d); hit = target(r) }
+                val paced = pace(call, r.frame.packageName, hit)?.also {
+                    val fresh = read(call, d)
+                    if (!r.frame.sameLayout(fresh.frame)) throw InvalidArgsException("Screen changed during wait; read again")
+                    r = fresh
+                    hit = target(r)
+                }
                 val watch = if (t.agent) agent.watch(call.sessionId) else null
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (t.agent && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over", "User took over")
                 val c = hit.node?.let(::clickable)
                 val tapped = if (c != null && (!long || c.isLongClickable)) {
                     c.performAction(if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK)
@@ -572,7 +583,7 @@ class ScreenTools @Inject constructor(
                 val m = metrics(d)
                 val watch = if (t.agent) agent.watch(call.sessionId) else null
                 val setter = WheelSetter(svc(), d, m.heightPixels, m.density) {
-                    if (args.bool("ocr") == false) null else recognize(JsonObject(args + ("ocr" to kotlinx.serialization.json.JsonPrimitive(true))),
+                    if (args.bool("ocr") == false) null else recognize(ScreenOcr.forTarget(args),
                         t, read(call, d).frame).lines
                 }
                 return when (val out = setter.set(hit.node, x, y, value)) {

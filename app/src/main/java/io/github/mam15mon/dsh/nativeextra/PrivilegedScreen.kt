@@ -85,12 +85,13 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
 
         val before = read()
         val params = JSONObject(args.toString()).put("_seq", before.seq).put("_page", before.pageVersion)
-            .put("_fingerprint", before.fingerprint).put("_layout", before.elements.hashCode())
+
         if (name == "screen_tap") {
             val id = args.optStr("node")?.let(StableIds::normalize)
             val text = args.optStr("text")
             if (id?.startsWith("t") == true || id == null && text != null && before.textIndex(text) == null) {
-                val line = state.freshLine(before, id, text, recognize(before).lines)
+                val fresh = ocr.observe(ScreenOcr.forTarget(args), before) { capture(display, 0) }
+                val line = state.freshLine(before, id, text, fresh.lines)
                 params.remove("node")
                 params.remove("text")
                 params.put("x", line.x).put("y", line.y)
