@@ -123,6 +123,7 @@ function startEngine(dshHome, home, tmp) {
   child.stderr.on('data', d => { e.stderr += d })
   rpcPeer(child.stdio[3], child.stdio[3], async (method, params) => {
     if (method === 'capability/list') return { tools: TOOLS }
+    if (method === 'run/check') return { allowed: true }
     if (method === 'capability/invoke') {
       const g = gate(params.args?.tag)
       g.started.resolve()

@@ -242,6 +242,7 @@ if (!PHASES.has('B')) {
   const PNG_1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
   let listCalls = 0
   const bridge = rpcPeer(eng.child.stdio[3], eng.child.stdio[3], 'bridge', async (method, params) => {
+    if (method === 'run/check') return { allowed: true }
     if (method === 'command-policy/get') return {}
     bridgeLog.push({ method, params })
     detail(`[bridge] <- ${method} ${JSON.stringify(params).slice(0, 300)}`)
@@ -593,6 +594,7 @@ if (!PHASES.has('E')) {
   ]
   const invokes = []
   rpcPeer(eng.child.stdio[3], eng.child.stdio[3], 'bridge-e', async (method, params) => {
+    if (method === 'run/check') return { allowed: true }
     if (method === 'command-policy/get') return {}
     if (method === 'capability/list') return { tools }
     if (method === 'capability/invoke') {
@@ -801,6 +803,7 @@ if (!PHASES.has('G')) {
   ]
   const invokes = []
   rpcPeer(eng.child.stdio[3], eng.child.stdio[3], 'bridge-g', async (method, params) => {
+    if (method === 'run/check') return { allowed: true }
     if (method === 'command-policy/get') return {}
     if (method === 'capability/list') return { tools }
     if (method === 'capability/invoke') { invokes.push(params); return { ok: true, content: [{ type: 'text', text: 'Download/\n  notes.txt' }] } }
@@ -918,6 +921,7 @@ if (!PHASES.has('H')) {
   const boot = async tag => {
     const eng = startEngine(env, true)
     rpcPeer(eng.child.stdio[3], eng.child.stdio[3], `bridge-h${tag}`, async (method, params) => {
+      if (method === 'run/check') return { allowed: true }
       if (method === 'command-policy/get') return {}
       if (method === 'capability/list') return { tools }
       if (method === 'capability/invoke') { invokes.push(params); return { ok: true, content: [{ type: 'text', text: `${params.tool} done: ${JSON.stringify(params.args)}` }] } }

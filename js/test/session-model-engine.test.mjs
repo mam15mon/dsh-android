@@ -11,7 +11,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -83,6 +83,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] } },
 ]
 const events = []
+const blocked = new Set()
 const gates = new Map()
 function gate(tag) {
   let g = gates.get(tag)
@@ -120,6 +121,7 @@ before(async () => {
   child.stderr.on('data', d => { engine.stderr += d })
   rpcPeer(child.stdio[3], child.stdio[3], async (method, params) => {
     if (method === 'capability/list') return { tools: TOOLS }
+    if (method === 'run/check') return { allowed: !blocked.has(params.sessionId) }
     if (method === 'capability/invoke') {
       const g = gate(params.args?.tag)
       g.started.resolve()
@@ -193,6 +195,29 @@ test('an unknown route or an unsupported level is refused; null goes back to the
   await prompt(sessionId, '[case:refused] 你好')
   await idle(sessionId)
   assert.deepEqual(sent('refused'), [{ model: 'chat-a', effort: undefined }])
+})
+
+test('a pause during a device call stops the next exempt HOME write without blocking another session', async () => {
+  const sessionId = 'sm-paused'
+  const file = join(root, 'home', 'paused.txt')
+  const other = join(root, 'home', 'other.txt')
+  const write = file_path => ['write', { file_path, content: 'ok' }]
+  scripts.set('pause', [{ tools: [['load_tools', { names: ['device_wait'] }]] },
+    { tools: [['device_wait', { tag: 'pause' }]] }, { tools: [write(file)] }])
+  await engine.sdk.request('android/session/permission', { sessionId, preset: 'workspace-write' })
+  await prompt(sessionId, '[case:pause] Wait then write.')
+  await until(gate('pause').started.promise)
+  blocked.add(sessionId)
+  gate('pause').release()
+  await idle(sessionId)
+  assert.equal(existsSync(file), false)
+  assert.ok(events.some(e => e.sessionId === sessionId && JSON.stringify(e.event).includes('RUN_BLOCKED')))
+  scripts.set('active', [{ tools: [write(other)] }])
+  await engine.sdk.request('android/session/permission', { sessionId: 'sm-active', preset: 'danger-full-access' })
+  await prompt('sm-active', '[case:active] Write.')
+  await idle('sm-active')
+  assert.equal(readFileSync(other, 'utf8'), 'ok')
+  assert.equal(existsSync(file), false)
 })
 
 test('an automation offers exactly its approved tool to the model and can invoke it', async () => {
