@@ -115,4 +115,30 @@ class ScreenStateTest {
         assertEquals(3, reads)
         assertEquals(80, final.elements.single().y)
     }
+
+    @Test fun bindingsRejectFallbackAndRecreatedAgentDisplays() {
+        assertFalse(screenBound("agent", 7, ScreenTarget(0, false), null))
+        assertFalse(screenBound("agent", 7, ScreenTarget(8, true), 8))
+        assertFalse(screenBound("agent", 7, ScreenTarget(7, true), null))
+        assertTrue(screenBound("agent", 7, ScreenTarget(7, true), 7))
+        assertTrue(screenBound("main", 7, ScreenTarget(0, false), 7))
+    }
+
+    @Test fun textTargetCannotSelectAnOppositeActionOrAmbiguousLabel() {
+        val other = ids.assign("app", listOf(b.copy(text = "取消关注")))
+        assertNull(other.textIndex("关注"))
+        assertEquals(false, request("""{"expect":{"text":"关注"}}""").matches(other, Recognition()))
+        assertThrows(InvalidArgsException::class.java) { ids.assign("app", listOf(b, b)).textIndex("Buy") }
+        assertThrows(InvalidArgsException::class.java) {
+            state.freshLine(other, null, "关注", listOf(OcrLine("取消关注", 30, 40)))
+        }
+    }
+
+    @Test fun unchangedTreeStaysParseableAfterGuardReminder() {
+        val read = request("""{"return_mode":"tree"}""", "screen_read")
+        state.result(read, info, frame, Recognition())
+        val result = state.result(read, info, frame, Recognition()).appendText("guard")
+        assertEquals("agent", Json.parseToJsonElement(result.text()).jsonObject.str("screen"))
+        assertTrue((result.content.last() as Content.Text).text.contains("guard"))
+    }
 }
