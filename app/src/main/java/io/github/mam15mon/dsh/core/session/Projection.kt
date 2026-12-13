@@ -361,7 +361,7 @@ object Projector {
                     val text = textOf(msg["content"])
                     t.blocks.replaceAll { b ->
                         if (b !is Block.Tool || b.callId != callId || b.endTime != null) return@replaceAll b
-                        val screen = ScreenProgress.parse(b.name, text, isError)
+                        val screen = ScreenProgress.parse(b.name, text.ifBlank { err?.s("reason").orEmpty() }, isError)
                         b.copy(
                             screen = screen,
                             state = when {

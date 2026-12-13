@@ -79,6 +79,19 @@ class RunWatchTest {
         assertEquals(ScreenProgress(2, 5, BatchStop.Failed), restored.batch)
     }
 
+    @Test fun failedBridgePrefixPreservesVerifiedCountsWithoutRenderingRawError() {
+        val progress = ScreenProgress.parse("screen_batch",
+            "[failed] unavailable\n" + """{"completed":2,"total":4,"stopReason":"timeout"}""", error = true)
+        assertEquals(ScreenProgress(2, 4, BatchStop.Timeout), progress)
+    }
+
+    @Test fun aNewRunCannotReleaseAnOldCallback() = runBlocking {
+        val flow = MutableStateFlow(SessionLive("a", running = true, runStartedAt = 1, watch = watch.copy(hold = RunHold.Manual)))
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { flow.awaitRun() }
+        flow.value = SessionLive("a", running = true, runStartedAt = 2)
+        assertFalse(answer.await())
+    }
+
     @Test fun quantitiesAndScreenOutcomesRequireEvidence() {
         val p = ScreenProgress.parse("screen_tap", """{"action_sent":true,"expected_result":null,"package":null}""" + "\nextra")!!
         assertEquals(true, p.sent)

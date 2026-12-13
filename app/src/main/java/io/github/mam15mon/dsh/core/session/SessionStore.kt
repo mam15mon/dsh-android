@@ -115,6 +115,8 @@ class SessionStore @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> android.util.Log.e(TAG, "session task crashed", e) })
     private val states = ConcurrentHashMap<String, MutableStateFlow<SessionLive>>()
     private val loadLock = Mutex()
+    private val watchLocks = ConcurrentHashMap<String, Mutex>()
+    private val announced = ConcurrentHashMap<Pair<String, Int>, String>()
     private val approvals = ConcurrentHashMap<String, CompletableDeferred<ApprovalOutcome>>()
     private val questions = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
     private val permissions = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
@@ -1123,8 +1125,6 @@ class SessionStore @Inject constructor(
     }
 
     // Serialize checkpoint changes only within a conversation. No lock is held while waiting for a decision.
-    private val watchLocks = ConcurrentHashMap<String, Mutex>()
-    private val announced = ConcurrentHashMap<Pair<String, Int>, String>()
 
     private suspend fun changeWatch(owner: String, change: (SessionLive) -> SessionLive) = withContext(NonCancellable) {
         watchLocks.getOrPut(owner) { Mutex() }.withLock {
@@ -1261,7 +1261,14 @@ class SessionStore @Inject constructor(
                 if (card is PendingTakeover || !AppVisibility.isForeground) notifyCard(owner, key, slot, headline)
                 val answer = deferred.await()
                 // A permission result may arrive from Android while the session is paused.
-                val proceed = mayProceed(owner)
+                // Android can deliver a result before the timer wakes from deep sleep.
+                val flow = flowOf(owner)
+                flow.value.watch.waits[key]?.let { wait ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (wait.elapsed(now) >= UserWait.TIMEOUT)
+                        changeWatch(owner) { s -> s.copy(watch = s.watch.paused(key, wait.since, now)) }
+                }
+                val proceed = flow.awaitRun() && key in flow.value.watch.waits
                 answered = true
                 return if (proceed) answer else cancelled
             } finally {
@@ -1270,12 +1277,18 @@ class SessionStore @Inject constructor(
         } finally {
             registry.remove(key, deferred)
             changeWatch(owner) { s ->
-                if (announced.remove(owner to slot, key)) runCatching { Notifications.cancelSession(context, owner, slot) }
                 val w = s.watch
                 val expired = !answered && key in w.waits && !stopping && (w.hold == null || w.hold.resumable) &&
                     !(card is PendingPermission && card.what == io.github.mam15mon.dsh.core.platform.SHIZUKU_WHAT && !s.blocked)
                 val next = if (expired) w.copy(hold = RunHold.Expired, blockedOn = kind) else w
                 s.withoutPending(key).copy(watch = next.copy(waits = w.waits - key))
+            }
+            withContext(NonCancellable) {
+                watchLocks.getOrPut(owner) { Mutex() }.withLock {
+                    if (announced.remove(owner to slot, key)) runCatching { Notifications.cancelSession(context, owner, slot) }
+                    val live = flowOf(owner).value
+                    if (live.watch.hold == RunHold.Expired) cancelCards(live)
+                }
             }
         }
     }
