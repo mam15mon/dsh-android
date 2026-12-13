@@ -92,7 +92,7 @@ fun TrajectoryView(vm: ConversationController) {
     val context = LocalContext.current
     var shownTurns by remember(live.sessionId) { mutableIntStateOf(PAGE_TURNS) }
     val collapsed = remember(live.sessionId) { mutableStateMapOf<String, Boolean>() }
-    var inspecting by remember { mutableStateOf<TrajRecord?>(null) }
+    var inspecting by remember(live.sessionId) { mutableStateOf<String?>(null) }
     val visibleTurns = t.turns.takeLast(shownTurns)
     val rows = remember(visibleTurns, collapsed.toMap()) {
         visibleTurns.flatMap { turn -> listOf<Row_>(TurnRow(turn)) + if (collapsed[turn.key] == true) emptyList() else turn.records.map { RecRow(it, turn) } }
@@ -114,7 +114,7 @@ fun TrajectoryView(vm: ConversationController) {
         follow = false
         val idx = rows.indexOfFirst { it is RecRow && it.rec.id == id }
         if (idx >= 0) list.scrollToItem(idx + offset)
-        inspecting = rec
+        inspecting = rec.id
         vm.focusRecord.value = null
     }
 
@@ -143,13 +143,15 @@ fun TrajectoryView(vm: ConversationController) {
             items(rows, key = { it.key }) { r ->
                 when (r) {
                     is TurnRow -> TurnHeaderRow(r.turn, collapsed[r.turn.key] == true) { collapsed[r.turn.key] = !(collapsed[r.turn.key] ?: false) }
-                    is RecRow -> RecordRow(r.rec, r.turn) { inspecting = r.rec }
+                    is RecRow -> RecordRow(r.rec, r.turn) { inspecting = r.rec.id }
                 }
             }
             if (t.records.isEmpty()) item { Text(stringResource(R.string.traj_empty), Modifier.padding(24.dp), style = DshType.xs13, color = c.labelTertiary) }
         }
     }
-    inspecting?.let { rec -> Inspector(rec, live.sessionId) { inspecting = null } }
+    inspecting?.let { id -> t.records.firstOrNull { it.id == id } }?.let { rec ->
+        Inspector(rec, live.sessionId) { inspecting = null }
+    }
 }
 
 fun kindColor(k: RecordKind, c: DshColors): Color = when (k) {
@@ -187,7 +189,8 @@ private fun Timeline(records: List<TrajRecord>, start: Long, end: Long, modifier
         val laneH = (size.height - 8.dp.toPx()) / 3
         records.forEach { r ->
             val x = (r.start - start).toFloat() / span * size.width
-            val w = (((r.end ?: end) - r.start).toFloat() / span * size.width).coerceAtLeast(2.dp.toPx())
+            val until = r.end ?: if (r.status == RecordStatus.Pending) end else r.start
+            val w = ((until - r.start).toFloat() / span * size.width).coerceAtLeast(2.dp.toPx())
             val y = 4.dp.toPx() + (lanes[r.kind] ?: 2) * laneH
             drawRoundRect(kindColor(r.kind, c), Offset(x, y + 1), Size(w, laneH - 2), CornerRadius(2.dp.toPx()))
         }
@@ -221,6 +224,16 @@ private fun turnSummary(context: android.content.Context, turn: TrajTurn): Strin
         turn.usage.cacheHitRate?.let { context.getString(R.string.usage_cache_hit_short, Fmt.percent(it)) },
         turn.firstOutputMs?.let { context.getString(R.string.traj_turn_first, Fmt.shortDuration(it)) },
     ).joinToString(" · ")
+}
+
+internal fun RecordStatus.label() = when (this) {
+    RecordStatus.Pending -> R.string.code_running
+    RecordStatus.Waiting -> R.string.watch_record_waiting
+    RecordStatus.Paused -> R.string.watch_record_paused
+    RecordStatus.Interrupted -> R.string.watch_record_interrupted
+    RecordStatus.Unverified -> R.string.watch_unknown
+    RecordStatus.Failed -> R.string.watch_record_failed
+    RecordStatus.Ok -> null
 }
 
 @Composable
@@ -259,7 +272,8 @@ private fun RecordRow(r: TrajRecord, turn: TrajTurn, onClick: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             if (r.status == RecordStatus.Pending) Spinner(12.dp)
-            else r.duration?.takeIf { r.kind != RecordKind.User && r.kind != RecordKind.Context }?.let { Text(Fmt.shortDuration(it), style = DshType.mono11, color = c.labelTertiary) }
+            else r.status.label()?.let { Text(stringResource(it), style = DshType.xs13, color = if (r.status == RecordStatus.Failed) c.error else c.labelSecondary) }
+            r.duration?.takeIf { r.kind != RecordKind.User && r.kind != RecordKind.Context }?.let { Text(Fmt.shortDuration(it), style = DshType.mono11, color = c.labelTertiary) }
             r.usage?.takeIf { !it.isEmpty }?.let { Text("${Fmt.tokens(it.total)} tok", style = DshType.mono11, color = c.labelCaption) }
         }
     }

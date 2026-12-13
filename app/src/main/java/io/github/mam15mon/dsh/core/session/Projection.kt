@@ -547,7 +547,8 @@ object Projector {
 
     // ---- trajectory projection (port of dsh ui-trajectory, phone subset) -----------------------
 
-    fun trajectory(events: List<LoggedEvent>, children: List<List<LoggedEvent>>, running: Boolean): Trajectory {
+    fun trajectory(events: List<LoggedEvent>, children: List<List<LoggedEvent>>, running: Boolean,
+                   pending: RecordStatus = if (running) RecordStatus.Pending else RecordStatus.Interrupted): Trajectory {
         val turns = mutableListOf<TrajTurnB>()
         val between = TrajTurnB(null, 0)
         fun cur(): TrajTurnB = turns.lastOrNull()?.takeIf { it.end == null } ?: between
@@ -556,10 +557,15 @@ object Projector {
         val toolTurn = HashMap<String, TrajTurnB>()
         var lastTime = events.firstOrNull()?.time ?: 0L
         var cumulative = Usage()
+        var interrupted = false
         for (e in events) {
             val d = e.data
             when (e.type) {
-                "turn/start" -> turns += TrajTurnB(d.i("turn"), e.time)
+                "turn/start" -> {
+                    interrupted = false
+                    turns += TrajTurnB(d.i("turn"), e.time)
+                }
+                "app/stopped" -> interrupted = true
                 "turn/end" -> cur().let { t ->
                     if (t !== between && t.number != null && d.i("turn") != null && d.i("turn") != t.number) return@let
                     if (t !== between) t.end = e.time
@@ -614,8 +620,11 @@ object Projector {
                         else r.copy(end = e.time, status = if (d.s("error") != null) RecordStatus.Failed else RecordStatus.Ok)
                     } }
                 }
-                "app/error" -> cur().records += TrajRecord("e${e.seq}", RecordKind.Error, e.seq, d.s("message") ?: "", e.time, e.time, null,
-                    RecordStatus.Failed, null, null, d.s("message"), null, d)
+                "app/error" -> {
+                    interrupted = true
+                    cur().records += TrajRecord("e${e.seq}", RecordKind.Error, e.seq, d.s("message") ?: "", e.time, e.time, null,
+                        RecordStatus.Failed, null, null, d.s("message"), null, d)
+                }
             }
             lastTime = e.time
         }
@@ -629,6 +638,8 @@ object Projector {
                     val callId = d.s("callId") ?: continue
                     childCalls[callId] = TrajRecord("s$callId", RecordKind.Subtool, e.seq, d.s("name") ?: "?", e.time, null, null, RecordStatus.Pending,
                         callId, d.s("arguments"), null, null, d, toolName = d.s("name"))
+                } else if (e.type == "turn/end" || e.type == "app/stopped" || e.type == "app/error" || e.type == "turn/start") {
+                    childCalls.replaceAll { _, r -> if (r.status == RecordStatus.Pending) r.copy(status = RecordStatus.Interrupted) else r }
                 } else if (e.type == "tool/result" && !e.isReplacement()) {
                     val msg = d.o("message") ?: continue
                     val id = msg.s("toolCallId") ?: continue
@@ -642,13 +653,18 @@ object Projector {
                 t.records += r
             }
         }
+        val current = allTurns.last().takeIf { it.end == null && !interrupted }
         val built = allTurns.filter { it.records.isNotEmpty() }.map { t ->
+            val status = if (t === current) pending else RecordStatus.Interrupted
+            if (status != RecordStatus.Pending) t.records.replaceAll { r ->
+                if (r.status == RecordStatus.Pending) r.copy(status = status) else r
+            }
             val recs = t.records.sortedWith(compareBy({ it.start }, { it.seq }))
             TrajTurn(if (t.number == null) "between" else "turn${t.number}_${t.start}", t.number, recs, t.start,
-                t.end ?: recs.maxOfOrNull { it.end ?: it.start }, recs.mapNotNull { it.usage }.fold(Usage()) { a, b -> a + b })
+                t.end, recs.mapNotNull { it.usage }.fold(Usage()) { a, b -> a + b })
         }.sortedBy { it.start }
         val start = events.firstOrNull()?.time ?: 0L
-        val end = if (running) System.currentTimeMillis() else (events.lastOrNull()?.time ?: start)
+        val end = if (running && pending == RecordStatus.Pending && current != null) System.currentTimeMillis() else (events.lastOrNull()?.time ?: start)
         return Trajectory(built, start, end, cumulative)
     }
 
@@ -659,7 +675,17 @@ object Projector {
 }
 
 enum class RecordKind { User, Context, Assistant, Tool, Subtool, Compaction, Error }
-enum class RecordStatus { Ok, Failed, Unverified, Pending }
+enum class RecordStatus { Ok, Failed, Unverified, Pending, Waiting, Paused, Interrupted }
+
+/** Only a live call in an executing turn may animate. Missing results have no end time. */
+internal val SessionLive.pendingStatus: RecordStatus
+    get() = when {
+        watch.hold?.resumable == true -> RecordStatus.Paused
+        blocked || reconnecting -> RecordStatus.Interrupted
+        hasPendingRequest || waitingForUnlock || waitingForNetwork || startingEngine -> RecordStatus.Waiting
+        running -> RecordStatus.Pending
+        else -> RecordStatus.Interrupted
+    }
 
 data class TrajRecord(
     val id: String,

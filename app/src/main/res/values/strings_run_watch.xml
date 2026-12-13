@@ -28,4 +28,8 @@
     <string name="watch_tool_time">工具用时 %1$s</string>
     <string name="watch_task">当前任务</string>
     <string name="watch_return_request">返回请求</string>
+    <string name="watch_record_waiting">等待中</string>
+    <string name="watch_record_paused">已挂起</string>
+    <string name="watch_record_interrupted">已中断</string>
+    <string name="watch_record_failed">失败</string>
 </resources>

@@ -59,7 +59,7 @@ private enum class Tab(val label: Int) { Input(R.string.tab_input), Output(R.str
 fun Inspector(r: TrajRecord, sessionId: String, onDismiss: () -> Unit) {
     val c = Dsh.colors
     val context = LocalContext.current
-    val shots = remember(r.id) { r.callId?.let { ShotStore.files(context, sessionId, it) } ?: emptyList() }
+    val shots = remember(r.id, r.end) { r.callId?.let { ShotStore.files(context, sessionId, it) } ?: emptyList() }
     val tabs = remember(shots) { Tab.entries.filter { it != Tab.Images || shots.isNotEmpty() } }
     var tab by remember(r.id) { mutableIntStateOf(if (r.kind == RecordKind.Tool || r.kind == RecordKind.Subtool) 0 else 1) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -75,6 +75,7 @@ fun Inspector(r: TrajRecord, sessionId: String, onDismiss: () -> Unit) {
                 }, Modifier.weight(1f), style = DshType.s14m, color = c.labelPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconBtn(R.drawable.dsw_copy_outline, { copyText(context, prettyJson((r.resultRaw ?: r.raw).toString())) }, contentDescription = stringResource(R.string.copy_json))
             }
+            r.status.label()?.let { Text(stringResource(it), style = DshType.xs13, color = if (r.status == RecordStatus.Failed) c.error else c.labelSecondary) }
             Spacer(Modifier.padding(4.dp))
             Segmented(tabs.map { stringResource(it.label) }, tab.coerceAtMost(tabs.lastIndex), { tab = it })
             Spacer(Modifier.padding(6.dp))
@@ -109,7 +110,7 @@ private fun InputTab(r: TrajRecord) {
 private fun OutputTab(r: TrajRecord) {
     val c = Dsh.colors
     val text = r.output
-    if (text.isNullOrBlank()) Text(stringResource(if (r.status == RecordStatus.Pending) R.string.code_running else R.string.traj_no_output), style = DshType.xs13, color = c.labelTertiary)
+    if (text.isNullOrBlank()) Text(stringResource(R.string.traj_no_output), style = DshType.xs13, color = c.labelTertiary)
     else CodeCard(text, label = stringResource(R.string.col_output), maxHeight = 600.dp)
     if (r.tools.isNotEmpty()) KeyValue(stringResource(R.string.col_tools), r.tools.joinToString(", "), mono = true)
     (r.resultRaw ?: r.raw).let { raw -> SettingsCard { Column(Modifier.padding(12.dp).horizontalScroll(rememberScrollState())) { JsonTree(raw) } } }

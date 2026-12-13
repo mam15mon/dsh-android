@@ -28,4 +28,8 @@
     <string name="watch_tool_time">Tool time %1$s</string>
     <string name="watch_task">Current task</string>
     <string name="watch_return_request">Return to request</string>
+    <string name="watch_record_waiting">Waiting</string>
+    <string name="watch_record_paused">On hold</string>
+    <string name="watch_record_interrupted">Interrupted</string>
+    <string name="watch_record_failed">Failed</string>
 </resources>

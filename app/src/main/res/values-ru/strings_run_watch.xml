@@ -28,4 +28,8 @@
     <string name="watch_tool_time">Время инструмента %1$s</string>
     <string name="watch_task">Текущая задача</string>
     <string name="watch_return_request">К запросу</string>
+    <string name="watch_record_waiting">Ожидание</string>
+    <string name="watch_record_paused">Пауза</string>
+    <string name="watch_record_interrupted">Прервано</string>
+    <string name="watch_record_failed">Ошибка</string>
 </resources>
