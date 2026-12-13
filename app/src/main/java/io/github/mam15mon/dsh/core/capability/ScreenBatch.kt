@@ -154,6 +154,7 @@ internal class ScreenBatch(
     private val invokeStep: suspend (String, JsonObject, CallContext, suspend () -> Unit) -> ToolResult,
 ) : ToolSet {
     private val busy = Mutex()
+    private val activeRoots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun tool(name: String, desc: String, schema: SchemaBuilder.() -> Unit) =
         object : Tool(name, ToolGroup.Screen, if (name == "screen_wait_until") Risk.read else Risk.write, true, desc, {
@@ -163,9 +164,12 @@ internal class ScreenBatch(
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val p = call.batchProgress ?: BatchProgress()
-                if (!busy.tryLock()) return p.result("batch_busy")
+                // Keep the journal exclusive, but let another root use the screen during a card.
+                val root = call.sessionId.substringBefore('/')
+                if (!activeRoots.add(root)) return p.result("batch_busy")
                 return try {
-                    withTimeoutOrNull(60_000L) {
+                    call.executeWithin(minOf(60_000L, call.executionMs)) {
+                        busy.lock(p)
                         withContext(Dispatchers.IO) { Run(call, p).execute(name, args) }
                     } ?: p.result("timeout")
                 } catch (e: BatchStop) {
@@ -177,7 +181,8 @@ internal class ScreenBatch(
                 } catch (_: Exception) {
                     p.result("batch_failed")
                 } finally {
-                    busy.unlock()
+                    if (busy.holdsLock(p)) busy.unlock(p)
+                    activeRoots.remove(root)
                 }
             }
         }
@@ -280,6 +285,9 @@ internal class ScreenBatch(
             checkScreen()
             boundCall = CallContext(sid, call.callId, call.unattended, call.deadlineMs, call.viaEngine, p.display)
             boundCall.runAllowed = call.runAllowed
+            boundCall.execution = call.execution
+            boundCall.batchProgress = p
+            boundCall.batchLock = busy
             val signature = digest(buildJsonArray { add(name); add(JsonObject(input - "operation_id" - "screen")) })
             // One operation pins its resolved screen and display in the record, even if the default later changes.
             val key = digest(JsonPrimitive(input.str("operation_id") ?: signature))

@@ -193,11 +193,8 @@ class CapabilityHub @Inject constructor(
     }
 
     /**
-     * Executes one call. Also used directly by rule "steps" actions (no engine involved). Every wait
-     * for the user (unlock, permission card, Shizuku card, takeover) is bounded by the call's deadline
-     * (`timeoutMs` from the request, else the tool's descriptor) and is cancelled with the call; the
-     * tool itself only starts once those waits are over and the call is still live. [viaEngine]: the
-     * call came over the bridge, so the engine's policy (plugin-guard hardline, approvals) saw it first.
+     * Executes one call. Direct rule steps retain their wall-clock deadline. Attended bridge calls
+     * also have a separate allowance for unlock, permission cards, approvals and takeover.
      */
     suspend fun invoke(params: JsonObject, viaEngine: Boolean = false): ToolResult =
         dispatch(params, viaEngine, batchProgress(params))
@@ -235,7 +232,10 @@ class CapabilityHub @Inject constructor(
         val budget = requested ?: if (sessionId.isEmpty() || unattended && tool.needsUnlock) UNATTENDED_UNLOCK_WAIT_MS else tool.descriptor.timeoutMs
         // Answer a little before the engine gives up, so the model gets a clear result instead of a bare timeout.
         val budgetMs = (budget - ANSWER_MARGIN_MS).coerceAtLeast(budget / 2)
-        val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + budgetMs, viaEngine)
+        val attended = viaEngine && sessionId.isNotEmpty() && !unattended
+        val wallMs = if (attended) budgetMs + USER_WAIT_MS else budgetMs
+        val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + wallMs, viaEngine)
+        call.executionMs = budgetMs
         call.runAllowed = { sessions.get().runAllowed(it) }
         call.batchProgress = progress
         val liveKey = liveSeq.incrementAndGet()
@@ -243,10 +243,14 @@ class CapabilityHub @Inject constructor(
         val mainScreen = name.startsWith("screen_") && (args.str("screen") == "main" || agentScreen.current(sessionId) == null)
         _live.update { it + (liveKey to LiveCall(sessionId, name, mainScreen, acts = tool.descriptor.risk != Risk.read)) }
         val result = try {
-            withTimeoutOrNull(budgetMs) {
+            withTimeoutOrNull(wallMs) {
                 call.checkRun()
                 // The individual steps own the lock/permission gates and guard accounting.
-                if (progress == null) run(tool, name, args, call) else tool.invoke(args, call)
+                when {
+                    progress != null -> tool.invoke(args, call)
+                    attended -> call.executeWithin(budgetMs) { run(tool, name, args, call) }
+                    else -> run(tool, name, args, call)
+                }
             }?.also {
                 experience.observe(sessionId, name, args, it)
                 agentStepCache.observe(sessionId, name, args, it)
@@ -256,13 +260,8 @@ class CapabilityHub @Inject constructor(
         } finally {
             _live.update { it - liveKey }
         }
-        return result ?: progress?.result("timeout") ?: call.waitingFor.let { waiting ->
-            if (waiting != null) ToolResult.error("waiting_for_user",
-                "Still waiting for the user to $waiting after ${budgetMs / 1000}s, so the call was cancelled and nothing was done. " +
-                    "Call the tool again when the user is ready, or tell them what is needed.")
-            else ToolResult.error("timeout", "The step did not finish within ${budgetMs / 1000}s and was cancelled. " +
-                "Check the current state (e.g. screen_read / device_status) before retrying.")
-        }
+        return result ?: progress?.result("timeout") ?: ToolResult.error("timeout",
+            "The call timed out. Verify the current state before taking any further action.")
     }
 
     /**
@@ -403,6 +402,7 @@ class CapabilityHub @Inject constructor(
         /** Fixed-step automations (no engine): how long a needsUnlock step waits for the user to unlock. */
         const val UNATTENDED_UNLOCK_WAIT_MS = 2 * 60 * 60_000L
         const val ANSWER_MARGIN_MS = 5_000L
+        const val USER_WAIT_MS = 15 * 60_000L
     }
 }
 

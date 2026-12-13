@@ -3,8 +3,15 @@ package io.github.mam15mon.dsh.core.capability
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -32,11 +39,7 @@ data class ToolDescriptor(
     val inputSchema: JsonObject,
     val risk: Risk,
     val needsUnlock: Boolean,
-    /**
-     * The single source of truth for this tool's time budget (docs/ENGINE-CONTRACT.md §3.1). The
-     * plugin uses it as the dsh tool timeout and sends it back in `capability/invoke`; the app answers
-     * (or gives up waiting for the user) before it runs out, so a timed-out call never acts later.
-     */
+    /** Execution budget. The bridge also allows time for attended user decisions. */
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
 ) {
     companion object {
@@ -91,6 +94,26 @@ open class PermissionMissingException(val what: String) : Exception(what)
 class InvalidArgsException(message: String) : Exception(message)
 internal class RunBlocked : CancellationException("Session is no longer allowed to act")
 
+/** One cancellable timer across retries and batch steps. Only explicit user waits stop the clock. */
+internal class ExecutionBudget(private val scope: CoroutineScope, private var remainingMs: Long) {
+    class Expired : Exception()
+    private var started = 0L
+    private lateinit var timer: Job
+
+    fun resume() {
+        started = System.nanoTime()
+        timer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            delay(remainingMs)
+            throw Expired()
+        }
+    }
+
+    fun pause() {
+        timer.cancel()
+        remainingMs -= (System.nanoTime() - started) / 1_000_000
+    }
+}
+
 /**
  * One capability call. [deadlineMs] (SystemClock.elapsedRealtime) bounds every wait for the user;
  * [waitingFor] names what the call is blocked on so a timeout can say "waiting for the user" rather
@@ -110,6 +133,20 @@ class CallContext(
     internal var batchProgress: BatchProgress? = null
     internal var batchFrame: Frame? = null
     internal var runAllowed: (suspend (String) -> Boolean)? = null
+    internal var executionMs = Long.MAX_VALUE
+    internal var execution: ExecutionBudget? = null
+    internal var batchLock: Mutex? = null
+
+    internal suspend fun executeWithin(ms: Long, block: suspend () -> ToolResult): ToolResult? = try {
+        coroutineScope {
+            val budget = ExecutionBudget(this, ms)
+            execution = budget
+            budget.resume()
+            try { block() } finally { budget.pause(); execution = null }
+        }
+    } catch (_: ExecutionBudget.Expired) {
+        null
+    }
 
     internal suspend fun checkRun() {
         currentCoroutineContext().ensureActive()
@@ -128,8 +165,12 @@ class CallContext(
     /** Runs a user-facing wait, recording what it waits for (cleared when it ends or is cancelled). */
     suspend fun <T> waitFor(what: String, block: suspend () -> T): T {
         checkRun()
+        execution?.pause()
+        batchLock?.unlock(batchProgress)
         waitingFor = what
         val result = try { block() } finally { waitingFor = null }
+        execution?.resume()
+        batchLock?.lock(batchProgress)
         checkRun()
         return result
     }
