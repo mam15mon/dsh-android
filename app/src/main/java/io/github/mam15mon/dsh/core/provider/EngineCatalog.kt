@@ -26,6 +26,8 @@ import kotlinx.serialization.json.JsonPrimitive
 data class EngineCatalog(
     /** In the `llm` service's registration order. */
     val providers: List<EngineProvider> = emptyList(),
+    /** The response contained app routes only. After removing them it still counts as an answer. */
+    val appRoutesOnly: Boolean = false,
 ) {
     /** One registered route. [models] empty = the adapter cannot list (the route exists, its models are unknown). */
     @Serializable
@@ -51,7 +53,13 @@ data class EngineCatalog(
     }
 
     /** Nothing known: the engine has not answered yet (or has no such method). */
-    val isEmpty: Boolean get() = providers.isEmpty()
+    val isEmpty: Boolean get() = providers.isEmpty() && !appRoutesOnly
+
+    /** Strip the routes injected at boot, even if the user removes one while discovery is in flight. */
+    fun withoutAppRoutes(ids: Set<String>): EngineCatalog {
+        val remaining = providers.filterNot { it.id in ids }
+        return if (remaining.size == providers.size) this else EngineCatalog(remaining, appRoutesOnly = remaining.isEmpty())
+    }
 
     fun provider(id: String): EngineProvider? = providers.firstOrNull { it.id == id }
 
@@ -62,7 +70,7 @@ data class EngineCatalog(
      * "unknown", never as "gone": an empty directory must not retire a conversation's saved model.
      */
     fun known(route: String, model: String): Boolean? {
-        if (providers.isEmpty()) return null
+        if (isEmpty) return null
         val p = provider(route) ?: return false
         if (p.models.isEmpty()) return null
         return p.model(model) != null

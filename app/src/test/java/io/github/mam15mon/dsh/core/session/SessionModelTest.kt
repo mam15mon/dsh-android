@@ -146,6 +146,23 @@ class SessionModelTest {
         assertFalse(SessionModels.resolve(bridgeModel, st.copy(engineCatalog = bridge), EngineCatalog.Empty).fellBack)
     }
 
+    @Test fun deletingAnAppProviderCannotResurrectItFromTheLiveOrStoredDirectory() {
+        val own = EngineCatalog.EngineProvider(kimi.id, kimi.name, listOf(EngineCatalog.EngineModel("kimi-k3")))
+        val deleted = st.copy(providers = emptyList())
+        val saved = SessionModel(kimi.id, "kimi-k3")
+        for (listed in listOf(listOf(own), listOf(own) + bridge.providers)) {
+            val live = EngineCatalog(listed).withoutAppRoutes(setOf(kimi.id))
+            val stored = kotlinx.serialization.json.Json.run {
+                decodeFromString(EngineCatalog.serializer(), encodeToString(EngineCatalog.serializer(), live))
+            }
+            for (c in listOf(live, EngineCatalog.effective(EngineCatalog.Empty, stored))) {
+                assertNull(c.provider(kimi.id))
+                assertTrue(SessionModels.resolve(saved, deleted, c).fellBack)
+                assertTrue(SessionModels.available(saved, st, c))
+            }
+        }
+    }
+
     @Test fun aDirectoryWithoutTheRouteFallsBackToTheDefault() {
         for (gone in listOf(
             EngineCatalog(listOf(EngineCatalog.EngineProvider("kimi", "Kimi", listOf(EngineCatalog.EngineModel("kimi-k3"))))),   // plugin gone
