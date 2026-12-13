@@ -1,0 +1,127 @@
+package io.github.mam15mon.dsh.core.session
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RunWatchTest {
+    private val first = UserWait(WaitKind.Question, 1_000)
+    private val second = UserWait(WaitKind.Permission, 6_000)
+    private val watch = RunWatch(mapOf("a" to first, "b" to second))
+    private fun checkpoint(seq: Long, w: RunWatch) = LoggedEvent(seq, RunWatch.EVENT, 100, w.checkpoint())
+
+    @Test fun remindersAndPauseUseTheOriginalRequestClock() {
+        assertEquals(60_000L, first.nextTick(1_000))
+        assertEquals(1L, first.nextTick(60_999))
+        assertEquals(60_000L, first.nextTick(61_000))
+        assertEquals(1L, first.nextTick(900_999))
+        assertEquals(0L, first.nextTick(901_000))
+        assertEquals(watch, watch.paused("a", first.since, 900_999))
+        assertEquals(watch, watch.paused("b", second.since, 901_000))
+        val paused = watch.paused("a", first.since, 901_000)
+        assertEquals(RunHold.Timeout, paused.hold)
+        assertEquals(WaitKind.Question, paused.blockedOn)
+        assertEquals(watch.waits, paused.waits)
+        val resumed = paused.resumed(950_000)
+        assertNull(resumed.hold)
+        assertEquals(2, resumed.waits.size)
+        assertEquals(resumed, resumed.paused("a", first.since, 2_000_000))
+        assertEquals(watch, watch.paused("gone", first.since, 2_000_000))
+    }
+
+    @Test fun pausedDecisionCannotEscapeOrResumeAnotherSession() = runBlocking {
+        val a = MutableStateFlow(SessionLive("a", running = true, watch = watch.copy(hold = RunHold.Manual)))
+        val b = MutableStateFlow(SessionLive("b", running = true))
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { a.awaitRun() }
+        assertTrue(b.awaitRun())
+        assertFalse(answer.isCompleted)
+        a.value = a.value.copy(watch = a.value.watch.resumed(123))
+        assertTrue(answer.await())
+        assertTrue(b.value.active)
+        for (hold in RunHold.entries.filterNot { it.resumable }) {
+            val stopped = watch.copy(hold = hold)
+            a.value = a.value.copy(watch = stopped.resumed(456))
+            assertFalse(a.awaitRun())
+            assertTrue(b.awaitRun())
+        }
+    }
+
+    @Test fun restoreNeverRebuildsCardsAndHonoursLaterClearAtSameTimestamp() {
+        val paused = checkpoint(-1, watch.paused("a", first.since, 901_000))
+        val restored = RunWatch.restore(listOf(paused))
+        assertEquals(RunHold.Expired, restored.hold)
+        assertEquals(WaitKind.Question, restored.blockedOn)
+        assertTrue(restored.waits.isEmpty())
+        assertEquals(restored, restored.resumed(5_000))
+        assertEquals(RunHold.Expired, RunWatch.restore(listOf(checkpoint(-3, watch))).hold)
+        assertEquals(RunWatch(), RunWatch.restore(listOf(checkpoint(-2, RunWatch()), paused)))
+    }
+
+    @Test fun capturedProgressDoesNotIncludePageTextOrErrorPayload() {
+        val p = ScreenProgress.parse("screen_batch",
+            """{"completed":2,"total":5,"stopReason":"secret 1234","package":"org.example","activity":"Main","steps":["secret"]}""")!!
+        assertEquals(BatchStop.Failed, p.stop)
+        val saved = checkpoint(-1, RunWatch(hold = RunHold.Batch, batch = p))
+        assertFalse(saved.data.toString().contains("secret"))
+        assertFalse(saved.data.toString().contains("org.example"))
+        val restored = RunWatch.restore(listOf(saved))
+        assertEquals(RunHold.Batch, restored.hold)
+        assertEquals(ScreenProgress(2, 5, BatchStop.Failed), restored.batch)
+    }
+
+    @Test fun quantitiesAndScreenOutcomesRequireEvidence() {
+        val p = ScreenProgress.parse("screen_tap", """{"action_sent":true,"expected_result":null,"package":null}""" + "\nextra")!!
+        assertEquals(true, p.sent)
+        assertNull(p.achieved)
+        assertNull(p.total)
+        assertNull(p.app)
+        assertNull(ScreenProgress.parse("screen_batch", """{"completed":4,"total":2}""")!!.total)
+        assertNull(ScreenProgress.parse("shell", """{"stopReason":"timeout"}"""))
+        assertNull(ScreenProgress.parse("screen_set_quantity", """{"stopReason":"already_satisfied"}""")!!.stop)
+        assertEquals(BatchStop.Timeout, ScreenProgress.parse("screen_wait_until", """{"stopReason":"timeout"}""")!!.stop)
+        assertEquals(BatchStop.Unverified, ScreenProgress.parse("screen_batch", "bad result")!!.stop)
+    }
+
+    private val call = LoggedEvent(1, "tool/call", 500, buildJsonObject { put("callId", "c"); put("name", "screen_repeat") })
+    private fun result(replace: Boolean = false) = LoggedEvent(2, "tool/result", 850, buildJsonObject {
+        if (replace) put(SURFACE_OP_KEY, "replace")
+        putJsonObject("message") {
+            put("toolCallId", "c")
+            put("content", """{"completed":1,"total":3,"stopReason":"timeout","package":"org.example","activity":".Main"}""")
+        }
+    })
+
+    @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
+        assertNull(result(true).batchFailure(listOf(call)))
+        assertNull(result().batchFailure(emptyList()))
+        val failed = result().batchFailure(listOf(call))!!
+        assertEquals(BatchStop.Timeout, failed.stop)
+        val events = listOf(call, result())
+        val tool = Projector.conversation(events, true).tool("c")!!
+        assertEquals(ToolState.Error, tool.state)
+        assertEquals(350L, tool.endTime!! - tool.startTime)
+        assertEquals(failed, tool.screen)
+        val record = Projector.trajectory(events, emptyList(), true).records.single { it.callId == "c" }
+        assertEquals(RecordStatus.Failed, record.status)
+        assertEquals(350L, record.duration)
+    }
+
+    @Test fun interruptedToolHasNoInventedEndAndCannotAutoContinue() {
+        val events = listOf(call, LoggedEvent(3, "app/stopped", 990, JsonObject(emptyMap())))
+        val tool = Projector.conversation(events, false).tool("c")!!
+        assertNull(tool.endTime)
+        assertEquals(ToolState.Stopped, tool.state)
+        assertTrue(SessionLive("a", events = events).needsReview)
+        assertFalse(SessionLive("b", events = events + LoggedEvent(4, "turn/start", 999, JsonObject(emptyMap()))).needsReview)
+    }
+}

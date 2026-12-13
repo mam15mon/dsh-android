@@ -116,7 +116,12 @@ data class SessionLive(
     val exists: Boolean = false,
     /** Remote mode (#51): the host whose dsh runs this conversation (row value, or the workspace of a new one); null = this phone. */
     val hostId: String? = null,
+    val watch: RunWatch = RunWatch(),
 ) {
+    val waiting: UserWait? get() = watch.waits[takeover?.requestKey ?: permission?.requestKey ?: approval?.requestKey ?: question?.requestKey]
+    val blocked get() = watch.hold != null
+    val active get() = running && !blocked && !hasPendingRequest && !waitingForNetwork && !waitingForUnlock
+
     /** The mode can be picked only before the conversation's first message (see [modeChangeable]). */
     val modeChangeable: Boolean get() = io.github.mam15mon.dsh.core.model.modeChangeable(exists, running, events.any { it.seq >= 0 })
 

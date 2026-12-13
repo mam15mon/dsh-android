@@ -64,6 +64,8 @@ object ToolPresentation {
         "web_fetch" -> ToolInfo(R.drawable.dsw_browse_outline, R.string.tool_web_fetch, Activity.WebFetch, BodyKind.Web)
         "todo_write" -> ToolInfo(R.drawable.dsw_checklist_outline, R.string.tool_todo, Activity.Plan, BodyKind.Todo)
         "ask_user_question" -> ToolInfo(R.drawable.dsw_question_outline, R.string.tool_ask, Activity.Question, BodyKind.Question)
+        "screen_batch", "screen_repeat", "screen_wait_until", "screen_find_and_tap", "screen_set_quantity" ->
+            ToolInfo(R.drawable.dsw_inspect_outline, R.string.watch_tool_batch, Activity.Other)
         "screen_read" -> ToolInfo(R.drawable.dsw_inspect_outline, R.string.tool_screen_read, Activity.ScreenRead, BodyKind.Text)
         "screen_capture" -> ToolInfo(R.drawable.dsw_fullscreen_outline, R.string.tool_screen_capture, Activity.ScreenRead, BodyKind.Screen)
         "screen_tap" -> ToolInfo(R.drawable.dsw_right_up_outline, R.string.tool_screen_tap, Activity.Tap, BodyKind.Gesture)
@@ -157,6 +159,7 @@ object ToolPresentation {
             "web_fetch" -> a.str("url")
             "todo_write" -> null
             "load_tools" -> (a["names"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }?.joinToString(", ")
+            "screen_batch", "screen_repeat", "screen_wait_until", "screen_find_and_tap", "screen_set_quantity" -> t.name
             "screen_tap" -> a.str("text")?.let { "“$it”" } ?: a.str("node")?.let { "#$it" }
                 ?: if (a.str("x") != null) "(${a.str("x")}, ${a.str("y")})" else null
             "screen_swipe" -> "(${a.str("x1")}, ${a.str("y1")}) → (${a.str("x2")}, ${a.str("y2")})"

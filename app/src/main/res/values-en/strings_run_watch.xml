@@ -1,0 +1,30 @@
+<resources>
+    <string name="watch_pause">Pause</string>
+    <string name="watch_paused">Paused</string>
+    <string name="watch_timeout">Paused after 15 minutes of waiting</string>
+    <string name="watch_expired">Request expired. Check progress in this conversation.</string>
+    <string name="watch_lost">Disconnected. Check action results.</string>
+    <string name="watch_reconnecting">Reconnecting…</string>
+    <string name="watch_review">Review progress</string>
+    <string name="watch_review_hint">Check the history and current screen before sending new instructions.</string>
+    <string name="watch_hold_hint">Pauses at the next request. Sent actions cannot be undone.</string>
+    <string name="watch_cancel_pending">Further actions cancelled. Waiting for the current request to end.</string>
+    <string name="watch_waiting">Waiting for %1$s</string>
+    <string name="watch_batch">Batch paused</string>
+    <string name="watch_progress">%1$d of %2$d complete</string>
+    <string name="watch_completed">Steps completed · %1$d</string>
+    <string name="watch_sent">Action sent</string>
+    <string name="watch_unsent">Action not sent</string>
+    <string name="watch_unknown">Result unverified</string>
+    <string name="watch_achieved">Goal reached</string>
+    <string name="watch_unmet">Goal not reached</string>
+    <string name="watch_timed_out">Wait timed out</string>
+    <string name="watch_denied">Permission denied</string>
+    <string name="watch_not_found">Could not identify a unique target</string>
+    <string name="watch_cancelled">Action interrupted</string>
+    <string name="watch_failed">Step failed. Check progress.</string>
+    <string name="watch_tool_group">Tool activity</string>
+    <string name="watch_tool_batch">Screen batch</string>
+    <string name="watch_tool_time">Tool time %1$s</string>
+    <string name="watch_task">Current task</string>
+</resources>
