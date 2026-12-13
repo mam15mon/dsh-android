@@ -79,6 +79,29 @@ class RunWatchTest {
         assertEquals(ScreenProgress(2, 5, BatchStop.Failed), restored.batch)
     }
 
+    @Test fun failedBridgePrefixPreservesVerifiedCountsWithoutRenderingRawError() {
+        val progress = ScreenProgress.parse("screen_batch",
+            "[failed] unavailable\n" + """{"completed":2,"total":4,"stopReason":"timeout"}""", error = true)
+        assertEquals(ScreenProgress(2, 4, BatchStop.Timeout), progress)
+    }
+
+    @Test fun batchUsesLastStepReceiptAndRejectsInconsistentSuccess() {
+        val progress = ScreenProgress.parse("screen_batch",
+            """[unresolved_write] {"completed":2,"total":4,"stopReason":"unresolved_write","steps":[{"action_sent":true,"expected_result":null}]}""", true)!!
+        assertEquals(BatchStop.Unverified, progress.stop)
+        assertEquals(true, progress.sent)
+        assertNull(progress.achieved)
+        assertEquals(BatchStop.Unverified, ScreenProgress.parse("screen_batch",
+            """{"completed":2,"total":4,"stopReason":"completed"}""")!!.stop)
+    }
+
+    @Test fun aNewRunCannotReleaseAnOldCallback() = runBlocking {
+        val flow = MutableStateFlow(SessionLive("a", running = true, runStartedAt = 1, watch = watch.copy(hold = RunHold.Manual)))
+        val answer = async(start = CoroutineStart.UNDISPATCHED) { flow.awaitRun() }
+        flow.value = SessionLive("a", running = true, runStartedAt = 2)
+        assertFalse(answer.await())
+    }
+
     @Test fun quantitiesAndScreenOutcomesRequireEvidence() {
         val p = ScreenProgress.parse("screen_tap", """{"action_sent":true,"expected_result":null,"package":null}""" + "\nextra")!!
         assertEquals(true, p.sent)
@@ -114,6 +137,14 @@ class RunWatchTest {
         val record = Projector.trajectory(events, emptyList(), true).records.single { it.callId == "c" }
         assertEquals(RecordStatus.Failed, record.status)
         assertEquals(350L, record.duration)
+    }
+
+    @Test fun lateCompletionDoesNotTurnCancellationIntoSuccess() {
+        val completed = LoggedEvent(4, "turn/end", 1_000, buildJsonObject { putJsonObject("reason") { put("kind", "completed") } })
+        val events = listOf(call, result(), checkpoint(-3, RunWatch(hold = RunHold.Cancelling)), completed)
+        assertEquals(TurnStatus.Stopped, Projector.conversation(events, false).turns.single().status)
+        assertNull(result().copy(seq = 5).batchFailure(events))
+        assertEquals(TurnStatus.Stopped, Projector.conversation(listOf(call, completed), false).turns.single().status)
     }
 
     @Test fun interruptedToolHasNoInventedEndAndCannotAutoContinue() {

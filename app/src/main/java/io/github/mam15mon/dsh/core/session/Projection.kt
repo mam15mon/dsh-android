@@ -334,6 +334,7 @@ object Projector {
         var total = Usage()
         var cwd: String? = null
         fun open(): TurnB? = turns.lastOrNull()?.takeIf { it.end == null && it.blocks.singleOrNull() !is Block.Command }
+        var interrupted = false
         fun close(t: TurnB, time: Long, status: TurnStatus) {
             t.end = time; t.status = status
             if (status != TurnStatus.Steered) t.blocks.replaceAll { b ->
@@ -387,7 +388,9 @@ object Projector {
                     t.status = if (state == CommandState.Done) TurnStatus.Completed else TurnStatus.Failed
                 }
                 "app/command" -> command(d.s("line") ?: "", e, Block.Command("c${e.seq}", null, CommandState.Failed, d.s("error")))
+                RunWatch.EVENT -> if (d.s("hold") in listOf("Cancelling", "Batch", "Expired", "Disconnected")) interrupted = true
                 "turn/start" -> {
+                    interrupted = false
                     val into = resumeInto
                     resumeInto = null
                     if (into != null && turns.lastOrNull() === into) { resume(into, d.i("turn")); continue }
@@ -454,7 +457,7 @@ object Projector {
                     val text = textOf(msg["content"])
                     t.blocks.replaceAll { b ->
                         if (b !is Block.Tool || b.callId != callId || b.endTime != null) return@replaceAll b
-                        val screen = ScreenProgress.parse(b.name, text, isError)
+                        val screen = ScreenProgress.parse(b.name, text.ifBlank { err?.s("reason").orEmpty() }, isError)
                         b.copy(
                             screen = screen,
                             state = when {
@@ -495,7 +498,8 @@ object Projector {
                     if (t.number != null && d.i("turn") != null && d.i("turn") != t.number) continue
                     val reason = d.o("reason")
                     when (reason?.s("kind")) {
-                        "completed" -> close(t, e.time, TurnStatus.Completed)
+                        "completed" -> close(t, e.time, if (interrupted || t.blocks.any { it is Block.Tool && it.state == ToolState.Running })
+                            TurnStatus.Stopped else TurnStatus.Completed)
                         "error" -> {
                             val err = reason.o("error")
                             t.error = TurnError("llm", err?.s("message") ?: err?.s("kind") ?: "error", err?.s("code") ?: err?.s("kind"), null)
