@@ -16,6 +16,11 @@ test('trace lines keep steps and effects, not typed text or screen contents', ()
   assert.ok(traced('screen_tap') && traced('app_launch') && traced('hand_to_user') && !traced('bash') && !traced('sms_read'))
 })
 
+test('picker trace lines include their arguments', () => {
+  assert.equal(traceLine('screen_set_list_value', { node: '#sw_wheel_view_hour', value: '09' }, text('Updated')), 'screen_set_list_value(#sw_wheel_view_hour, 09) → Updated')
+  assert.equal(traceLine('screen_set_datetime', { datetime: '2026-12-10 09:30' }, text('Updated')), 'screen_set_datetime(2026-12-10 09:30) → Updated')
+})
+
 test('the trace keeps the newest lines within the limit', () => {
   const t = new Trace()
   for (let i = 0; i < 200; i++) t.push(`screen_scroll(down) → Effect: page ${i} changed.`)

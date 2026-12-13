@@ -201,14 +201,21 @@ export function screenSection(descriptors = []) {
   const wheel = descriptors.some(d => d.name === 'screen_set_wheel')
     ? '- Pickers (time/date/number wheels, the scrolling columns in alarm or booking apps): set each column with screen_set_wheel(node, value) instead of swiping it step by step, and use the value it reports.\n'
     : ''
+  const datetime = descriptors.some(d => d.name === 'screen_set_datetime')
+    ? '- Date and time pickers: prefer screen_set_datetime(datetime) to set both at once, then read back and confirm the displayed date and time; do not submit the form for approval automatically.\n'
+    : ''
+  const listValue = descriptors.some(d => d.name === 'screen_set_list_value')
+    ? '- ListView scrolling lists (such as #sw_wheel_view_hour and #sw_wheel_view_minute): prefer screen_set_list_value(node, value); use screen_scroll(direction, node) only when it is unavailable.\n'
+    : ''
   return `Operating apps on screen:
 - ${where} Pass screen: "main" only to see or act on what the user is looking at ("how do I reply to this?"). Without Shizuku everything happens on the user's screen; the result says so.
 - Login, captcha, payment, a page that blocks screenshots, or a choice only the user can make: call hand_to_user(reason, kind) instead of guessing or typing credentials, then read the screen again when it returns.
 - Every action reports its effect. "Effect: nothing changed on screen." means the action did nothing: pick another element or approach, do not repeat it. If the app says you are going too fast or hit a limit, stop and tell the user. "Effect: switched to <app>" means another app came to the front.
 - A loop-guard warning in a result means you are repeating yourself without progress: change approach, or stop and report what blocks you. A refused call means stop and report.
 - Waits before sending, posting or replying are deliberate pacing so the app does not flag you as a bot; they are normal.
+- Before screen_type, focus the input or pass its node to screen_type.
 - ${guide}
-${wheel}${notes}
+${datetime}${listValue}${wheel}${notes}
 `
 }
 
