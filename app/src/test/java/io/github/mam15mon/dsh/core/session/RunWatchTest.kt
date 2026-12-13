@@ -67,6 +67,27 @@ class RunWatchTest {
         assertEquals(RunWatch(), RunWatch.restore(listOf(checkpoint(-2, RunWatch()), paused)))
     }
 
+    @Test fun bridgeRejectsHeldWorkWithoutWaitingForTheSdkLog() {
+        val a = SessionLive("a", running = true)
+        val b = SessionLive("b", running = true)
+        assertTrue(a.localRunAllowed)
+        for (hold in RunHold.entries) assertFalse(a.copy(watch = RunWatch(hold = hold)).localRunAllowed)
+        assertFalse(a.copy(hostId = "remote").localRunAllowed)
+        val receipt = ScreenProgress.parse("screen_batch", """{"completed":1,"total":4,"stopReason":"timeout"}""", true)!!
+        val blocked = a.blockedByBatch(receipt)
+        assertTrue(blocked.events.isEmpty())
+        assertFalse(blocked.localRunAllowed)
+        assertEquals(RunHold.Batch, blocked.watch.hold)
+        assertEquals(receipt, blocked.watch.batch)
+        assertEquals(blocked, blocked.blockedByBatch(ScreenProgress(stop = BatchStop.Failed)))
+        assertEquals(a, a.blockedByBatch(ScreenProgress(4, 4)))
+        assertTrue(b.localRunAllowed)
+        for (hold in listOf(RunHold.Expired, RunHold.Cancelling, RunHold.Disconnected)) {
+            val stopped = a.copy(watch = RunWatch(hold = hold))
+            assertEquals(stopped, stopped.blockedByBatch(receipt))
+        }
+    }
+
     @Test fun capturedProgressDoesNotIncludePageTextOrErrorPayload() {
         val p = ScreenProgress.parse("screen_batch",
             """{"completed":2,"total":5,"stopReason":"secret 1234","package":"org.example","activity":"Main","steps":["secret"]}""")!!

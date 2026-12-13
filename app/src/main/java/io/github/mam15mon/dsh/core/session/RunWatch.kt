@@ -125,6 +125,15 @@ data class ScreenProgress(
     }
 }
 
+/** Bridge checks never wait or restart a call. A dismissed interruption still belongs to the old turn. */
+internal val SessionLive.localRunAllowed: Boolean
+    get() = hostId == null && !blocked && !waitingForNetwork && !startingEngine && !reviewOnly
+
+internal fun SessionLive.blockedByBatch(failure: ScreenProgress): SessionLive {
+    if (hostId != null || failure.stop == null || (blocked && watch.hold?.resumable != true)) return this
+    return copy(watch = watch.copy(hold = RunHold.Batch, batch = failure))
+}
+
 internal suspend fun StateFlow<SessionLive>.awaitRun(): Boolean {
     val started = value.runStartedAt
     val live = first { it.watch.hold?.resumable != true || it.runStartedAt != started }

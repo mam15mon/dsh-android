@@ -794,7 +794,7 @@ class SessionStore @Inject constructor(
      */
     suspend fun modeAllowsGroup(sessionId: String, group: io.github.mam15mon.dsh.core.model.ToolGroup): Boolean {
         if (sessionId.isEmpty()) return true
-        if (!mayProceed(rootOf(sessionId))) return false
+        if (!runAllowed(sessionId)) return false
         val modeId = flowOf(sessionId).value.modeId ?: return true
         return settings.current().mode(modeId).allowsGroup(group)
     }
@@ -1100,15 +1100,8 @@ class SessionStore @Inject constructor(
                 else if (source.androidExtensions) noteBackgroundSession(sessionId)
                 val logged = LoggedEvent(seq, type, time, data)
                 mutate(sessionId) { s -> if (s.events.any { it.seq == seq }) s else s.copy(events = s.events + logged).withLogged(logged) }
-                if (type == "tool/result" && gen > source.retiredGeneration) {
-                    logged.batchFailure(flowOf(sessionId).value.events)?.let { failure ->
-                        val owner = rootOf(sessionId)
-                        changeWatch(owner) { s ->
-                            if (s.watch.hold == RunHold.Cancelling || s.watch.batch != null) s
-                            else s.copy(watch = s.watch.copy(hold = RunHold.Batch, batch = failure))
-                        }
-                        cancelCards(flowOf(owner).value)
-                    }
+                if (source.androidExtensions && type == "tool/result" && gen > source.retiredGeneration) {
+                    logged.batchFailure(flowOf(sessionId).value.events)?.let { holdBatch(sessionId, it) }
                 }
                 if (type == "session/title") data.s("title")?.let { rename(sessionId, it) }
                 if (type == "assistant/message" || type == "assistant/attempt") recordUsage(data)
@@ -1222,13 +1215,32 @@ class SessionStore @Inject constructor(
         }
     }
 
+    /** A new local call must be rejected immediately while held. No implicit replay on resume. */
+    suspend fun runAllowed(sessionId: String): Boolean {
+        val owner = rootOf(sessionId)
+        return owner !in deletedIds && flowOf(owner).value.localRunAllowed
+    }
+
+    /** The device bridge awaits this checkpoint before returning a failed batch to the engine. */
+    suspend fun blockBatch(sessionId: String, result: String) {
+        ScreenProgress.parse("screen_batch", result, error = true)?.let { holdBatch(sessionId, it) }
+    }
+
+    private suspend fun holdBatch(sessionId: String, failure: ScreenProgress) {
+        val owner = rootOf(sessionId)
+        if (owner in deletedIds) return
+        changeWatch(owner) { it.blockedByBatch(failure) }
+        val live = flowOf(owner).value
+        if (live.watch.hold == RunHold.Batch) cancelCards(live)
+    }
+
     /** A paused call waits in its original coroutine. A lost callback must never be replayed. */
     private suspend fun mayProceed(owner: String): Boolean =
         flowOf(owner).awaitRun()
 
     fun pauseRun(owner: String) = scope.launch {
         changeWatch(owner) { s ->
-            if (s.blocked || (!s.running && !s.hasPendingRequest)) s
+            if (s.hostId != null || s.blocked || (!s.running && !s.hasPendingRequest)) s
             else s.copy(watch = s.watch.copy(hold = RunHold.Manual, blockedOn = s.waiting?.kind))
         }
     }
@@ -1249,6 +1261,7 @@ class SessionStore @Inject constructor(
     /** The SDK has no per-session abort. Reject further work while this turn drains. */
     fun cancelRun(owner: String) = scope.launch {
         val flow = flowOf(owner)
+        if (flow.value.hostId != null) return@launch
         changeWatch(owner) { s ->
             when {
                 s.waitingForNetwork -> s.idle().copy(watch = RunWatch())
@@ -1420,7 +1433,8 @@ class SessionStore @Inject constructor(
     private fun questionKey(owner: String, request: String) = "$owner/$request"
 
     private suspend fun rootOf(sessionId: String): String {
-        var id = sessionId
+        // A child can reach the bridge before subagent.started is persisted.
+        var id = sessionId.substringBefore('/')
         repeat(8) { id = dao.get(id)?.parentId ?: return id }
         return id
     }
