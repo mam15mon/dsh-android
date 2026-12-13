@@ -1,16 +1,16 @@
 <resources>
     <string name="watch_pause">Приостановить</string>
-    <string name="watch_paused">Приостановлено</string>
-    <string name="watch_timeout">Пауза после 15 минут ожидания</string>
+    <string name="watch_paused">Новые локальные вызовы приостановлены</string>
+    <string name="watch_timeout">Запрос приостановлен после 15 минут ожидания</string>
     <string name="watch_expired">Запрос истёк. Проверьте ход работы в этом чате.</string>
     <string name="watch_lost">Связь потеряна. Проверьте результаты действий.</string>
     <string name="watch_reconnecting">Повторное подключение…</string>
     <string name="watch_review">Проверить ход работы</string>
     <string name="watch_review_hint">Перед новой командой проверьте историю и текущий экран.</string>
-    <string name="watch_hold_hint">Пауза при следующем запросе. Отправленные действия нельзя отозвать.</string>
-    <string name="watch_cancel_pending">Следующие действия отменены. Ждём завершения запроса.</string>
+    <string name="watch_hold_hint">Отправленные действия нельзя отменить. Модель ещё может ответить.</string>
+    <string name="watch_cancel_pending">Отмена локальных вызовов. Ждём завершения хода.</string>
     <string name="watch_waiting">Ожидание %1$s</string>
-    <string name="watch_batch">Пакетная операция приостановлена</string>
+    <string name="watch_batch">Пакет прерван. Проверьте ход работы.</string>
     <string name="watch_progress">Выполнено %1$d из %2$d</string>
     <string name="watch_completed">Выполнено шагов · %1$d</string>
     <string name="watch_sent">Действие отправлено</string>
@@ -27,4 +27,5 @@
     <string name="watch_tool_batch">Пакет действий на экране</string>
     <string name="watch_tool_time">Время инструмента %1$s</string>
     <string name="watch_task">Текущая задача</string>
+    <string name="watch_return_request">К запросу</string>
 </resources>

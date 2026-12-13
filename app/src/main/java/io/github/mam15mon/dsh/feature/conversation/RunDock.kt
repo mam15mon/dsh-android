@@ -56,6 +56,8 @@ internal fun ScreenProgress.summary(context: Context): String = buildList {
 @Composable
 internal fun RunDock(vm: ConversationController, live: SessionLive) {
     if (!live.running && !live.blocked && !live.hasPendingRequest) return
+    val local = live.hostId == null
+    if (!local && !live.blocked) return
     val c = Dsh.colors
     val hold = live.watch.hold
     val id = live.sessionId
@@ -77,15 +79,15 @@ internal fun RunDock(vm: ConversationController, live: SessionLive) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(stringResource(title), Modifier.weight(1f), style = DshType.s14m, color = color)
-            if (hold == null) DButton(stringResource(R.string.watch_pause), { vm.pauseRun(id) }, size = BtnSize.Sm, variant = BtnVariant.Outline)
-            if (hold?.resumable == true) DButton(stringResource(R.string.continue_), { vm.resumeRun(id) }, size = BtnSize.Sm)
+            if (local && hold == null) DButton(stringResource(R.string.watch_pause), { vm.pauseRun(id) }, size = BtnSize.Sm, variant = BtnVariant.Outline)
+            if (hold?.resumable == true) DButton(stringResource(if (local) R.string.continue_ else R.string.watch_return_request), { vm.resumeRun(id) }, size = BtnSize.Sm)
             if (needsReview && !live.running) DButton(stringResource(R.string.watch_review), { vm.reviewRun(id) }, size = BtnSize.Sm)
-            if (hold != RunHold.Cancelling && (live.running || hold?.resumable == true))
+            if (local && hold != RunHold.Cancelling && (live.running || hold?.resumable == true))
                 DButton(stringResource(R.string.cancel), { vm.cancelRun(id) }, size = BtnSize.Sm, variant = BtnVariant.Ghost)
         }
         live.watch.blockedOn?.let { Text(stringResource(it.label()), style = DshType.xs13, color = c.amber) }
         live.watch.batch?.let { Text(it.summary(LocalContext.current), style = DshType.xs13, color = c.warnLabel) }
-        if (needsReview || (hold == RunHold.Manual && !live.hasPendingRequest))
+        if (needsReview || hold == RunHold.Manual || hold == RunHold.Cancelling)
             Text(stringResource(if (needsReview) R.string.watch_review_hint else R.string.watch_hold_hint), style = DshType.xs13, color = c.labelSecondary)
     }
 }
