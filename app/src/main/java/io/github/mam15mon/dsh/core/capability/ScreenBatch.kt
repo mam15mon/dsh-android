@@ -31,6 +31,7 @@ private class Journal(directory: File, session: String, private val key: String)
     val saved get() = records[key]?.jsonObject
 
     fun save(value: JsonObject) {
+        requireBatch(key in records || records.size < 512, "journal_full")
         records[key] = value
         Files.createDirectories(file.parentFile!!.toPath())
         val tmp = File(file.parentFile, file.name + ".tmp")
@@ -65,8 +66,26 @@ private class Page(val tree: JsonObject) {
         digest(buildJsonArray {
             add(pkg)
             add(tree["activity"] ?: JsonNull)
+            add(tree["width"] ?: JsonNull)
+            add(tree["height"] ?: JsonNull)
             nodes.forEach { add(JsonObject(it - "node")) }
         })
+    }
+
+    // A changed clock, badge or unrelated field is not evidence of a scroll.
+    fun movedTo(next: Page, direction: String): Boolean {
+        val axis = if (direction == "up" || direction == "down") 1 else 0
+        fun anchors(page: Page) = page.nodes.filter { it.optStr("text") != null || it.optStr("description") != null }
+            .groupBy { JsonObject(it - "bounds" - "node") }
+            .mapValues { (_, group) ->
+                val bounds = group.singleOrNull()?.get("bounds") as? JsonArray
+                (bounds?.getOrNull(axis) as? JsonPrimitive)?.intOrNull
+            }
+        val after = anchors(next)
+        return anchors(this).any { (key, from) ->
+            val to = after[key]
+            from != null && to != null && if (direction == "down" || direction == "right") to < from else to > from
+        }
     }
 
     fun unique(filter: JsonObject): JsonObject {
@@ -90,7 +109,7 @@ private class Page(val tree: JsonObject) {
 
     fun satisfied(step: BatchStep): Boolean {
         if (step.action == "screen_type" && field(step)["text"] != step.args["text"]) return false
-        return step.expect?.let { condition -> nodes.any { it.matches(condition) } } ?: (step.action == "screen_type")
+        return step.expect?.let { condition -> nodes.any { it.matches(condition) } } == true
     }
 }
 
@@ -134,13 +153,11 @@ internal class ScreenBatch(
         tool("screen_batch", "1-8 steps on one screen. screen_read, screen_wait, screen_scroll, screen_tap (unique node/text/resource_id, expect required), screen_type (node, text; replace only). expect matches text/editable/resource_id on one node.") {
             raw("steps", buildJsonObject {
                 put("type", "array")
-                putJsonObject("items") {
-                    SchemaBuilder().apply {
-                        string("action", "", true)
-                        obj("args", "", true)
-                        obj("expect", "")
-                    }.build().forEach { (k, v) -> put(k, v) }
-                }
+                put("items", SchemaBuilder().apply {
+                    string("action", "", true)
+                    obj("args", "", true)
+                    obj("expect", "")
+                }.build())
             }, true)
         },
         tool("screen_repeat", "Repeat only scroll, read or wait 1-5 times. Stop on unverified results.") {
@@ -231,6 +248,7 @@ internal class ScreenBatch(
             val key = digest(buildJsonArray { add(input.str("screen") ?: "default"); add(input.str("operation_id") ?: signature) })
             val journal = if (steps.any { it.writes }) Journal(directory, sid, key) else null
             val saved = journal?.saved
+            val taps = saved?.get("taps").asList().toMutableSet()
             if (saved != null) {
                 requireBatch(saved.str("signature") == signature, "operation_conflict")
                 bound(saved)
@@ -248,6 +266,7 @@ internal class ScreenBatch(
                     put("page", page.fingerprint)
                     put("app", digest(JsonPrimitive(page.pkg)))
                     put("pending", pending)
+                    put("taps", JsonArray(taps.toList()))
                 })
             }
 
@@ -255,26 +274,33 @@ internal class ScreenBatch(
                 val now = read()
                 val last = steps.last()
                 requireBatch(saved!!.str("app") == digest(JsonPrimitive(now.pkg)) &&
-                    (if (last.writes && (last.expect != null || last.action == "screen_type")) now.satisfied(last)
+                    (if (last.writes && last.expect != null) now.satisfied(last)
                     else now.fingerprint == saved.str("page")), "state_changed")
                 return p.result("already_satisfied")
             }
 
             var previous = saved?.str("page")
+            var app = saved?.str("app")
             for (step in steps.drop(p.verified.size)) {
                 p.sent = false
+                p.expected = null
                 if (!step.writes) {
                     val page = observe(step)
+                    requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
+                    app = digest(JsonPrimitive(page.pkg))
                     p.verified.add("observed")
                     checkpoint(page)
                     previous = page.fingerprint
                     continue
                 }
                 val page = read()
+                requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
+                app = digest(JsonPrimitive(page.pkg))
+                requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
                 val pending = journal!!.saved?.str("pending")
                 if (pending != null) {
                     p.sent = null
-                    requireBatch(journal.saved?.str("app") == digest(JsonPrimitive(page.pkg)) && page.satisfied(step), "unresolved_write")
+                    requireBatch(page.satisfied(step), "unresolved_write")
                 } else {
                     requireBatch(previous == null || previous == page.fingerprint, "state_changed")
                 }
@@ -283,7 +309,9 @@ internal class ScreenBatch(
                     page
                 } else {
                     val target = when (step.action) {
-                        "screen_type" -> page.field(step)
+                        "screen_type" -> page.field(step).also {
+                            requireBatch(it["text"] != step.args["text"], "condition_not_met")
+                        }
                         "screen_tap" -> page.unique(step.args)
                         else -> step.args["node"]?.let { page.unique(JsonObject(step.args - "direction")) }
                     }
@@ -306,9 +334,11 @@ internal class ScreenBatch(
                         add(target?.get("resource_id")?.takeUnless { it == JsonNull } ?: target?.get("text") ?: step.args)
                     })
                     requireBatch(!journal.unresolved(write), "unresolved_write")
+                    if (step.action == "screen_tap") requireBatch(taps.add(JsonPrimitive(write)), "duplicate_tap")
                     val report = send(step.action, args) {
                         val fresh = read()
-                        requireBatch(fresh.fingerprint == page.fingerprint && (target == null || target in fresh.nodes), "state_changed")
+                        requireBatch(fresh.tree.bool("truncated") != true && fresh.tree["page_version"] == page.tree["page_version"] &&
+                            fresh.fingerprint == page.fingerprint && (target == null || target in fresh.nodes), "state_changed")
                         checkpoint(fresh, write)
                         p.sent = null
                     }.json()
@@ -316,13 +346,19 @@ internal class ScreenBatch(
                     p.sent = (report["action_sent"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
                     requireBatch(p.sent == true, "action_unconfirmed")
                     requireBatch(report.str("package") == page.pkg, "package_changed")
-                    if (step.expect != null) requireBatch(report["expected_result"] == JsonPrimitive(true), "expect_unconfirmed")
+                    if (step.expect != null && report["expected_result"] != JsonPrimitive(true)) {
+                        if (report["expected_result"] == JsonPrimitive(false)) p.expected = false
+                        throw BatchStop("expect_unconfirmed")
+                    }
                     val result = read()
                     requireBatch(result.pkg == page.pkg, "package_changed")
                     if (step.action == "screen_scroll" && step.expect == null) {
-                        requireBatch(report["ui_changed"] == JsonPrimitive(true) && page.nodes.isNotEmpty() &&
-                            result.nodes.isNotEmpty() && page.fingerprint != result.fingerprint, "scroll_unconfirmed")
-                    } else requireBatch(result.satisfied(step), "verification_failed")
+                        requireBatch(report["ui_changed"] == JsonPrimitive(true) &&
+                            page.movedTo(result, step.args.reqStr("direction")), "scroll_unconfirmed")
+                    } else if (!result.satisfied(step)) {
+                        p.expected = false
+                        throw BatchStop("verification_failed")
+                    }
                     p.verified.add("verified")
                     result
                 }

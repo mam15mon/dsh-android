@@ -16,6 +16,7 @@ internal class BatchProgress {
     var activity: String? = null
     val verified = mutableListOf<String>()
     var sent: Boolean? = null
+    var expected: Boolean? = null
 
     fun result(reason: String): ToolResult {
         val json = buildJsonObject {
@@ -27,7 +28,7 @@ internal class BatchProgress {
                     addJsonObject {
                         put("index", i)
                         put("status", status)
-                        put("action_sent", status == "verified")
+                        put("action_sent", if (status == "previously_verified") null else status == "verified")
                         put("expected_result", true)
                     }
                 }
@@ -35,7 +36,7 @@ internal class BatchProgress {
                     put("index", verified.size)
                     put("status", reason)
                     put("action_sent", sent)
-                    put("expected_result", JsonNull)
+                    put("expected_result", expected)
                 }
             }
             put("screen", screen)
@@ -64,7 +65,7 @@ private fun JsonObject.integer(key: String, range: IntRange): Int {
 }
 
 internal data class BatchStep(val action: String, val args: JsonObject, val expect: JsonObject?) {
-    val writes get() = action in setOf("screen_tap", "screen_type", "screen_scroll")
+    val writes get() = action != "screen_read" && action != "screen_wait"
     val quantity get() = action == "screen_type" && "resource_id" in args
 
     companion object {
@@ -88,7 +89,7 @@ internal data class BatchStep(val action: String, val args: JsonObject, val expe
                     args.only("text", "package", "timeoutMs")
                     val text = args.stringField("text")
                     val pkg = args.stringField("package")
-                    requireBatch(text != null || pkg != null)
+                    requireBatch(text != null || pkg != null || expect != null)
                     if ("timeoutMs" in args) args.integer("timeoutMs", 500..10000)
                 }
                 "screen_tap" -> {
@@ -132,21 +133,11 @@ internal data class BatchStep(val action: String, val args: JsonObject, val expe
                     requireBatch(step.action in listOf("screen_scroll", "screen_read", "screen_wait"), "action_not_repeatable")
                     List(count) { step }
                 }
-                "screen_wait_until" -> {
-                    args.only("expect", "timeoutMs")
-                    if ("timeoutMs" in args) args.integer("timeoutMs", 500..10000)
-                    val expect = args["expect"] ?: throw BatchStop("invalid_args")
-                    val check = parse(buildJsonObject {
-                        put("action", "screen_read")
-                        putJsonObject("args") {}
-                        put("expect", expect)
-                    })
-                    listOf(BatchStep("screen_wait", JsonObject(args - "expect"), check.expect))
-                }
-                "screen_find_and_tap" -> {
-                    args.only("text", "resource_id", "expect")
+                "screen_wait_until", "screen_find_and_tap" -> {
+                    val wait = name == "screen_wait_until"
+                    if (wait) args.only("expect", "timeoutMs") else args.only("text", "resource_id", "expect")
                     listOf(parse(buildJsonObject {
-                        put("action", "screen_tap")
+                        put("action", if (wait) "screen_wait" else "screen_tap")
                         put("args", JsonObject(args - "expect"))
                         put("expect", args["expect"] ?: throw BatchStop("invalid_args"))
                     }))

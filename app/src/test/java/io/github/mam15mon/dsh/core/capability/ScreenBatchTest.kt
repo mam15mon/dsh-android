@@ -190,6 +190,38 @@ class ScreenBatchTest {
         assertTrue(writes.isEmpty())
     }
 
+    @Test fun alternateSelectorCannotTapSameButtonTwice() = runBlocking {
+        write = { _, _ ->
+            nodes = nodes + node("e4", "已加入")
+            report()
+        }
+        val result = invoke("screen_batch", """{"steps":[
+            {"action":"screen_tap","args":{"text":"加入"},"expect":{"text":"已加入"}},
+            {"action":"screen_tap","args":{"node":"e1"},"expect":{"text":"另一状态"}}]}""", "duplicate_tap")
+        assertEquals(1, result.int("completed"))
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun scrollMustMoveVisibleContentInRequestedDirection() = runBlocking {
+        fun row(y: Int) = JsonObject(node("e1", "商品") + ("bounds" to JsonArray(listOf(0, y, 20, y + 20).map(::JsonPrimitive))))
+        nodes = listOf(row(300))
+        write = { _, _ ->
+            nodes = if (writes.size == 1) listOf(row(200)) else nodes + node("e2", "仅徽标变化")
+            report(expected = null)
+        }
+        val result = invoke("screen_repeat", """{"action":"screen_scroll","args":{"direction":"down"},"count":3}""", "scroll_unconfirmed")
+        assertEquals(1, result.int("completed"))
+        assertEquals(2, writes.size)
+    }
+
+    @Test fun corruptionCannotResetJournal() = runBlocking {
+        invoke("screen_find_and_tap", tap, "completed")
+        folder.root.listFiles()!!.single().writeText("{")
+        nodes = listOf(node("e1", "加入"))
+        invoke("screen_find_and_tap", tap, "journal_error")
+        assertEquals(1, writes.size)
+    }
+
     @Test fun waitAndRepeatRequireObservedResults() = runBlocking {
         val expect = """{"expect":{"text":"1","editable":true}}"""
         invoke("screen_wait_until", expect, "completed")
