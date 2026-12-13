@@ -1,0 +1,243 @@
+package io.github.mam15mon.dsh.core.capability
+
+import io.github.mam15mon.dsh.core.model.Risk
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class ScreenBatchTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val quantity = """{"resource_id":"item_quantity","quantity":3,"operation_id":"cart"}"""
+    private val tap = """{"text":"加入","expect":{"text":"已加入","resource_id":"status"}}"""
+    private val batch = """{"operation_id":"one","steps":[
+        {"action":"screen_tap","args":{"text":"加入"},"expect":{"text":"已加入"}},
+        {"action":"screen_type","args":{"node":"e2","text":"3"}}]}"""
+
+    private var display: Int? = 7
+    private var takeover = false
+    private var nodes = listOf(node("e1", "加入"), node("e2", "1", "item_quantity", true))
+    private var writes = mutableListOf<String>()
+    private val calls = mutableListOf<String>()
+    private var gate: suspend (String) -> Unit = {}
+    private var write: suspend (String, JsonObject) -> ToolResult = { action, args ->
+        nodes = if (action == "screen_tap") listOf(node("e3", "已加入", "status"), nodes.last())
+            else listOf(nodes.first(), node("e2", args.str("text")!!, "item_quantity", true))
+        report()
+    }
+
+    private fun node(id: String, text: String, resource: String? = null, editable: Boolean = false) = buildJsonObject {
+        put("node", id)
+        put("text", text)
+        put("resource_id", resource)
+        put("editable", editable)
+    }
+
+    private fun report(sent: Boolean? = true, expected: Boolean? = true, id: Int = 7) =
+        ToolResult.text("""{"screen":"agent","display_id":$id,"package":"shop","action_sent":$sent,"ui_changed":true,"expected_result":$expected}""" + "\ndiff")
+
+    // Reconstruct the executor on each call, sharing only its on-disk journal.
+    private fun executor() = ScreenBatch(folder.root, { display }, { takeover }) { action, args, call, dispatch ->
+        calls += action
+        assertEquals("agent", args.str("screen"))
+        assertEquals("outer", call.callId)
+        gate(action)
+        dispatch()
+        when (action) {
+            "screen_read" -> {
+                assertEquals("tree", args.str("return_mode"))
+                assertEquals(false, args.bool("include_system_ui"))
+                assertEquals(500, args.int("max_nodes"))
+                ToolResult.text(buildJsonObject {
+                    put("screen", "agent")
+                    put("display_id", display)
+                    put("package", "shop")
+                    put("activity", "Cart")
+                    put("nodes", JsonArray(nodes))
+                }.toString())
+            }
+            "screen_wait" -> report(sent = false)
+            else -> {
+                writes += action
+                write(action, args)
+            }
+        }
+    }
+
+    private suspend fun invoke(name: String, input: String, reason: String, session: String = "session"): JsonObject {
+        val result = executor().tools.single { it.name == name }.invoke(
+            Json.parseToJsonElement(input).jsonObject, CallContext(session, "outer", false),
+        )
+        val json = Json.parseToJsonElement((result.content.single() as Content.Text).text).jsonObject
+        assertEquals(reason, json.str("stopReason"))
+        assertEquals(reason in listOf("completed", "already_satisfied"), result.ok)
+        if (!result.ok) assertEquals(reason, result.errorCode)
+        return json
+    }
+
+    @Test fun toolsAndLimits() = runBlocking {
+        val tools = executor().tools
+        assertEquals(5, tools.size)
+        assertEquals(listOf("screen_wait_until"), tools.filter { it.risk == Risk.read }.map { it.name })
+        for (action in listOf("screen_batch", "screen_repeat", "screen_key", "hand_to_user", "shell")) {
+            invoke("screen_batch", """{"steps":[{"action":"screen_read","args":{}},{"action":"$action","args":{}}]}""", "action_not_allowed")
+        }
+        for (bad in listOf("""{"steps":[]}""", batch.replace(""""node":"e2"""", """"screen":"main""""), batch.replace("e2", "t2"),
+            batch.replace(""""text":"3"""", """"text":"3","append":true"""), batch.replace(""""text":"已加入"""", """"editable":"true""""))) {
+            invoke("screen_batch", bad, "invalid_args")
+        }
+        invoke("screen_repeat", """{"action":"screen_scroll","args":{"direction":"down"},"count":6}""", "invalid_args")
+        invoke("screen_repeat", """{"action":"screen_tap","args":{"node":"e1"},"count":2,"expect":{"text":"a"}}""", "action_not_repeatable")
+        invoke("screen_set_quantity", quantity.replace(":3", ":3.5"), "invalid_args")
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun quantityIsAbsoluteAndDurable() = runBlocking {
+        val defaultWrite = write
+        write = { action, args ->
+            assertEquals("screen_type", action)
+            assertEquals("e2", args.str("node"))
+            assertEquals("3", args.str("text"))
+            assertEquals(false, args.bool("append"))
+            assertEquals(false, args.bool("submit"))
+            defaultWrite(action, args)
+        }
+        val json = invoke("screen_set_quantity", quantity, "completed")
+        assertEquals(1, json.int("completed"))
+        assertEquals("Cart", json.str("activity"))
+        assertEquals(7, json.int("display_id"))
+        invoke("screen_set_quantity", """{"quantity":3,"operation_id":"cart","resource_id":"item_quantity"}""", "already_satisfied")
+        invoke("screen_set_quantity", quantity.replace("cart", "new"), "already_satisfied")
+        invoke("screen_set_quantity", quantity.replace(":3", ":4"), "operation_conflict")
+        assertEquals(1, writes.size)
+        val saved = folder.root.listFiles()!!.single().readText()
+        for (value in listOf("shop", "item_quantity", "加入", "session", "cart")) assertFalse(saved.contains(value))
+    }
+
+    @Test fun quantityNeedsOneEditableNumericQuantityField() = runBlocking {
+        nodes = nodes + nodes.last()
+        invoke("screen_set_quantity", quantity, "ambiguous_target")
+        nodes = listOf(node("e1", "3", "item_quantity"))
+        invoke("screen_set_quantity", quantity, "not_editable")
+        nodes = listOf(node("e1", "3", "account", true))
+        invoke("screen_set_quantity", quantity.replace("item_quantity", "account"), "not_quantity")
+        nodes = listOf(node("e1", "?", "item_quantity", true))
+        invoke("screen_set_quantity", quantity, "not_quantity")
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun ambiguousTapAndSplitExpectation() = runBlocking {
+        nodes = nodes + nodes.first()
+        invoke("screen_find_and_tap", tap, "ambiguous_target")
+        nodes = listOf(nodes.first(), node("e2", "已加入"), node("e3", "unrelated", "status"))
+        write = { _, _ -> report() }
+        invoke("screen_find_and_tap", tap, "verification_failed")
+        invoke("screen_find_and_tap", tap, "unresolved_write")
+        invoke("screen_find_and_tap", tap.replaceFirst("{", """{"operation_id":"another","""), "unresolved_write")
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun partialProgressSurvivesRestartAndNoSecondAdd() = runBlocking {
+        gate = { if (it == "screen_type") throw BatchStop("not_authorized") }
+        val stopped = invoke("screen_batch", batch, "not_authorized")
+        assertEquals(1, stopped.int("completed"))
+        assertEquals(2, stopped.int("total"))
+        gate = {}
+        val resumed = invoke("screen_batch", batch, "completed")
+        assertEquals(2, resumed.int("completed"))
+        invoke("screen_batch", batch, "already_satisfied")
+        assertEquals(listOf("screen_tap", "screen_type"), writes)
+    }
+
+    @Test fun unknownAndNegativeResultsNeverTriggerAnotherWrite() = runBlocking {
+        write = { _, _ -> report(sent = null) }
+        invoke("screen_batch", batch, "action_unconfirmed")
+        invoke("screen_batch", batch, "unresolved_write")
+        write = { _, _ -> report(expected = null) }
+        invoke("screen_batch", batch, "expect_unconfirmed", "second")
+        write = { _, _ -> ToolResult.text("Tapped") }
+        invoke("screen_batch", batch, "invalid_result", "third")
+        write = { _, _ -> report(id = 9) }
+        invoke("screen_batch", batch, "screen_changed", "fourth")
+        assertEquals(List(4) { "screen_tap" }, writes)
+    }
+
+    @Test fun cancellationLeavesPendingAndLateEvidenceCanResolveIt() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        write = { _, _ -> started.complete(Unit); awaitCancellation() }
+        val run = launch { invoke("screen_find_and_tap", tap, "completed") }
+        withTimeout(5000) { started.await() }
+        run.cancelAndJoin()
+        invoke("screen_find_and_tap", tap, "unresolved_write")
+        nodes = listOf(node("e4", "已加入", "status"))
+        invoke("screen_find_and_tap", tap, "already_satisfied")
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun afterApprovalRecheckScreenAndTarget() = runBlocking {
+        gate = { if (it == "screen_tap") display = 8 }
+        invoke("screen_find_and_tap", tap, "screen_changed")
+        display = 7
+        gate = { if (it == "screen_tap") takeover = true }
+        invoke("screen_find_and_tap", tap, "user_took_over")
+        takeover = false
+        gate = { if (it == "screen_tap") nodes = listOf(node("e1", "其他")) }
+        invoke("screen_find_and_tap", tap, "state_changed")
+        display = null
+        invoke("screen_set_quantity", quantity.replaceFirst("{", """{"screen":"agent","""), "agent_display_off")
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun paymentAndPermissionRequireUserEvenByNode() = runBlocking {
+        for (label in listOf("立即付款", "确认授权", "Pay now", "Allow")) {
+            nodes = listOf(node("e1", label))
+            invoke("screen_batch", """{"steps":[{"action":"screen_tap","args":{"node":"e1"},"expect":{"text":"完成"}}]}""", "user_action_required")
+        }
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun alternateSelectorCannotTapSameButtonTwice() = runBlocking {
+        write = { _, _ ->
+            nodes = nodes + node("e4", "已加入")
+            report()
+        }
+        val result = invoke("screen_batch", """{"steps":[
+            {"action":"screen_tap","args":{"text":"加入"},"expect":{"text":"已加入"}},
+            {"action":"screen_tap","args":{"node":"e1"},"expect":{"text":"另一状态"}}]}""", "duplicate_tap")
+        assertEquals(1, result.int("completed"))
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun scrollMustMoveVisibleContentInRequestedDirection() = runBlocking {
+        fun row(y: Int) = JsonObject(node("e1", "商品") + ("bounds" to JsonArray(listOf(0, y, 20, y + 20).map(::JsonPrimitive))))
+        nodes = listOf(row(300))
+        write = { _, _ ->
+            nodes = if (writes.size == 1) listOf(row(200)) else nodes + node("e2", "仅徽标变化")
+            report(expected = null)
+        }
+        val result = invoke("screen_repeat", """{"action":"screen_scroll","args":{"direction":"down"},"count":3}""", "scroll_unconfirmed")
+        assertEquals(1, result.int("completed"))
+        assertEquals(2, writes.size)
+    }
+
+    @Test fun corruptionCannotResetJournal() = runBlocking {
+        invoke("screen_find_and_tap", tap, "completed")
+        folder.root.listFiles()!!.single().writeText("{")
+        nodes = listOf(node("e1", "加入"))
+        invoke("screen_find_and_tap", tap, "journal_error")
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun waitAndRepeatRequireObservedResults() = runBlocking {
+        val expect = """{"expect":{"text":"1","editable":true}}"""
+        invoke("screen_wait_until", expect, "completed")
+        invoke("screen_wait_until", expect.replace("1", "加入"), "condition_not_met")
+        gate = { if (it == "screen_wait") throw BatchStop("wait_timeout") }
+        invoke("screen_wait_until", expect, "wait_timeout")
+        val repeated = invoke("screen_repeat", """{"action":"screen_read","args":{},"count":3}""", "completed")
+        assertEquals(3, repeated.int("completed"))
+        assertTrue(writes.isEmpty())
+    }
+}

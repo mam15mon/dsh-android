@@ -101,6 +101,7 @@ class CallContext(
     val viaEngine: Boolean = false,
 ) {
     @Volatile var waitingFor: String? = null
+    internal var batchProgress: BatchProgress? = null
 
     /** Runs a user-facing wait, recording what it waits for (cleared when it ends or is cancelled). */
     suspend fun <T> waitFor(what: String, block: suspend () -> T): T {
