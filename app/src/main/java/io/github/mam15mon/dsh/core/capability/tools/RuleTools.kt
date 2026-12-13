@@ -25,6 +25,15 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 
+internal suspend fun confirmRule(
+    call: CallContext, tool: String, spec: RuleSpec,
+    confirmAutomation: suspend (String, String, String, RuleSpec) -> Boolean,
+): Boolean {
+    val allowed = call.waitFor("approve $tool") { confirmAutomation(call.sessionId, call.callId, tool, spec) }
+    if (allowed) EngineCalls.ensureCallActive()
+    return allowed
+}
+
 @Singleton
 class RuleTools @Inject constructor(
     private val rules: RuleDao,
@@ -50,12 +59,6 @@ class RuleTools @Inject constructor(
         }
     }
 
-    private suspend fun confirm(call: CallContext, tool: String, spec: RuleSpec): Boolean {
-        if (!sessions.get().confirmAutomation(call.sessionId, call.callId, tool, spec)) return false
-        EngineCalls.ensureCallActive()
-        return true
-    }
-
     override val tools = listOf(
         object : Tool("rule_create", ToolGroup.Rules, Risk.write, false, RULE_DOC, {
             obj("rule", "RuleSpec JSON as documented", required = true)
@@ -63,7 +66,8 @@ class RuleTools @Inject constructor(
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 if (call.unattended) throw InvalidArgsException("Automations cannot create automations")
                 val spec = parse(args["rule"])
-                if (!confirm(call, name, spec)) return ToolResult.error("not_authorized", "The user did not approve saving this automation.")
+                if (!confirmRule(call, name, spec, sessions.get()::confirmAutomation))
+                    return ToolResult.error("not_authorized", "The user did not approve saving this automation.")
                 val id = hub.get().create(spec)
                 return ToolResult.text("Automation #$id \"${spec.name}\" created and enabled. Allowed tools: ${spec.allowedTools}" + notes(spec))
             }
@@ -115,7 +119,8 @@ class RuleTools @Inject constructor(
                 val spec = args["rule"]?.let(::parse)
                 val existing = rules.get(id) ?: throw InvalidArgsException("No automation #$id")
                 val confirmed = spec ?: hub.get().decode(existing) ?: throw InvalidArgsException("Invalid automation #$id")
-                if (!confirm(call, name, confirmed)) return ToolResult.error("not_authorized", "The user did not approve updating this automation.")
+                if (!confirmRule(call, name, confirmed, sessions.get()::confirmAutomation))
+                    return ToolResult.error("not_authorized", "The user did not approve updating this automation.")
                 val saved = hub.get().update(existing, spec, args.bool("enabled"))
                     ?: throw InvalidArgsException("Automation #$id changed while awaiting approval. Read it again before updating.")
                 return ToolResult.text("Updated #$id" + (if (spec != null) ". Allowed tools: ${saved.allowedTools}" + notes(saved) else ""))
