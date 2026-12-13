@@ -178,6 +178,7 @@ internal data class ScreenReceipt(val name: String, val id: String, val start: L
             return watch.copy(write = null)
         }
         if (write != null && write.callId != id) return watch
+        if (write == null && failed && progress == null) return watch
         if (name in ScreenProgress.batches) return watch.copy(write = null)
         if (name !in ScreenProgress.actions) return watch
         val certain = progress?.sent == false || (!failed && progress?.achieved == true)
@@ -201,9 +202,9 @@ internal fun LoggedEvent.screenReceipt(events: List<LoggedEvent>): ScreenReceipt
     val progress = if (name == "screen_read") {
         // Full reads prefix their metadata with the app and read number. Tree reads start with JSON.
         val line = text.substringBefore('\n')
-        val meta = parseArgs(line.substring(line.indexOf('{').takeIf { it >= 0 } ?: return null)) ?: return null
+        val meta = parseArgs(if (line.startsWith('{')) line else line.substringAfterLast(" · ")) ?: return null
         val visible = if (line.startsWith('{')) !meta.a("nodes").isNullOrEmpty() || !meta.a("ocr").isNullOrEmpty()
-            else meta.s("package") != null && text.substringAfter('\n', "").isNotBlank()
+            else meta.s("package") != null && text.lineSequence().drop(1).any { it.startsWith("  ") || it.startsWith("[t") }
         if (!visible) return null
         ScreenProgress(displayId = meta.i("display_id"))
     } else ScreenProgress.parse(name, text, failed)

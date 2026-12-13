@@ -754,7 +754,7 @@ class SessionStore @Inject constructor(
                 if (ruleIdOfSession(id) != null) runCatching { rules.updateRunOutcome(id, "stopped") }
                 autoContinued.remove(id)
                 appendLocal(id, "app/stopped", JsonObject(emptyMap()))
-                changeWatch(id) { it.idle().copy(watch = RunWatch()) }
+                changeWatch(id) { it.idle().copy(watch = RunWatch(write = it.watch.write?.copy(callId = null, batch = false))) }
             }
             target.stop()
         } finally { stopping = false }
@@ -1154,7 +1154,10 @@ class SessionStore @Inject constructor(
                 val running = params.s("status") == "running"
                 // A repeated idle while the session waits for the network must not end (or re-arm) the wait.
                 if (!running && flowOf(sessionId).value.waitingForNetwork) return
-                if (!running && flowOf(sessionId).value.blocked) { finishHeld(sessionId); return }
+                if (!running && flowOf(sessionId).value.let { it.blocked || it.watch.write != null }) {
+                    finishHeld(sessionId)
+                    return
+                }
                 dao.setRunning(sessionId, running)
                 mutate(sessionId) { it.copy(running = running, startingEngine = false, runStartedAt = if (running) (it.runStartedAt ?: System.currentTimeMillis()) else null) }
                 if (!running) onTurnFinished(sessionId)
@@ -1352,12 +1355,16 @@ class SessionStore @Inject constructor(
                 cancelled -> RunWatch()
                 s.watch.hold?.resumable == true -> RunWatch(hold = RunHold.Expired, blockedOn = s.watch.blockedOn)
                 else -> s.watch.copy(waits = emptyMap())
-            }.copy(write = s.watch.write?.let { WriteCheck(displayId = it.displayId) })
+            }.copy(write = s.watch.write?.copy(callId = null, batch = false))
             s.idle().withoutAnyPending().copy(watch = watch)
         }
         if (cancelled) appendLocal(owner, "app/stopped", JsonObject(emptyMap()))
         ruleIdOfSession(owner)?.let { rule ->
-            rules.updateRunOutcome(owner, if (cancelled) "stopped" else "failed: paused")
+            rules.updateRunOutcome(owner, when {
+                cancelled -> "stopped"
+                live.watch.write != null -> "failed: unverified"
+                else -> "failed: paused"
+            })
             agentStepCache.finish(owner, false, rule, false)
         }
         if (!hasRunning(live.hostId)) engineOf(live.hostId).scheduleIdleShutdown()

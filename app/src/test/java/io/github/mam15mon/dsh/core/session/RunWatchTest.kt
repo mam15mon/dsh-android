@@ -201,6 +201,44 @@ class RunWatchTest {
         assertEquals(ToolState.Done, Projector.conversation(read, false).tool("c")!!.state)
     }
 
+    @Test fun delayedReceiptAndUnknownActionRequireAFreshReadOnThatDisplay() {
+        val reserved = RunWatch(write = WriteCheck("c"))
+        assertFalse(reserved.permitsWrite("other"))
+        assertFalse(reserved.permitsWrite("c"))
+        assertTrue(RunWatch(write = WriteCheck("batch", batch = true)).permitsWrite("batch"))
+        val read = screenResult("""{"display_id":2,"nodes":[{"text":"item · title"}]}""")
+            .screenReceipt(listOf(screenCall("screen_read").copy(time = 900)))!!
+        assertEquals(reserved, read.update(reserved))
+        for (expected in listOf("null", "false")) {
+            val receipt = screenResult("""{"display_id":2,"action_sent":true,"expected_result":$expected}""")
+                .screenReceipt(listOf(screenCall("screen_type")))!!
+            val verify = receipt.update(reserved)
+            val live = SessionLive("a", watch = verify)
+            assertTrue(live.localRunAllowed)
+            assertTrue(live.reviewOnly)
+            assertFalse(verify.permitsWrite("next"))
+            assertFalse(RunWatch.restore(listOf(checkpoint(-1, verify))).permitsWrite("next"))
+            assertEquals(verify, read.copy(start = 700).update(verify))
+            assertEquals(verify, read.copy(failed = true).update(verify))
+            assertEquals(verify, read.copy(progress = ScreenProgress(displayId = 0)).update(verify))
+            assertTrue(read.update(verify).permitsWrite("next"))
+        }
+        val confirmed = screenResult("""{"action_sent":true,"expected_result":true}""")
+            .screenReceipt(listOf(screenCall("screen_type")))!!
+        assertTrue(confirmed.update(reserved).permitsWrite("next"))
+        assertTrue(confirmed.copy(progress = ScreenProgress(sent = false)).update(reserved).permitsWrite("next"))
+    }
+
+    @Test fun emptyReadsCannotResolveWritesAndFullReadsIncludeDisplayMetadata() {
+        val events = listOf(screenCall("screen_read"))
+        assertNull(screenResult("""{"display_id":2,"nodes":[],"ocr":[]}""").screenReceipt(events))
+        val header = """App: org.demo · read #3 · {"display_id":2,"package":"org.demo"}"""
+        assertNull(screenResult(header + "\n(no readable elements)").screenReceipt(events))
+        val read = screenResult(header + "\n  e1 Button").screenReceipt(events)!!
+        assertEquals(2, read.progress?.displayId)
+        assertTrue(read.update(RunWatch(write = WriteCheck(displayId = 2))).permitsWrite("next"))
+    }
+
     @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
         assertNull(result(true).screenReceipt(listOf(call)))
         assertNull(result().screenReceipt(emptyList()))
