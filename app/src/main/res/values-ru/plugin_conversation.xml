@@ -1,0 +1,3 @@
+<resources>
+    <string name="plugin_models_failed">Не удалось загрузить модели плагинов. Нажмите для повтора.</string>
+</resources>

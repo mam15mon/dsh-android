@@ -16,6 +16,7 @@ import io.github.mam15mon.dsh.core.model.PermissionPreset
 import io.github.mam15mon.dsh.core.model.SessionMode
 import io.github.mam15mon.dsh.core.model.SessionModes
 import io.github.mam15mon.dsh.core.model.ToolGroup
+import io.github.mam15mon.dsh.core.provider.EngineCatalog
 import io.github.mam15mon.dsh.core.provider.ModelChoice
 import io.github.mam15mon.dsh.core.provider.ModelPrice
 import io.github.mam15mon.dsh.core.provider.ModelReasoning
@@ -83,6 +84,12 @@ data class Settings(
     val reasoningChoices: Map<String, String> = emptyMap(),
     /** Each third-party model's levels as the engine last reported them (refreshed at every engine start). */
     val reasoningCatalog: Map<String, ModelReasoning> = emptyMap(),
+    /**
+     * The engine's model directory as it last answered (`android/models/list`): the routes plugins registered
+     * in the engine and the models they list, which the app shows without a provider entry of its own. Kept so
+     * a conversation saved on such a model survives a restart, before the new process has asked again.
+     */
+    val engineCatalog: EngineCatalog = EngineCatalog.Empty,
     /** The user's prices of the DeepSeek models (#91, by model id); third-party ones live in [ProviderConfig.limits]. */
     val deepseekPrices: Map<String, ModelPrice> = emptyMap(),
     /** The user's own session modes (设置 → 会话模式); the built-ins live in [SessionModes]. */
@@ -107,7 +114,7 @@ data class Settings(
 
     val enabledGroups: Set<ToolGroup> get() = ToolGroup.entries.toSet() - disabledGroups
     /** The effective selection (falls back to DeepSeek when the provider/model is gone or disabled). */
-    val choice: ModelChoice get() = resolveChoice(provider, model, providers)
+    val choice: ModelChoice get() = resolveChoice(provider, model, providers, engineCatalog)
 
     /** The selected third-party model's reasoning selector (null for DeepSeek, or while unknown). */
     val reasoning: ModelReasoning? get() = choice.provider?.let { ReasoningLevels.of(it, choice.model, reasoningCatalog) }
@@ -158,6 +165,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val pluginBackgroundSeen = booleanPreferencesKey("plugin_background_seen")
         val reasoningChoices = stringPreferencesKey("reasoning_choices_json")
         val reasoningCatalog = stringPreferencesKey("reasoning_catalog_json")
+        val engineCatalog = stringPreferencesKey("engine_catalog_json")
         val deepseekPrices = stringPreferencesKey("deepseek_prices_json")
     }
 
@@ -173,6 +181,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         effort = Effort.of(this[K.effort]),
         reasoningChoices = decodeChoices(this[K.reasoningChoices]),
         reasoningCatalog = this[K.reasoningCatalog]?.let { runCatching { json.decodeFromString(catalogMap, it) }.getOrNull() } ?: emptyMap(),
+        engineCatalog = this[K.engineCatalog]?.let { runCatching { json.decodeFromString(EngineCatalog.serializer(), it) }.getOrNull() } ?: EngineCatalog.Empty,
         deepseekPrices = this[K.deepseekPrices]?.let { runCatching { json.decodeFromString(priceMap, it) }.getOrNull() } ?: emptyMap(),
         disabledGroups = this[K.disabledGroups]?.mapNotNull(ToolGroup::of)?.toSet() ?: emptySet(),
         notificationBlocked = this[K.notifBlocked] ?: emptySet(),
@@ -237,6 +246,8 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     /** The DeepSeek models' prices (#91); an absent model has none. */
     suspend fun setDeepSeekPrices(prices: Map<String, ModelPrice>) = context.store.edit { it[K.deepseekPrices] = json.encodeToString(priceMap, prices) }
     suspend fun setReasoningCatalog(catalog: Map<String, ModelReasoning>) = context.store.edit { it[K.reasoningCatalog] = json.encodeToString(catalogMap, catalog) }
+    /** The engine's model directory (`android/models/list`), as it last answered. */
+    suspend fun setEngineCatalog(catalog: EngineCatalog) = context.store.edit { it[K.engineCatalog] = json.encodeToString(EngineCatalog.serializer(), catalog) }
     suspend fun setGroupEnabled(group: ToolGroup, enabled: Boolean) = context.store.edit {
         val cur = it[K.disabledGroups] ?: emptySet()
         it[K.disabledGroups] = if (enabled) cur - group.id else cur + group.id

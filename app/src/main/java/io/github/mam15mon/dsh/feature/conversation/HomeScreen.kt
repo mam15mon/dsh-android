@@ -249,6 +249,9 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
     }
     val modelChangePending by vm.modelChangePending.collectAsStateWithLifecycle()
     val model by vm.model.collectAsStateWithLifecycle()
+    // Models only the engine's directory lists (a plugin's adapters): the composer's menu shows them read-only.
+    val engineProviders by vm.engineModels.collectAsStateWithLifecycle()
+    val modelLoad by vm.modelLoad.collectAsStateWithLifecycle()
     val remote by vm.remote.collectAsStateWithLifecycle()
     // 工作目录 (#76, #92): a folder in DSH, or on shared storage (internal storage, SD card) with all-files access,
     // picked in the system folder picker.
@@ -315,12 +318,14 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         live.approval != null -> ApprovalCard(live.approval) { vm.approve(live.approval, it) }
         live.question != null -> QuestionCard(live.question, onSubmit = { vm.answer(live.question, it) }, onSkip = { vm.skipQuestion(live.question) })
         else -> Composer(
-            composer, live.running, live.preset, vm::setPreset, model.choice, settings.providers, model.effort, vm::setModel, vm::setEffort, conv.contextTokens,
+            composer, live.running, live.preset, vm::setPreset, model.choice, settings.providers,
+            engineProviders = engineProviders, onRefreshModels = vm::refreshEngineModels, modelLoad = modelLoad,
+            effort = model.effort, onModel = vm::setModel, onEffort = vm::setEffort, contextTokens = conv.contextTokens,
             onSend = { voice.cancel(); send() },
             onStop = { vm.stop() },
             reasoning = model.reasoning(settings.reasoningCatalog), reasoningChoice = model.reasoningChoice, onReasoning = vm::setReasoning,
             // #53: this conversation's own model is gone; the next message runs on the default.
-            modelNotice = live.model?.takeIf { model.fellBack }?.let { stringResource(R.string.session_model_gone, modelLabel(it.model), modelLabel(model.choice.model)) },
+            modelNotice = live.model?.takeIf { model.fellBack }?.let { stringResource(R.string.session_model_gone, modelLabel(it.model), model.choice.label) },
             hero = hero,
             actions = ComposerActions(
                 onNewSession = if (conv.isEmpty) null else ({ vm.newSession() }),

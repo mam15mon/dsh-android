@@ -16,6 +16,7 @@ import io.github.mam15mon.dsh.core.data.CommandPolicyRepository
 import io.github.mam15mon.dsh.core.data.SecretStore
 import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.core.platform.AppVisibility
+import io.github.mam15mon.dsh.core.provider.EngineCatalog
 import io.github.mam15mon.dsh.core.provider.ReasoningLevels
 import io.github.mam15mon.dsh.core.provider.renderProfilePatch
 import io.github.mam15mon.dsh.core.session.SessionModel
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +51,8 @@ import java.util.Locale
 import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
+
+enum class DirectoryLoad { Idle, Loading, Failed }
 
 sealed interface EngineState {
     data object Stopped : EngineState
@@ -69,7 +73,8 @@ class EngineBackgroundStartException(cause: Throwable) : Exception("foreground s
  * one (`initialize`) is the default; each conversation sends its own (`android/session/model`, #53).
  */
 data class EngineRoute(val provider: String, val model: String, val effort: String) {
-    val isDeepSeek: Boolean get() = provider.startsWith("deepseek-")
+    /** The engine's own DeepSeek routes only: a plugin's route id is not the app's to interpret. */
+    val isDeepSeek: Boolean get() = provider in EngineManager.DEEPSEEK_ROUTES
 }
 
 /** The selected third-party route could not be initialized (engine fell back to DeepSeek). */
@@ -162,6 +167,10 @@ class EngineManager @Inject constructor(
     private val _route = MutableStateFlow<EngineRoute?>(null)
     /** Route of the running engine (null while stopped). A settings change that differs waits until no run is active. */
     val route: StateFlow<EngineRoute?> = _route.asStateFlow()
+    private val _catalog = MutableStateFlow(EngineCatalog.Empty)
+    val catalogFlow: StateFlow<EngineCatalog> = _catalog.asStateFlow()
+    private val _modelLoad = MutableStateFlow(DirectoryLoad.Idle)
+    val modelLoad: StateFlow<DirectoryLoad> = _modelLoad.asStateFlow()
     private var activeRoute: EngineRoute?
         get() = _route.value
         set(v) { _route.value = v }
@@ -184,6 +193,21 @@ class EngineManager @Inject constructor(
     /** The default model's route (`initialize`; conversations send their own, [sessionRoute]). */
     private fun wantedRoute(st: io.github.mam15mon.dsh.core.data.Settings, hasKey: Boolean): EngineRoute =
         SessionModels.route(SessionModels.default(st), st, engineReasoning ?: st.reasoningCatalog, deepSeekRoute(hasKey))
+
+    /**
+     * The model directory to resolve and list with: what this process's engine answered, else what the last
+     * start stored. A conversation saved on a plugin's model must not read as gone before the first answer.
+     */
+    fun catalog(st: io.github.mam15mon.dsh.core.data.Settings): EngineCatalog = EngineCatalog.effective(_catalog.value, st.engineCatalog)
+
+    /**
+     * Ask the engine for its model directory now (the composer's model menu opened): a plugin's catalog changes
+     * from day to day, so the menu does not trust an answer from an earlier start. Nothing while stopped.
+     */
+    fun refreshModels() {
+        val peer = sdkIfReady() ?: return
+        scope.launch { refreshCatalog(peer) }
+    }
 
     /** The engine route of one conversation's model (#53; an available one, see SessionModels.resolve). */
     suspend fun sessionRoute(m: SessionModel): EngineRoute {
@@ -318,6 +342,23 @@ class EngineManager @Inject constructor(
         runCatching { settings.setReasoningCatalog(catalog) }.onFailure { Log.w(TAG, "could not store reasoning levels", it) }
     }
 
+    /**
+     * Ask the engine for its model directory (`android/models/list`, plugin-guard; ENGINE-CONTRACT §2) and keep
+     * it: the composer lists the models plugins provide (no app-side provider entry, no hand-written ids), and a
+     * conversation saved on one stays available. Unanswered (a timeout, an engine without the method) keeps the
+     * stored directory.
+     */
+    private suspend fun refreshCatalog(peer: JsonRpcPeer) {
+        if (sdk !== peer || _modelLoad.getAndUpdate { DirectoryLoad.Loading } == DirectoryLoad.Loading) return
+        val catalog = runCatching { withTimeout(30_000) { EngineCatalog.parse(peer.request("android/models/list")) } }
+            .onFailure { Log.w(TAG, "android/models/list unavailable", it) }.getOrNull()
+        if (sdk !== peer) return
+        _modelLoad.value = if (catalog == null) DirectoryLoad.Failed else DirectoryLoad.Idle
+        if (catalog == null || catalog.isEmpty) return
+        _catalog.value = catalog
+        runCatching { settings.setEngineCatalog(catalog) }.onFailure { Log.w(TAG, "could not store the engine's models", it) }
+    }
+
     private suspend fun startLocked(st: io.github.mam15mon.dsh.core.data.Settings, hasKey: Boolean): JsonRpcPeer = kotlinx.coroutines.coroutineScope {
         startingJob = coroutineContext[Job]
         rootIdentity = io.github.mam15mon.dsh.nativeextra.RootGrant.check(context)
@@ -389,6 +430,8 @@ class EngineManager @Inject constructor(
             })
             startupMillis = System.currentTimeMillis() - t0
             _state.value = EngineState.Ready
+            // Not awaited: the directory feeds the picker and route resolution, not this start's `initialize`.
+            scope.launch { refreshCatalog(peer) }
             // bind = :engine process + service up (Android); boot = Node + dsh until account/state answers.
             Log.i(TAG, "engine gen $gen ready in ${startupMillis}ms (bind ${tBound - t0}, boot ${tBooted - tBound}, initialize ${System.currentTimeMillis() - tBooted})")
             scope.launch { delay(RestartPolicy.STABLE_MS); if (generation == gen && sdk === peer) restarts.recordHealthy() }
@@ -543,6 +586,7 @@ class EngineManager @Inject constructor(
         val cause = EngineCallCancelled("engine generation $retire ended")
         sdk?.cancelRequests(cause); bridge?.cancelRequests(cause)
         sdk = null; bridge = null; engineBinder = null
+        _modelLoad.value = DirectoryLoad.Idle
         activeRoute = null
         account.get().onEngineStopped()
         capabilities.get().detach()
@@ -630,7 +674,13 @@ class EngineManager @Inject constructor(
     private fun Bundle.pfd(key: String): ParcelFileDescriptor =
         @Suppress("DEPRECATION") (getParcelable<ParcelFileDescriptor>(key) ?: error("missing $key"))
 
-    private companion object {
-        const val TAG = "EngineManager"
+    companion object {
+        /**
+         * The DeepSeek routes the engine registers: the app lists those from its own models, never from the
+         * engine's directory (which includes them, see [EngineCatalog]).
+         */
+        val DEEPSEEK_ROUTES = setOf("deepseek-official", "deepseek-account")
+
+        private const val TAG = "EngineManager"
     }
 }

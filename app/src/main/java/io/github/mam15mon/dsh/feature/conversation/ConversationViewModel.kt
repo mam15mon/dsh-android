@@ -16,6 +16,7 @@ import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.core.engine.EngineManager
 import io.github.mam15mon.dsh.core.engine.EngineState
 import io.github.mam15mon.dsh.core.model.PermissionPreset
+import io.github.mam15mon.dsh.core.provider.EngineCatalog
 import io.github.mam15mon.dsh.core.session.ApprovalOutcome
 import io.github.mam15mon.dsh.core.session.Conversation
 import io.github.mam15mon.dsh.core.session.PendingApproval
@@ -85,10 +86,23 @@ open class ConversationController(
     /**
      * The conversation's model (#53): its own, or the settings default (a new conversation, rows from
      * before #53); [ResolvedModel.fellBack] when its own is no longer available. The composer's chip
-     * shows and changes this, never the default.
+     * shows and changes this, never the default. The engine's directory is part of it: a route a plugin
+     * registered in the engine is a model like any other (EngineCatalog).
      */
-    val model: StateFlow<ResolvedModel> = combine(live, settings) { l, st -> SessionModels.resolve(l.model, st) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, SessionModels.resolve(null, Settings()))
+    val model: StateFlow<ResolvedModel> = combine(live, settings, engine.catalogFlow) { l, st, c ->
+        SessionModels.resolve(l.model, st, EngineCatalog.effective(c, st.engineCatalog))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, SessionModels.resolve(null, Settings()))
+
+    /**
+     * The models the engine's directory lists that the app does not render from its own settings (a plugin's
+     * adapters, `android/models/list`): the composer's model menu shows them, read-only, under the names the
+     * engine reports. The DeepSeek routes and the app's own providers are left out so nothing is listed twice.
+     */
+    val engineModels: StateFlow<List<EngineCatalog.EngineProvider>> = combine(engine.catalogFlow, settings) { c, st ->
+        EngineCatalog.effective(c, st.engineCatalog).providers.filter { p ->
+            p.models.isNotEmpty() && p.id !in EngineManager.DEEPSEEK_ROUTES && st.providers.none { it.id == p.id }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * A model / effort change of a running conversation reaches its next model request (the engine
@@ -194,6 +208,10 @@ open class ConversationController(
     fun setModel(provider: String, m: String) = viewModelScope.launch {
         store.setModel(sessionId.value, SessionModels.pick(model.value.selection, provider, m, settings.value))
     }
+    /** The composer's model menu opened: ask the engine for its current directory (a plugin's models change daily). */
+    fun refreshEngineModels() = engine.refreshModels()
+    val modelLoad = engine.modelLoad
+
     /** This conversation's DeepSeek 推理等级. */
     fun setEffort(e: Effort) = viewModelScope.launch {
         val cur = model.value.selection

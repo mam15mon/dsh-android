@@ -1,0 +1,3 @@
+<resources>
+    <string name="plugin_models_failed">Could not load plugin models. Tap to retry.</string>
+</resources>

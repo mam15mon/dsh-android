@@ -729,15 +729,15 @@ class SessionStore @Inject constructor(
 
     /**
      * The model [sessionId] runs its next prompt on (#53): its own, or the default. A model of its own that
-     * is no longer available (provider removed or disabled, model dropped) is replaced by the default, which
-     * the composer announced (ResolvedModel.fellBack).
+     * is no longer available (provider removed or disabled, model dropped, a plugin's route gone) is replaced
+     * by the default, which the composer announced (ResolvedModel.fellBack). The engine's directory decides
+     * about routes the app has no provider entry for, and says "unknown" (never "gone") until it answered.
      */
     private suspend fun runModel(sessionId: String): SessionModel {
-        val r = SessionModels.resolve(flowOf(sessionId).value.model, settings.current())
-        if (r.fellBack) {
-            android.util.Log.i(TAG, "session $sessionId: its model is gone; using the default ${r.selection}")
-            setModel(sessionId, r.selection)
-        }
+        val st = settings.current()
+        val r = SessionModels.resolve(flowOf(sessionId).value.model, st, engine.catalog(st))
+        // A plugin may return on the next refresh. Keep the saved selection until the user changes it.
+        if (r.fellBack) android.util.Log.i(TAG, "session $sessionId: using the default ${r.selection}")
         return r.selection
     }
 
@@ -796,8 +796,9 @@ class SessionStore @Inject constructor(
         mutate(sessionId) { it.copy(model = m) }
         val live = flowOf(sessionId).value
         val sdk = engine.sdkIfReady()
+        val st = settings.current()
         if (sdk != null && live.hostId == null && live.running && !live.startingEngine && resumedIn[sessionId] == engine.generation &&
-            SessionModels.available(m, settings.current())) {
+            SessionModels.available(m, st, engine.catalog(st))) {
             runCatching { sendModel(sdk, sessionId, engine.sessionRoute(m)) }.onFailure { android.util.Log.w(TAG, "model switch of running $sessionId refused", it) }
         }
     }

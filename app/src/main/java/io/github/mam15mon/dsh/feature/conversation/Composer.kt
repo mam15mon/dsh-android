@@ -75,6 +75,8 @@ import androidx.compose.ui.unit.sp
 import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.data.Effort
 import io.github.mam15mon.dsh.core.provider.DEEPSEEK_MODELS
+import io.github.mam15mon.dsh.core.engine.DirectoryLoad
+import io.github.mam15mon.dsh.core.provider.EngineCatalog
 import io.github.mam15mon.dsh.core.provider.ModelChoice
 import io.github.mam15mon.dsh.core.provider.ModelSearch
 import io.github.mam15mon.dsh.core.session.TodoDockMode
@@ -257,6 +259,15 @@ fun Composer(
     model: ModelChoice,
     /** Third-party providers; their enabled models are listed under the provider's name. */
     providers: List<ProviderConfig>,
+    /**
+     * Models the engine's own directory lists and the app has no provider entry for (a plugin's adapters,
+     * `android/models/list`): one read-only section each, after the app's providers. The app keeps no list of
+     * them — they are whatever the engine answers now.
+     */
+    engineProviders: List<EngineCatalog.EngineProvider> = emptyList(),
+    /** The model menu opened: ask the engine for its current directory (a plugin's catalog changes daily). */
+    onRefreshModels: () -> Unit = {},
+    modelLoad: DirectoryLoad = DirectoryLoad.Idle,
     effort: Effort,
     /** (provider route id or "" for DeepSeek, model id). */
     onModel: (String, String) -> Unit,
@@ -308,6 +319,8 @@ fun Composer(
     var modelOpen by remember { mutableStateOf(false) }
     var modelQuery by remember { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(modelOpen) { if (!modelOpen) modelQuery = "" }
+    // A plugin's catalog changes from day to day: the list is the engine's, fetched again each time it opens.
+    androidx.compose.runtime.LaunchedEffect(modelOpen) { if (modelOpen) onRefreshModels() }
     var modeOpen by remember { mutableStateOf(false) }
     var confirmFull by remember { mutableStateOf(false) }
     var workspaceOpen by remember { mutableStateOf(false) }
@@ -441,7 +454,8 @@ fun Composer(
         if (modelNotice != null) Text(modelNotice, Modifier.padding(horizontal = 14.dp, vertical = 4.dp), style = DshType.xxs12, color = c.amber)
         // #39: a text-only model gets "[image omitted …]" instead of the picture; say so before it is sent.
         if ((state.images.isNotEmpty() || state.pending > 0) && !model.acceptsImages) Text(
-            stringResource(if (model.isDeepSeek) R.string.images_text_only_deepseek else R.string.images_text_only, modelLabel(model.model)),
+            stringResource(if (model.isDeepSeek) R.string.images_text_only_deepseek else R.string.images_text_only,
+                if (model.isDeepSeek) modelLabel(model.model) else model.label),
             Modifier.padding(horizontal = 14.dp, vertical = 4.dp), style = DshType.xxs12, color = c.amber)
         BasicTextField(
             state = state.editor,
@@ -516,11 +530,13 @@ fun Composer(
                 val reasoningMenu = if (model.isDeepSeek) null else ReasoningLevels.menu(reasoning, reasoningChoice, defaultLabel)
                 val effortLabel = if (model.isDeepSeek) effort.label
                     else reasoning?.let { r -> r.level(ReasoningLevels.effective(r, reasoningChoice) ?: r.default)?.name }.orEmpty()
-                val modelDesc = stringResource(R.string.model_chip_desc, modelLabel(model.model), effortLabel)
+                // A DeepSeek model shows its dsh name; anything else the name the engine or the provider gives it.
+                val chipLabel = if (model.isDeepSeek) modelLabel(model.model) else model.label
+                val modelDesc = stringResource(R.string.model_chip_desc, chipLabel, effortLabel)
                 Row(Modifier.heightIn(min = 28.dp).widthIn(max = 200.dp).clip(Radius.sm).pressable({ if (settled()) modelOpen = true }, Radius.sm)
                     .semantics(mergeDescendants = true) { contentDescription = modelDesc }.padding(start = 6.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(modelLabel(model.model).removePrefix("DeepSeek-"), Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (model.isDeepSeek) chipLabel.removePrefix("DeepSeek-") else chipLabel, Modifier.weight(1f, fill = false), style = DshType.xs13m, color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (effortLabel.isNotEmpty()) {
                         Spacer(Modifier.width(4.dp))
                         Text(effortLabel, style = DshType.xs13m, color = c.labelCaption, maxLines = 1)
@@ -530,20 +546,39 @@ fun Composer(
                 DMenu(modelOpen, { modelOpen = false }) {
                     val listed = providers.filter { it.enabled && it.models.isNotEmpty() }
                     // A long list (many third-party models) gets a search field: model id, display name or provider.
-                    val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size })
+                    val searchable = ModelSearch.shown(Models.size + listed.sumOf { it.models.size } + engineProviders.sumOf { it.models.size })
                     if (searchable) DInput(modelQuery, { modelQuery = it }, Modifier.padding(horizontal = 8.dp, vertical = 4.dp).width(232.dp),
                         placeholder = stringResource(R.string.search_models), minHeight = 34.dp)
                     val q = if (searchable) modelQuery else ""
                     val deepseek = Models.filter { (id, label) -> ModelSearch.matches(q, id, label, "DeepSeek") }
                     val shown = listed.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m, p.name) } }.filter { it.second.isNotEmpty() }
+                    // The engine's directory (a plugin's adapters), after the app's own providers: never hand-maintained
+                    // here, and one of these is selected when the conversation runs on a model only the engine lists.
+                    val fromEngine = engineProviders.map { p -> p to p.models.filter { m -> ModelSearch.matches(q, m.id, m.label, p.label) } }
+                        .filter { it.second.isNotEmpty() }
                     if (deepseek.isNotEmpty()) MenuSectionTitle("DeepSeek")
                     deepseek.forEach { (id, label) -> MenuItem(label, { modelOpen = false; onModel("", id) }, R.drawable.dsw_data_outline, selected = model.isDeepSeek && id == model.model) }
-                    shown.forEachIndexed { i, (p, models) ->
-                        if (deepseek.isNotEmpty() || i > 0) MenuDivider()
+                    var any = deepseek.isNotEmpty()
+                    shown.forEach { (p, models) ->
+                        if (any) MenuDivider()
                         MenuSectionTitle(p.name)
                         models.forEach { m -> MenuItem(m, { modelOpen = false; onModel(p.id, m) }, R.drawable.dsw_data_outline, selected = model.provider?.id == p.id && model.model == m) }
+                        any = true
                     }
-                    if (deepseek.isEmpty() && shown.isEmpty()) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
+                    fromEngine.forEach { (p, models) ->
+                        if (any) MenuDivider()
+                        MenuSectionTitle(p.label)
+                        models.forEach { m ->
+                            MenuItem(m.label, { modelOpen = false; onModel(p.id, m.id) }, R.drawable.dsw_data_outline, m.description,
+                                selected = model.engine?.id == p.id && model.model == m.id)
+                        }
+                        any = true
+                    }
+                    when (modelLoad) {
+                        DirectoryLoad.Loading -> MenuItem(stringResource(R.string.loading), {}, enabled = false)
+                        DirectoryLoad.Failed -> MenuItem(stringResource(R.string.plugin_models_failed), onRefreshModels, danger = true)
+                        DirectoryLoad.Idle -> if (!any) MenuItem(stringResource(R.string.search_models_none), {}, enabled = false)
+                    }
                     if (model.isDeepSeek) {
                         MenuDivider()
                         MenuSectionTitle(stringResource(R.string.effort))

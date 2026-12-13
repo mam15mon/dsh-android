@@ -1,0 +1,3 @@
+<resources>
+    <string name="plugin_models_failed">插件模型加载失败，点此重试</string>
+</resources>
