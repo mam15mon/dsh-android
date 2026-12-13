@@ -1,5 +1,6 @@
 package io.github.mam15mon.dsh.core.data
 
+import io.github.mam15mon.dsh.core.engine.EngineRuntimeEnv
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -96,6 +97,12 @@ data class Settings(
     val extUpdateBadge: Int = 0,
     /** 自动检查更新: a background check for a new DSH release at most once a day (core/update/AppUpdater). */
     val autoUpdateCheck: Boolean = true,
+    /** 引擎启动参数 (#66): extra argv flags for the engine only at every engine start (EngineRuntimeEnv). */
+    val engineNodeOptions: String = "",
+    /** 兼容模式 (#66): the engine runs with [EngineRuntimeEnv.COMPAT_OPTIONS]. null = automatic (on after repeated native crashes, [engineCompatAutoAt]). */
+    val engineCompat: Boolean? = null,
+    /** When the app turned 兼容模式 on by itself (epoch ms; 0 = it has not). */
+    val engineCompatAutoAt: Long = 0,
     /** 引擎常驻 (#52): the engine stays up (foreground service) instead of stopping when idle. Off by default. */
     val engineKeepAlive: Boolean = false,
     /** A plugin ran a background session (heartbeat, bot) at some point: 设置 → 扩展 may suggest [engineKeepAlive]. */
@@ -115,6 +122,10 @@ data class Settings(
     val reasoningChoice: String? get() = choice.provider?.let { reasoningChoices[ReasoningLevels.key(it.id, choice.model)] }
     /** The level the selected third-party route sends: the saved one while the model offers it, else none. */
     val reasoningEffort: String? get() = ReasoningLevels.effective(reasoning, reasoningChoice)
+    /** 兼容模式 in effect: the user's choice, else whether repeated native crashes turned it on (#66). */
+    val engineCompatOn: Boolean get() = engineCompat ?: (engineCompatAutoAt > 0)
+    /** The extra Node options the engine starts with: 兼容模式's, then the user's own (EngineRuntimeEnv). */
+    val engineExtraNodeOptions: String get() = (EngineRuntimeEnv.COMPAT_OPTIONS.takeIf { engineCompatOn }.orEmpty() + listOfNotNull(engineNodeOptions.ifBlank { null })).joinToString(" ")
 
     companion object { const val DEFAULT_MODEL = "deepseek-flash" }
 }
@@ -155,6 +166,10 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val extUpdateBadge = intPreferencesKey("ext_update_badge")
         val autoUpdateCheck = booleanPreferencesKey("auto_update_check")
         val engineKeepAlive = booleanPreferencesKey("engine_keep_alive")
+        val engineNodeOptions = stringPreferencesKey("engine_node_options")
+        // Key names from when 兼容模式 was `--jitless`.
+        val engineCompat = booleanPreferencesKey("engine_jitless")
+        val engineCompatAutoAt = longPreferencesKey("engine_jitless_auto_at")
         val pluginBackgroundSeen = booleanPreferencesKey("plugin_background_seen")
         val reasoningChoices = stringPreferencesKey("reasoning_choices_json")
         val reasoningCatalog = stringPreferencesKey("reasoning_catalog_json")
@@ -194,6 +209,9 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         extUpdateBadge = this[K.extUpdateBadge] ?: 0,
         autoUpdateCheck = this[K.autoUpdateCheck] ?: true,
         engineKeepAlive = this[K.engineKeepAlive] ?: false,
+        engineNodeOptions = this[K.engineNodeOptions] ?: "",
+        engineCompat = this[K.engineCompat],
+        engineCompatAutoAt = this[K.engineCompatAutoAt] ?: 0,
         pluginBackgroundSeen = this[K.pluginBackgroundSeen] ?: false,
     )
 
@@ -257,6 +275,11 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     suspend fun setVoiceOnAssist(on: Boolean) = context.store.edit { it[K.voiceOnAssist] = on }
     suspend fun setAutoUpdateCheck(on: Boolean) = context.store.edit { it[K.autoUpdateCheck] = on }
     suspend fun setEngineKeepAlive(on: Boolean) = context.store.edit { it[K.engineKeepAlive] = on }
+    suspend fun setEngineNodeOptions(raw: String) = context.store.edit { it[K.engineNodeOptions] = raw.trim() }
+    /** The user's 兼容模式 choice; it also ends an automatic one. */
+    suspend fun setEngineCompat(on: Boolean) = context.store.edit { it[K.engineCompat] = on; it.remove(K.engineCompatAutoAt) }
+    /** Repeated native crashes turned 兼容模式 on (only while the user has not chosen). */
+    suspend fun setEngineCompatAuto(at: Long) = context.store.edit { if (it[K.engineCompat] == null && it[K.engineCompatAutoAt] == null) it[K.engineCompatAutoAt] = at }
     suspend fun setPluginBackgroundSeen() = context.store.edit { it[K.pluginBackgroundSeen] = true }
 
     // ── 扩展 ──

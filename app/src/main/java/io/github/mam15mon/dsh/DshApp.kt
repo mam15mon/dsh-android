@@ -42,7 +42,7 @@ class DshApp : Application() {
             // The long-press 悬浮球 entry publishes its label from this stored state during rule sync.
             AppShortcuts.rememberBallState(this@DshApp, settings.get().current().floatingBall)
             // Import :engine crash records (ApplicationExitInfo / tombstones) from earlier runs.
-            runCatching { io.github.mam15mon.dsh.core.engine.EngineDiagnostics.collectExitInfo(this@DshApp) }
+            runCatching { engine.get().collectExits() }
             runCatching { triggers.get().sync() }.onFailure { android.util.Log.e("DshApp", "automation sync failed", it) }
             if (settings.get().current().floatingBall) runCatching { FloatingBallService.setEnabled(this@DshApp, true) }
             runCatching { agentScreen.get().restoreLeftoverMutes() }

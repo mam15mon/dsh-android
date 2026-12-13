@@ -169,6 +169,7 @@ class EngineManager @Inject constructor(
     @Volatile private var startedTz: String = TimeZone.getDefault().id
     /** DSH_ANDROID_LOCALE the running process got (approval texts, account pages, extension labels follow the app language). */
     @Volatile private var startedLocale: String = Locale.getDefault().toLanguageTag()
+    @Volatile private var startedNodeOptions = ""
     /** Whether an SDK session was opened in this generation (then a route change needs a restart). */
     @Volatile private var sessionsOpened = false
     private var death: CompletableDeferred<Unit>? = null
@@ -248,6 +249,7 @@ class EngineManager @Inject constructor(
             val want = wantedRoute(st, hasKey)
             when {
                 sessions.get().hasEngineRuns() -> peer
+                st.engineExtraNodeOptions != startedNodeOptions -> { Log.i(TAG, "Node options changed: restarting engine"); shutdownLocked(); null }
                 // The device time zone changed since start: a new process picks it up (when idle, like a route change).
                 TimeZone.getDefault().id != startedTz -> { Log.i(TAG, "time zone changed: restarting engine"); shutdownLocked(); null }
                 // The app language changed (设置 → 语言, or the system's per-app language): same, when idle.
@@ -340,7 +342,7 @@ class EngineManager @Inject constructor(
             val tBound = System.currentTimeMillis()
             val fingerprint = profileFingerprint(st, hasKey)
             withContext(Dispatchers.IO) { writeProfilePatch(profilePatch(st, hasKey)) }
-            val handles = withContext(Dispatchers.IO) { service.start(environment(secrets.read(), providerKeys(st))) }
+            val handles = withContext(Dispatchers.IO) { service.start(environment(secrets.read(), providerKeys(st), st.engineExtraNodeOptions)) }
             val sdkIn = ParcelFileDescriptor.AutoCloseOutputStream(handles.pfd("sdk_in"))
             val sdkOut = ParcelFileDescriptor.AutoCloseInputStream(handles.pfd("sdk_out"))
             val bridgeFd = handles.pfd("bridge")
@@ -398,6 +400,7 @@ class EngineManager @Inject constructor(
             Log.e(TAG, "engine start failed", e)
             if (e is EngineBackgroundStartException) { teardown(gen); throw e }
             restarts.recordFailure()
+            scope.launch { delay(2_000); collectExits() } // Node may die before the SDK channel opens.
             val detail = engineLogTail()
             teardown(gen)
             killEngineProcess()
@@ -532,7 +535,19 @@ class EngineManager @Inject constructor(
             // 引擎常驻: come back after the same backoff even when no conversation was running.
             if (retryInMs != null) scope.launch { delay(retryInMs); keepAlive() }
             delay(2_000) // let the system record the exit reason
-            EngineDiagnostics.collectExitInfo(context)
+            collectExits()
+        }
+    }
+
+    /** Startup, engine loss and Doctor all count the same persisted exit times (#66). */
+    suspend fun collectExits() = withContext(Dispatchers.IO) {
+        EngineDiagnostics.collectExitInfo(context)
+        val st = settings.current()
+        if (st.engineCompat != null || st.engineCompatOn) return@withContext
+        val now = System.currentTimeMillis()
+        if (EngineDiagnostics.repeatedNativeCrashes(context, now)) {
+            Log.w(TAG, "Repeated native engine crashes: enabling compatibility mode")
+            settings.setEngineCompatAuto(now)
         }
     }
 
@@ -599,7 +614,9 @@ class EngineManager @Inject constructor(
         check(tmp.renameTo(f)) { "could not write ${f.path}" }
     }
 
-    private fun environment(apiKey: String?, providerKeys: Map<String, String>) = Bundle().apply {
+    private fun environment(apiKey: String?, providerKeys: Map<String, String>, extraNodeOptions: String) = Bundle().apply {
+        startedNodeOptions = extraNodeOptions
+        if (extraNodeOptions.isNotBlank()) putString(EngineRuntimeEnv.EXTRA_OPTIONS_ENV, extraNodeOptions)
         startedTz = TimeZone.getDefault().id
         startedLocale = Locale.getDefault().toLanguageTag()
         val files = context.filesDir
