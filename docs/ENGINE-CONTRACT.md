@@ -499,19 +499,20 @@ the registry instead of sending it to the model; the phone does the same.
   writes `/name ` (with a space when it takes input) into the draft.
 - **Running.** A sent draft whose first word is `/name` of a listed command (dsh's `parseCommand`: lowercase
   `[a-z][a-z0-9_-]*`, then the end or whitespace; a name the last list lacks is checked with the engine first, starting
-  it if needed) goes to `session/query { sessionId, contentBlocks }` at once — not queued behind a running turn, never
+  it if needed) goes to `session/query { sessionId, contentBlocks, commandOnly: true }` at once — not queued behind a running turn, never
   steered — after the conversation's preset, mode, model and pending working directory, as for a prompt. Stock dsh's
   `session/query` routes only `compact` / `permission` / `plan` / `goal`; **patch 31** routes any definition that is not
   first-party as typed (`/name` + its raw input). The answer is `{ kind: 'command', execution: { commandId, result:
   { kind: 'success' | 'error', text? } } }`; a handler that throws is a JSON-RPC error (dsh still logs its
-  `command/done` error). Everything else — an unknown `/word`, a path like `/sdcard/a.txt`, any other text — stays a
-  `session/prompt`. SSH sessions keep their existing routing and do not use the phone's plugin command list.
+  `command/done` error). With `commandOnly: true` the receiving Agent must still resolve a command. Otherwise the SDK
+  rejects the query before sending text or images to the model or recording a user message. Omitting this optional
+  boolean or sending `false` preserves normal prompt routing for unknown words and other text. SSH routing is unchanged.
 - **Log.** dsh appends log-only `command/run { commandId, name, args?, source }` and `command/done { commandId, kind,
   text?, sourceEventSeq? }` (no turn; the model never sees them) and notifies `session.query.completed { sessionId,
   commandId, finishReason, finalResponse }` (ignored by the app). The conversation shows each command as its own entry
-  — the line as typed, then 正在执行 / 已执行 / 执行失败 and the plugin's text verbatim — after the turn it was sent
-  during. A failure before the engine ran it (engine start, no model) is an app record `app/command { line, error }`
-  shown the same way.
+  after the turn it was sent during, with 正在执行 / 已执行 / 执行失败 and the plugin's text. Only `command/run.args`
+  supplies the displayed arguments. Titles and pre-execution failure records (`app/command { line }`) use
+  only `/name`, including when a plugin sets `recordInput: false`.
 - **What a command changes** arrives as ordinary events. A rewind (dsh-rewind-plugin, dsh-purge-community, …)
   appends an **empty** `user/message` or `assistant/message` whose `surfaceOp` is `{ op: 'replace', startSeq, endSeq }`:
   the model no longer sees that range, and the conversation hides it (`Surface.removed`): the events from `startSeq`
@@ -526,7 +527,12 @@ A `socketpair(AF_UNIX, SOCK_STREAM)`; Node opens it with `new net.Socket({ fd })
 
 ### Node → App requests
 - `capability/list {}` → `{ tools: ToolDescriptor[] }`
-- `capability/invoke { sessionId, callId, tool, args, timeoutMs? }` → `ToolResult` (`timeoutMs`: the budget the plugin uses for this call, see §3.1)
+- `run/check { sessionId: string }` → `{ allowed: boolean }`. On the local engine, `plugin-guard` checks the root session
+  at `tools/execute` after approval and scheduling, including subagent calls and approval-free HOME/TMPDIR writes.
+  Each dispatch requires a fresh `allowed: true`. A paused, cancelled or expired run, a malformed reply or a failed
+  check (3 s limit, cancellable) stops the call without replay. Approval rules and automation allowlists still apply.
+  Standalone engines without an app bridge and SSH sessions do not use this channel.
+- `capability/invoke { sessionId, callId, tool, args, timeoutMs? }` → `ToolResult` (`timeoutMs` is the execution budget, see §3.1)
 - `command-policy/get {}` → `{ disabledBuiltIns: string[], customRules: CustomCommandRule[] }`. `plugin-guard` reads the app's saved policy before checking a shell invocation and reads it again after an approval. If the app channel fails, that invocation fails. A standalone engine without the app uses the built-in defaults.
 - `experience/turn { sessionId, ok }` → `{ reflect: boolean, package?, label? }` — a root turn that used app/screen
   tools ended (`ok`: `turn/end` reason `completed`). The app records the turn's tap route (App 经验库) and says whether
@@ -562,16 +568,13 @@ The app is authoritative for: which groups are enabled, runtime permissions, loc
 A call that the engine has given up on must never act later (e.g. tap stale coordinates after an unlock two hours
 later, or send an SMS twice after a retry). The rules:
 
-1. **One budget per tool.** `ToolDescriptor.timeoutMs` (set in the app's `Tool` definition) is the single source of
-   truth. The plugin registers the dsh tool with `timeoutMs + 15 s`, sends `timeoutMs` in `capability/invoke`, and
-   times the bridge request out at `timeoutMs + 10 s`.
-2. **The app answers first.** CapabilityHub runs the call with a deadline of `timeoutMs − 5 s`. Every wait for the
-   user inside it — unlock, the permission card, the Shizuku card, the takeover card — is a cancellable suspension
-   bounded by that deadline. When the deadline passes the call is cancelled and answered with
-   `waiting_for_user` ("still waiting for the user to …; nothing was done; call again") or `timeout` (the tool's own
-   work overran). The model can simply call the tool again when the user is ready.
-3. **Acting re-checks.** After any wait, the hub checks that the call is still live right before invoking the tool
-   (`EngineCalls.ensureCallActive()`), so a call cancelled while it waited never starts its side effect.
+1. **Execution and decision time.** The plugin sends `ToolDescriptor.timeoutMs` unchanged in `capability/invoke`.
+   The bridge deadline is `timeoutMs + 900 s + 10 s`, and the dsh tool deadline is `timeoutMs + 900 s + 15 s`.
+   The extra 900 s covers user decisions within the call and does not extend the tool's execution budget.
+2. **Waiting for the user.** The app owns cancellable unlock, permission, Shizuku and takeover waits. A decision
+   timeout pauses the run. It grants no approval. An expired request requires verification before any new write.
+3. **Acting re-checks.** After waits and before dispatch, the app checks both call liveness and the root run state.
+   On a batch failure the app records the block before returning the result, so the next `run/check` sees it.
 4. **Cancel from the engine.** When the plugin's bridge request times out, or the turn is aborted (`exec.signal`,
    which dsh also aborts at the tool deadline), the plugin sends the notification
    `capability/cancel { sessionId, callId, reason: "timeout" | "aborted" }`. The app cancels that call's job (each

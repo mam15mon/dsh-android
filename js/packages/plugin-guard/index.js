@@ -523,6 +523,17 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  // Check at dispatch, after approvals and scheduler waits, even for exempt HOME writes.
+  ctx.on('tools/execute', async (exec, next) => {
+    const channel = bridge()
+    if (channel === undefined && !process.env.DSH_BRIDGE_FD) return next() // Standalone engine.
+    const sessionId = rootSessionId(ctx, exec.agent)
+    if (!sessionId || !channel?.request) throw new Error('RUN_BLOCKED: Cannot check the current run. Stop here.')
+    const result = await channel.request('run/check', { sessionId }, { signal: exec.signal, timeoutMs: 3_000 })
+    if (result?.allowed !== true) throw new Error('RUN_BLOCKED: This run is paused, cancelled or inactive. Stop here. Do not retry.')
+    return next()
+  })
+
   // Unattended runs: nobody can answer a question (ask_user_question, plan mode, …).
   ctx.on('user-questions/request', async (request, next) => {
     if (!isUnattended(rootSessionId(ctx, request?.agent))) return next()

@@ -10,3 +10,23 @@
  	if (builtin === "compact" && separator === -1) return `/${descriptor.name}`;
  	if (builtin === "permission" && separator !== -1) return `/${descriptor.name}${rawInput}`;
  	if (builtin === "plan" || builtin === "goal") return `/${descriptor.name}${rawInput}`;
+@@ -585,6 +588,8 @@
+ 				}
+ 			}
+ 		}
++		// The phone can still be showing a command that the plugin has just unregistered.
++		if (params.commandOnly) throw new Error("The selected command is unavailable in this SDK profile");
+ 		return {
+ 			kind: "prompt",
+ 			...await this.prompt({
+@@ -755,7 +760,9 @@
+ 			case "session/query":
+-				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0 || Object.keys(params).some((key) => key !== "sessionId" && key !== "contentBlocks")) throw new TypeError("session/query requires only a non-empty sessionId and contentBlocks");
++				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0 || Object.keys(params).some((key) => key !== "sessionId" && key !== "contentBlocks" && key !== "commandOnly")) throw new TypeError("session/query requires a non-empty sessionId, contentBlocks and optional commandOnly");
++				if (params.commandOnly !== void 0 && typeof params.commandOnly !== "boolean") throw new TypeError("session/query commandOnly must be a boolean");
+ 				return this.query({
+ 					sessionId: brandString(params.sessionId),
++					commandOnly: params.commandOnly,
+ 					contentBlocks: queryContent(params.contentBlocks)
+ 				});
+ 			case "session/resume": {
