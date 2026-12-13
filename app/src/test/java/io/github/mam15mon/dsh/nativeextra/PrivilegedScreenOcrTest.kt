@@ -27,7 +27,7 @@ class PrivilegedScreenOcrTest {
         val widths = mutableListOf<Int>()
         val text = PrivilegedScreen.ocrSection(
             "screen_read",
-            buildJsonObject { put("ocr", false) },
+            JsonObject(emptyMap()),
             tree(ScreenOcr.SPARSE - 1),
             capture = { width ->
                 widths += width
@@ -60,6 +60,8 @@ class PrivilegedScreenOcrTest {
         val capture: suspend (Int) -> Bitmap = { throw AssertionError("Unexpected screenshot") }
         val recognize: suspend (Bitmap) -> List<OcrLine> = { throw AssertionError("Unexpected OCR") }
 
+        val disabled = buildJsonObject { put("ocr", false); put("ocr_region", "invalid") }
+        assertEquals("", PrivilegedScreen.ocrSection("screen_read", disabled, tree(0), capture, recognize))
         assertEquals("", PrivilegedScreen.ocrSection("screen_read", JsonObject(emptyMap()), tree(ScreenOcr.SPARSE), capture, recognize))
         assertEquals("", PrivilegedScreen.ocrSection("screen_read", JsonObject(emptyMap()), JSONObject(), capture, recognize))
         assertEquals("", PrivilegedScreen.ocrSection("screen_wait", buildJsonObject { put("ocr", true) }, tree(0), capture, recognize))
