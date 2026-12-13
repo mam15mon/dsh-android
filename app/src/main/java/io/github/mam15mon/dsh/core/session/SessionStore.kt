@@ -315,6 +315,9 @@ class SessionStore @Inject constructor(
 
     fun clearPluginCommands() {
         extensions.get().store.replaceCommands(emptyList())
+        states.values.forEach { flow ->
+            flow.update { if (it.hostId == null && it.activeCommandIds.isNotEmpty()) it.copy(activeCommandIds = emptySet()) else it }
+        }
     }
 
     /** The "/" list opened: ask a running engine again (never started just for this). */
@@ -1075,7 +1078,12 @@ class SessionStore @Inject constructor(
                 if (dao.get(sessionId) != null) dao.insertEvent(EventEntity(sessionId, seq, type, data.toString(), time))
                 else if (source.androidExtensions) noteBackgroundSession(sessionId)
                 val logged = LoggedEvent(seq, type, time, data)
-                mutate(sessionId) { s -> if (s.events.any { it.seq == seq }) s else s.copy(events = s.events + logged).withLogged(logged) }
+                mutate(sessionId) { s ->
+                    if (s.events.any { it.seq == seq }) s else {
+                        val next = s.copy(events = s.events + logged)
+                        if (type == "command/run" && (!source.androidExtensions || gen <= source.retiredGeneration)) next else next.withLogged(logged)
+                    }
+                }
                 if (type == "session/title") data.s("title")?.let { rename(sessionId, it) }
                 if (type == "assistant/message" || type == "assistant/attempt") recordUsage(data)
             }

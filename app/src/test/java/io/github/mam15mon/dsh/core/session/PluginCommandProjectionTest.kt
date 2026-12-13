@@ -3,7 +3,6 @@ package io.github.mam15mon.dsh.core.session
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.extensions.PluginCommand
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -133,6 +132,31 @@ class PluginCommandProjectionTest {
         val failed = LoggedEvent(-1, "app/command", 2L, q.failure())
         val turns = Projector.conversation(listOf(run, done(1, "c", "success", "ok"), failed), false).turns
         assertEquals(listOf("/private", "/private"), turns.map { it.user?.text })
+    }
+
+    @Test fun `live command ids survive out of order completion and do not restart from history`() {
+        val first = run(1, "a", "echo", "")
+        val second = run(2, "b", "echo", "")
+        val live = SessionLive("s").withLogged(first).withLogged(second)
+        assertEquals(setOf("a", "b"), live.activeCommandIds)
+        assertEquals(setOf("a"), live.withLogged(done(3, "b", "success", "ok")).activeCommandIds)
+        assertEquals(emptySet<String>(), SessionLive("s", events = listOf(first, second)).activeCommandIds)
+    }
+
+    @Test fun `commands never take over retry and continue targets`() {
+        val base = turn(0, 1, "work").dropLast(1) + run(4, "c", "echo", "") + done(5, "c", "success", "ok")
+        val failed = Projector.conversation(base + ev(6, "turn/end", """{"turn":1,"reason":{"kind":"error","error":{"message":"fail"}}}"""), false)
+        assertEquals("fail", failed.lastModelTurn?.error?.message)
+        val capped = base + ev(6, "turn/end", """{"turn":1,"reason":{"kind":"max-tokens"}}""")
+        assertEquals(EndReason.MaxTokens, Projector.conversation(capped, false).lastModelTurn?.endReason)
+        val continued = capped + ev(-1, "app/notice", """{"kind":"$USER_CONTINUE"}""") +
+            ev(7, "turn/start", """{"turn":2}""") +
+            ev(8, "user/message", """{"source":{"kind":"user"},"content":[{"type":"text","text":"${APP_PROMPT_PREFIX}continue"}]}""")
+        val c = Projector.conversation(continued, true)
+        assertEquals(2, c.turns.size)
+        assertEquals("work", c.lastModelTurn?.user?.text)
+        assertEquals(TurnStatus.Running, c.lastModelTurn?.status)
+        assertEquals(CommandState.Done, c.turns.last().command?.state)
     }
 
     @Test fun `command names as dsh parses them`() {

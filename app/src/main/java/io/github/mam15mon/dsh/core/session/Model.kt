@@ -116,6 +116,8 @@ data class SessionLive(
     val exists: Boolean = false,
     /** Remote mode (#51): the host whose dsh runs this conversation (row value, or the workspace of a new one); null = this phone. */
     val hostId: String? = null,
+    /** Live engine notifications only. Never inferred from history or the model turn's status. */
+    val activeCommandIds: Set<String> = emptySet(),
 ) {
     /** The mode can be picked only before the conversation's first message (see [modeChangeable]). */
     val modeChangeable: Boolean get() = io.github.mam15mon.dsh.core.model.modeChangeable(exists, running, events.any { it.seq >= 0 })
@@ -164,6 +166,10 @@ data class SessionLive(
 
     /** [e] was just logged: a steer it carries is now part of the conversation (no second bubble). */
     fun withLogged(e: LoggedEvent): SessionLive {
+        if (e.type == "command/run" || e.type == "command/done") {
+            val id = e.data.s("commandId") ?: return this
+            return copy(activeCommandIds = if (e.type == "command/run") activeCommandIds + id else activeCommandIds - id)
+        }
         if (e.type != "user/message" || steers.isEmpty()) return this
         val id = e.data.s("id") ?: return this
         return if (steers.none { it.messageId == id }) this else copy(steers = steers.filterNot { it.messageId == id })
