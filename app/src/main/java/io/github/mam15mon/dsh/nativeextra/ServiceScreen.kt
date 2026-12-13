@@ -16,7 +16,10 @@ import io.github.mam15mon.dsh.BuildConfig
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.StableIds
 import io.github.mam15mon.dsh.core.capability.UiElement
+import kotlinx.serialization.json.Json
 import org.json.JSONObject
+import java.util.zip.GZIPOutputStream
+import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeoutException
 
@@ -63,8 +66,8 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
     private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, nodes: MutableList<AccessibilityNodeInfo>, elements: MutableList<UiElement>) {
         if (!n.isVisibleToUser || depth >= 40 || elements.size >= 1500) return
         val text = if (n.isPassword) null else n.text?.toString()?.take(120)
-        val desc = n.contentDescription?.toString()?.take(120)
-        val interesting = !text.isNullOrBlank() || !desc.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
+        val desc = if (n.isPassword) null else n.contentDescription?.toString()?.take(120)
+        val interesting = n.isPassword || !text.isNullOrBlank() || !desc.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
         if (interesting) {
             val bounds = Rect().also(n::getBoundsInScreen)
             val flags = buildList {
@@ -77,7 +80,8 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
             }
             nodes += n
             elements += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", text, desc,
-                n.viewIdResourceName?.substringAfter(":id/"), bounds.centerX(), bounds.centerY(), depth, flags, n.isEditable, system)
+                n.viewIdResourceName?.substringAfter(":id/"), bounds.centerX(), bounds.centerY(), depth, flags, n.isEditable, system,
+                listOf(bounds.left, bounds.top, bounds.right, bounds.bottom), n.isPassword, n.windowId)
         }
         for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1, system, nodes, elements) }
     }
@@ -90,9 +94,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
             else -> error("Element $id is stale or unknown; call screen_read again")
         }
         val text = args.optString("text").takeIf { it.isNotBlank() } ?: return null
-        return r.frame.elements.indexOfFirst { it.text == text || it.desc == text }.takeIf { it >= 0 }
-            ?: r.frame.elements.indexOfFirst { it.label?.contains(text, true) == true }.takeIf { it >= 0 }
-            ?: error("No element with text '$text'; call screen_read again")
+        return r.frame.textIndex(text) ?: error("No matching text; call screen_read again")
     }
 
     private fun command(cmd: String) {
@@ -100,103 +102,128 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         check(output.substringBefore('\n') == "0") { output.substringAfter('\n').take(1000) }
     }
 
-    fun invoke(method: String, raw: String, session: String, display: Int): String = try {
-        val args = JSONObject(raw)
-        var before = read(session, display)
-        if (method == "screen_wait") {
-            val waitText = args.optString("text").trim().takeIf { it.isNotEmpty() }
-            val waitPkg = args.optString("package").trim().takeIf { it.isNotEmpty() }
-            require(waitText != null || waitPkg != null) { "Give text and/or package" }
-            val until = SystemClock.elapsedRealtime() + args.optInt("timeoutMs", 10000).coerceIn(500, 30000)
-            while (true) {
-                val found = waitText == null || before.frame.elements.any { it.label?.contains(waitText, true) == true }
-                val textOk = waitText == null || if (args.optBoolean("gone")) !found else found
-                if (textOk && (waitPkg == null || before.frame.packageName == waitPkg)) break
-                if (SystemClock.elapsedRealtime() >= until) return result(before, "Timed out waiting").toString()
-                Thread.sleep(500); before = read(session, display)
+    fun invoke(method: String, raw: String, session: String, display: Int): String {
+        var sent: Boolean? = false
+        return try {
+            val args = JSONObject(raw)
+            val client = args.optBoolean("_frame")
+            var before = read(session, display)
+            if (client && method == "screen_read") {
+                // Keep large trees below the Binder transaction limit without splitting a live snapshot.
+                val bytes = ByteArrayOutputStream()
+                GZIPOutputStream(bytes).use { it.write(Json.encodeToString(before.frame).toByteArray()) }
+                return JSONObject().put("ok", true).put("frame", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)).toString()
             }
-        }
-        if (method == "screen_read" || method == "screen_wait") result(before, "Screen ($display)").toString()
-        else {
-            var tapLabel: String? = null
-            var tapX = 0
-            var tapY = 0
-            synchronized(uiLock) { when (method) {
-                "screen_tap" -> {
-                    val i = index(session, display, args, before)
-                    val x = i?.let { before.frame.elements[it].x } ?: args.getInt("x")
-                    val y = i?.let { before.frame.elements[it].y } ?: args.getInt("y")
-                    tapLabel = i?.let { before.frame.elements[it].label }
-                    tapX = x; tapY = y
-                    require(x >= 0 && y >= 0)
-                    command(if (args.optString("kind") == "long") "input -d $display swipe $x $y $x $y 700" else "input -d $display tap $x $y")
+            if (method == "screen_wait") {
+                val waitText = args.optString("text").trim().takeIf { it.isNotEmpty() }
+                val waitPkg = args.optString("package").trim().takeIf { it.isNotEmpty() }
+                require(waitText != null || waitPkg != null) { "Give text and/or package" }
+                val until = SystemClock.elapsedRealtime() + args.optInt("timeoutMs", 10000).coerceIn(500, 30000)
+                while (true) {
+                    val found = waitText == null || before.frame.elements.any { it.containsText(waitText) }
+                    val textOk = waitText == null || if (args.optBoolean("gone")) !found else found
+                    if (textOk && (waitPkg == null || before.frame.packageName == waitPkg) && SystemClock.elapsedRealtime() <= until) break
+                    if (SystemClock.elapsedRealtime() >= until) return result(before, "Timed out waiting").put("ok", false).put("code", "wait_timeout").toString()
+                    Thread.sleep(500); before = read(session, display)
                 }
-                "screen_swipe" -> {
-                    val xy = listOf("x1", "y1", "x2", "y2").map { args.getInt(it) }
-                    require(xy.all { it >= 0 })
-                    command("input -d $display swipe ${xy.joinToString(" ")} ${args.optInt("durationMs", 300).coerceIn(50, 5000)}")
-                }
-                "screen_scroll" -> {
-                    val i = index(session, display, args, before)
-                    val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isScrollable }
-                    val direction = args.getString("direction")
-                    require(direction in listOf("down", "up", "left", "right"))
-                    if (node == null || !node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
-                        val b = before.bounds ?: error("No visible window bounds for scrolling")
-                        val x1 = if (direction == "left") b.left + b.width() / 4 else if (direction == "right") b.right - b.width() / 4 else b.centerX()
-                        val x2 = if (direction == "left") b.right - b.width() / 4 else if (direction == "right") b.left + b.width() / 4 else b.centerX()
-                        val y1 = if (direction == "up") b.top + b.height() / 4 else if (direction == "down") b.bottom - b.height() / 4 else b.centerY()
-                        val y2 = if (direction == "up") b.bottom - b.height() / 4 else if (direction == "down") b.top + b.height() / 4 else b.centerY()
-                        command("input -d $display swipe $x1 $y1 $x2 $y2 300")
+            }
+            if (method == "screen_read" || method == "screen_wait") result(before, "Screen ($display)").toString()
+            else {
+                var tapLabel: String? = null
+                var tapX = 0
+                var tapY = 0
+                synchronized(uiLock) {
+                    if (client) {
+                        check(before.frame.seq == args.getInt("_seq") + 1 && before.frame.pageVersion == args.getLong("_page") &&
+                            before.frame.fingerprint == args.getInt("_fingerprint") &&
+                            before.frame.elements.hashCode() == args.getInt("_layout")) { "Screen changed before dispatch; read again" }
                     }
-                }
-                "screen_type" -> {
-                    val i = index(session, display, JSONObject().apply { if (args.has("node")) put("node", args.getString("node")) }, before)
-                    val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
-                    check(node != null && node.isEditable) { "No editable field is focused; tap the field first" }
-                    val text = args.getString("text")
-                    val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
-                    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })) {
-                        check(text.all { it.code in 0x20..0x7e }) { "This field does not support setting text through its UI node" }
-                        if (!args.optBoolean("append")) {
-                            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, node.text?.length ?: 0)
-                            })
-                            command("input -d $display keyevent 67")
+                    check(views.getValue("$session|$display").latest === before.frame) { "Screen expired; read again" }
+                    when (method) {
+                        "screen_tap" -> {
+                            val i = index(session, display, args, before)
+                            if (i != null) check(before.nodes[i].refresh() && before.nodes[i].isVisibleToUser && before.nodes[i].isEnabled) {
+                                "Tap target expired; read again"
+                            }
+                            val x = i?.let { before.frame.elements[it].x } ?: args.getInt("x")
+                            val y = i?.let { before.frame.elements[it].y } ?: args.getInt("y")
+                            tapLabel = i?.let { before.frame.elements[it].label }
+                            tapX = x; tapY = y
+                            require(x >= 0 && y >= 0)
+                            sent = null
+                            command(if (args.optString("kind") == "long") "input -d $display swipe $x $y $x $y 700" else "input -d $display tap $x $y")
                         }
-                        command("input -d $display text ${shellQuote(text.replace(" ", "%s"))}")
+                        "screen_swipe" -> {
+                            val xy = listOf("x1", "y1", "x2", "y2").map { args.getInt(it) }
+                            require(xy.all { it >= 0 })
+                            sent = null
+                            command("input -d $display swipe ${xy.joinToString(" ")} ${args.optInt("durationMs", 300).coerceIn(50, 5000)}")
+                        }
+                        "screen_scroll" -> {
+                            val i = index(session, display, args, before)
+                            val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isScrollable }
+                            val direction = args.getString("direction")
+                            require(direction in listOf("down", "up", "left", "right"))
+                            if (node != null) {
+                                check(node.refresh() && node.isVisibleToUser && node.isScrollable) { "Scroll target expired" }
+                                sent = null
+                                check(node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                                    else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) { "Scroll was not acknowledged" }
+                            } else {
+                                val b = before.bounds ?: error("No visible window bounds for scrolling")
+                                val x1 = if (direction == "left") b.left + b.width() / 4 else if (direction == "right") b.right - b.width() / 4 else b.centerX()
+                                val x2 = if (direction == "left") b.right - b.width() / 4 else if (direction == "right") b.left + b.width() / 4 else b.centerX()
+                                val y1 = if (direction == "up") b.top + b.height() / 4 else if (direction == "down") b.bottom - b.height() / 4 else b.centerY()
+                                val y2 = if (direction == "up") b.bottom - b.height() / 4 else if (direction == "down") b.top + b.height() / 4 else b.centerY()
+                                sent = null
+                                command("input -d $display swipe $x1 $y1 $x2 $y2 300")
+                            }
+                        }
+                        "screen_type" -> {
+                            val i = index(session, display, JSONObject().apply { if (args.has("node")) put("node", args.getString("node")) }, before)
+                            val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
+                            check(node != null && node.refresh() && node.isEditable && node.isEnabled && node.isVisibleToUser) { "No editable field is focused; tap the field first" }
+                            val text = args.getString("text")
+                            val value = if (args.optBoolean("append")) node.text?.toString().orEmpty() + text else text
+                            sent = null
+                            check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                            })) { "Text entry was not acknowledged; verify before retrying" }
+                            sent = true
+                            if (args.optBoolean("submit")) command("input -d $display keyevent 66")
+                        }
+                        "screen_key" -> {
+                            val key = args.getString("key")
+                            require(display == 0 || key in listOf("enter", "search", "delete", "back", "home")) { "This key is only supported on the main screen (screen: \"main\")" }
+                            sent = null
+                            if (key == "notifications" || key == "quick_settings") {
+                                require(display == 0) { "The shade is only available on the main screen" }
+                                command("cmd statusbar ${if (key == "notifications") "expand-notifications" else "expand-settings"}")
+                            } else {
+                                val code = mapOf("back" to 4, "home" to 3, "recents" to 187, "enter" to 66, "search" to 84, "delete" to 67, "lock_screen" to 223)[key] ?: error("Invalid key")
+                                command("input -d $display keyevent $code")
+                            }
+                        }
+                        "screen_set_wheel" -> error("Wheel-specific node operations are not implemented by the privileged screen backend; use screen_swipe or choose accessibility")
+                        else -> error("Unsupported screen method $method")
                     }
-                    if (args.optBoolean("submit")) command("input -d $display keyevent 66")
+                    sent = true
                 }
-                "screen_key" -> {
-                    val key = args.getString("key")
-                    require(display == 0 || key in listOf("enter", "search", "delete", "back", "home")) { "This key is only supported on the main screen (screen: \"main\")" }
-                    if (key == "notifications" || key == "quick_settings") {
-                        require(display == 0) { "The shade is only available on the main screen" }
-                        command("cmd statusbar ${if (key == "notifications") "expand-notifications" else "expand-settings"}")
-                    } else {
-                        val code = mapOf("back" to 4, "home" to 3, "recents" to 187, "enter" to 66, "search" to 84, "delete" to 67, "lock_screen" to 223)[key] ?: error("Invalid key")
-                        command("input -d $display keyevent $code")
-                    }
+                var title = if (method == "screen_tap") tapLabel?.let { "Tapped [$it]" } ?: "Tapped at $tapX,$tapY"
+                    else "Action sent; verify the screen below"
+                if (client) return JSONObject().put("ok", true).put("text", title).put("action_sent", true).toString()
+                Thread.sleep(400)
+                val after = read(session, display)
+                if (before.frame.packageName != null && after.frame.packageName != null && after.frame.packageName != before.frame.packageName) {
+                    title += "\nEffect: switched to ${after.frame.packageName} (${after.frame.packageName})."
                 }
-                "screen_set_wheel" -> error("Wheel-specific node operations are not implemented by the privileged screen backend; use screen_swipe or choose accessibility")
-                else -> error("Unsupported screen method $method")
-            } }
-            Thread.sleep(400)
-            val after = read(session, display)
-            var title = if (method == "screen_tap") tapLabel?.let { "Tapped [$it]" } ?: "Tapped at $tapX,$tapY"
-                else "Action sent; verify the screen below"
-            if (before.frame.packageName != null && after.frame.packageName != null && after.frame.packageName != before.frame.packageName) {
-                title += "\nEffect: switched to ${after.frame.packageName} (${after.frame.packageName})."
+                result(after, title).put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
             }
-            result(after, title).put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("action_sent", sent ?: JSONObject.NULL)
+                .put("text", e.cause?.message ?: e.message ?: e.javaClass.simpleName).toString()
         }
-    } catch (e: Exception) {
-        JSONObject().put("ok", false).put("text", e.cause?.message ?: e.message ?: e.javaClass.simpleName).toString()
     }
-
-    private fun shellQuote(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
     private fun result(r: Read, title: String) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
         .put("packageName", r.frame.packageName ?: "")
