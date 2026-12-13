@@ -55,7 +55,7 @@ internal fun ScreenProgress.summary(context: Context): String = buildList {
 
 @Composable
 internal fun RunDock(vm: ConversationController, live: SessionLive) {
-    val verify = live.watch.write?.let { it.callId == null } == true
+    val verify = live.watch.unverified && !live.running
     if (!live.running && !live.blocked && !live.hasPendingRequest && !verify) return
     val local = live.hostId == null
     if (!local && !live.blocked) return

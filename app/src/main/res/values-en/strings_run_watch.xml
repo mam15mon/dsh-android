@@ -32,5 +32,5 @@
     <string name="watch_record_paused">On hold</string>
     <string name="watch_record_interrupted">Interrupted</string>
     <string name="watch_record_failed">Failed</string>
-    <string name="watch_verify_read">Read the same screen again to check the last action.</string>
+    <string name="watch_verify_read">Some screen actions are unverified. Check the results before sending new instructions.</string>
 </resources>

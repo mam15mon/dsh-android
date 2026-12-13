@@ -201,48 +201,27 @@ class RunWatchTest {
         assertEquals(ToolState.Done, Projector.conversation(read, false).tool("c")!!.state)
     }
 
-    @Test fun delayedReceiptAndUnknownActionRequireAFreshReadOnThatDisplay() {
-        val reserved = RunWatch(write = WriteCheck("c"))
-        assertFalse(reserved.permitsWrite("other"))
-        assertFalse(reserved.permitsWrite("c"))
-        assertTrue(RunWatch(write = WriteCheck("batch", batch = true)).permitsWrite("batch"))
-        val read = screenResult("""{"display_id":2,"nodes":[{"text":"item · title"}]}""")
-            .screenReceipt(listOf(screenCall("screen_read").copy(time = 900)))!!
-        assertEquals(reserved, read.update(reserved))
-        for (expected in listOf("null", "false")) {
-            val receipt = screenResult("""{"display_id":2,"action_sent":true,"expected_result":$expected}""")
-                .screenReceipt(listOf(screenCall("screen_type")))!!
-            val verify = receipt.update(reserved)
-            val live = SessionLive("a", watch = verify)
-            assertTrue(live.localRunAllowed)
+    @Test fun unknownWritesPreventGenericRetryWithoutBlockingReadsOrOtherTools() {
+        val calls = listOf(screenCall("screen_type"))
+        for (expected in listOf("false", "null")) {
+            val receipt = screenResult("""{"action_sent":true,"expected_result":$expected}""")
+            val failure = receipt.screenFailure(calls)!!
+            assertNull(failure.stop)
+            val saved = checkpoint(-1, RunWatch(unverified = true))
+            val live = SessionLive("a", watch = RunWatch.restore(listOf(saved)))
             assertTrue(live.reviewOnly)
-            assertFalse(verify.permitsWrite("next"))
-            assertFalse(RunWatch.restore(listOf(checkpoint(-1, verify))).permitsWrite("next"))
-            assertEquals(verify, read.copy(start = 700).update(verify))
-            assertEquals(verify, read.copy(failed = true).update(verify))
-            assertEquals(verify, read.copy(progress = ScreenProgress(displayId = 0)).update(verify))
-            assertTrue(read.update(verify).permitsWrite("next"))
+            assertTrue(live.localRunAllowed)
+            assertFalse(live.blocked)
         }
-        val confirmed = screenResult("""{"action_sent":true,"expected_result":true}""")
-            .screenReceipt(listOf(screenCall("screen_type")))!!
-        assertTrue(confirmed.update(reserved).permitsWrite("next"))
-        assertTrue(confirmed.copy(progress = ScreenProgress(sent = false)).update(reserved).permitsWrite("next"))
-    }
-
-    @Test fun emptyReadsCannotResolveWritesAndFullReadsIncludeDisplayMetadata() {
-        val events = listOf(screenCall("screen_read"))
-        assertNull(screenResult("""{"display_id":2,"nodes":[],"ocr":[]}""").screenReceipt(events))
-        val header = """App: org.demo · read #3 · {"display_id":2,"package":"org.demo"}"""
-        assertNull(screenResult(header + "\n(no readable elements)").screenReceipt(events))
-        val read = screenResult(header + "\n  e1 Button").screenReceipt(events)!!
-        assertEquals(2, read.progress?.displayId)
-        assertTrue(read.update(RunWatch(write = WriteCheck(displayId = 2))).permitsWrite("next"))
+        assertNull(screenResult("""{"action_sent":true,"expected_result":true}""").screenFailure(calls))
+        assertNull(screenResult("""{"action_sent":false,"expected_result":null}""").screenFailure(calls))
+        assertNull(screenResult("""{"nodes":[]}""").screenFailure(listOf(screenCall("screen_read"))))
     }
 
     @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
-        assertNull(result(true).screenReceipt(listOf(call)))
-        assertNull(result().screenReceipt(emptyList()))
-        val failed = result().screenReceipt(listOf(call))!!.progress!!
+        assertNull(result(true).screenFailure(listOf(call)))
+        assertNull(result().screenFailure(emptyList()))
+        val failed = result().screenFailure(listOf(call))!!
         assertEquals(BatchStop.Timeout, failed.stop)
         val events = listOf(call, result())
         val tool = Projector.conversation(events, true).tool("c")!!
@@ -258,7 +237,7 @@ class RunWatchTest {
         val completed = LoggedEvent(4, "turn/end", 1_000, buildJsonObject { putJsonObject("reason") { put("kind", "completed") } })
         val events = listOf(call, result(), checkpoint(-3, RunWatch(hold = RunHold.Cancelling)), completed)
         assertEquals(TurnStatus.Stopped, Projector.conversation(events, false).turns.single().status)
-        assertNull(result().copy(seq = 5).screenReceipt(events))
+        assertNull(result().copy(seq = 5).screenFailure(events))
         assertEquals(TurnStatus.Stopped, Projector.conversation(listOf(call, completed), false).turns.single().status)
     }
 

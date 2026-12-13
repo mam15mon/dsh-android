@@ -181,7 +181,7 @@ class SessionStore @Inject constructor(
                 dao.setRunning(row.id, false)
                 if (row.parentId == null) {
                     val live = flowOf(row.id).value
-                    if (live.needsReview && !live.blocked) changeWatch(row.id) { it.copy(watch = it.watch.copy(hold = RunHold.Disconnected)) }
+                    if (live.needsReview && !live.blocked) changeWatch(row.id) { it.copy(watch = RunWatch(hold = RunHold.Disconnected)) }
                     appendLocal(row.id, "app/error", buildJsonObject {
                         put("kind", "engine_lost"); put("message", context.getString(R.string.err_interrupted_previous))
                     })
@@ -754,7 +754,7 @@ class SessionStore @Inject constructor(
                 if (ruleIdOfSession(id) != null) runCatching { rules.updateRunOutcome(id, "stopped") }
                 autoContinued.remove(id)
                 appendLocal(id, "app/stopped", JsonObject(emptyMap()))
-                changeWatch(id) { it.idle().copy(watch = RunWatch(write = it.watch.write?.copy(callId = null, batch = false))) }
+                changeWatch(id) { it.idle().copy(watch = RunWatch()) }
             }
             target.stop()
         } finally { stopping = false }
@@ -1137,11 +1137,12 @@ class SessionStore @Inject constructor(
                     val id = data.s("commandId")
                     if (name != null && id != null) pluginQueries.started(sessionId, name, id)
                 }
-                if (source.androidExtensions && type == "tool/result" && gen > source.retiredGeneration) {
-                    logged.screenReceipt(flowOf(sessionId).value.events)?.let { receipt ->
-                        val progress = receipt.progress
-                        if (progress?.stop != null) holdBatch(sessionId, progress)
-                        else changeWatch(rootOf(sessionId)) { s -> s.copy(watch = receipt.update(s.watch)) }
+                if (source.androidExtensions && gen > source.retiredGeneration) {
+                    if (type == "turn/start" && flowOf(sessionId).value.watch.unverified)
+                        changeWatch(sessionId) { s -> s.copy(watch = s.watch.copy(unverified = false)) }
+                    if (type == "tool/result") logged.screenFailure(flowOf(sessionId).value.events)?.let { failure ->
+                        if (failure.stop != null) holdBatch(sessionId, failure)
+                        else changeWatch(rootOf(sessionId)) { s -> s.copy(watch = s.watch.copy(unverified = true)) }
                     }
                 }
                 if (type == "session/title") data.s("title")?.let { rename(sessionId, it) }
@@ -1154,7 +1155,7 @@ class SessionStore @Inject constructor(
                 val running = params.s("status") == "running"
                 // A repeated idle while the session waits for the network must not end (or re-arm) the wait.
                 if (!running && flowOf(sessionId).value.waitingForNetwork) return
-                if (!running && flowOf(sessionId).value.let { it.blocked || it.watch.write != null }) {
+                if (!running && flowOf(sessionId).value.let { it.blocked || it.watch.unverified }) {
                     finishHeld(sessionId)
                     return
                 }
@@ -1201,25 +1202,6 @@ class SessionStore @Inject constructor(
         val sessionId = p.s("rootSessionId") ?: rootOf(p.s("sessionId") ?: return "rejected")
         if (!mayProceed(sessionId)) return "cancelled"
         val tool = p.s("toolName") ?: return "rejected"
-        val flow = flowOf(sessionId)
-        val live = flow.value
-        val write = live.hostId == null && (tool in ScreenProgress.actions || tool in ScreenProgress.batches && tool != "screen_wait_until")
-        val id = p.s("callId")
-        if (write && !live.watch.permitsWrite(id)) return "rejected"
-        val outcome = decideApproval(sessionId, tool, p)
-        if (outcome != "allowed-once" || !write) return outcome
-        // Reserve before replying, including Full and unattended grants. A batch owns its substeps.
-        val check = WriteCheck(id, batch = tool in ScreenProgress.batches)
-        changeWatch(sessionId) { s ->
-            if (s.blocked || s.runStartedAt != live.runStartedAt || s.watch.write != null) s
-            else s.copy(watch = s.watch.copy(write = check))
-        }
-        val current = flow.value
-        val reserved = current.watch.write === check || current.watch.write?.batch == true && current.watch.permitsWrite(id)
-        return if (reserved && !current.blocked && current.runStartedAt == live.runStartedAt) outcome else "cancelled"
-    }
-
-    private suspend fun decideApproval(sessionId: String, tool: String, p: JsonObject): String {
         val ruleId = ruleIdOfSession(sessionId)
         if (ruleId != null) {
             // Unattended: never prompt; allow only what the rule's owner approved.
@@ -1318,7 +1300,7 @@ class SessionStore @Inject constructor(
 
     /** Acknowledge an expired request in history. Never prompt, grant or submit anything here. */
     fun reviewRun(owner: String) = scope.launch {
-        changeWatch(owner) { s -> if (s.running || s.hasPendingRequest) s else s.copy(watch = RunWatch(write = s.watch.write)) }
+        changeWatch(owner) { s -> if (s.running || s.hasPendingRequest) s else s.copy(watch = RunWatch()) }
     }
 
     /** The SDK has no per-session abort. Reject further work while this turn drains. */
@@ -1355,14 +1337,14 @@ class SessionStore @Inject constructor(
                 cancelled -> RunWatch()
                 s.watch.hold?.resumable == true -> RunWatch(hold = RunHold.Expired, blockedOn = s.watch.blockedOn)
                 else -> s.watch.copy(waits = emptyMap())
-            }.copy(write = s.watch.write?.copy(callId = null, batch = false))
+            }
             s.idle().withoutAnyPending().copy(watch = watch)
         }
         if (cancelled) appendLocal(owner, "app/stopped", JsonObject(emptyMap()))
         ruleIdOfSession(owner)?.let { rule ->
             rules.updateRunOutcome(owner, when {
                 cancelled -> "stopped"
-                live.watch.write != null -> "failed: unverified"
+                live.watch.unverified -> "failed: unverified"
                 else -> "failed: paused"
             })
             agentStepCache.finish(owner, false, rule, false)
@@ -1643,7 +1625,7 @@ class SessionStore @Inject constructor(
         if (reason?.s("kind") != "error" || reason.o("error")?.s("code") !in NETWORK_CODES) return false
         // A computer's dsh (#51) has its own network: the phone being offline says nothing about its errors.
         if (flow.value.needsReview) {
-            changeWatch(sessionId) { it.copy(watch = it.watch.copy(hold = RunHold.Disconnected)) }
+            changeWatch(sessionId) { it.copy(watch = RunWatch(hold = RunHold.Disconnected)) }
             finishHeld(sessionId)
             return true
         }
@@ -1695,7 +1677,7 @@ class SessionStore @Inject constructor(
         roots.forEach { id ->
             if (id in interrupted || flowOf(id).value.needsReview) {
                 changeWatch(id) { s ->
-                    if (s.blocked) s else s.copy(watch = s.watch.copy(hold = RunHold.Disconnected))
+                    if (s.blocked) s else s.copy(watch = RunWatch(hold = RunHold.Disconnected))
                 }
                 finishHeld(id)
             } else if (retryInMs != null && autoContinued.add(id)) {
