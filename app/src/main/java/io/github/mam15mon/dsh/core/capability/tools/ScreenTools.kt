@@ -108,6 +108,8 @@ class ScreenTools @Inject constructor(
 
     private fun info(t: ScreenTarget) = metrics(t.displayId).let { ScreenInfo(t.displayId, it.widthPixels, it.heightPixels) }
 
+    private suspend fun screenTasks() = if (shizuku.available) agent.tasks() else emptyList()
+
     private suspend fun recognize(args: JsonObject, t: ScreenTarget, frame: Frame) = ocr.observe(args, frame) {
         screenshot(t)?.also { if (isBlank(it)) { it.recycle(); error("Protected screen") } }
     }
@@ -116,7 +118,7 @@ class ScreenTools @Inject constructor(
         if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, request.name)
         var last: Frame? = null
         val result = view(call, t.displayId).state.observe(request, info(t),
-            { read(call, t.displayId).frame.also { last = it } }, { recognize(request.args, t, it) })
+            { read(call, t.displayId).frame.also { last = it } }, { recognize(request.args, t, it) }, ::screenTasks)
         if (call.boundDisplayId != null && request.read) call.batchFrame = last
         val notice = last?.let { visit(call, t, it) }.orEmpty()
         return if (notice.isBlank() || request.mode == "tree") result else result.appendText(notice)
@@ -163,7 +165,7 @@ class ScreenTools @Inject constructor(
                     add("Effect: switched to ${agent.label(frame.packageName)} (${frame.packageName}).")
                 spill?.let(::add)
             }
-            val result = view(call, t.displayId).state.result(ScreenRequest(name, args), info, frame,
+            val result = view(call, t.displayId).state.result(ScreenRequest(name, args), info.copy(tasks = screenTasks()), frame,
                 recognize(args, t, frame), before, effects.joinToString("\n"), stable && spill == null)
             val notice = visit(call, t, frame)
             if (notice.isBlank()) result else result.appendText(notice)
