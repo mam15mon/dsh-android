@@ -278,7 +278,7 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         }
     }
     awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
-    val send = send@{
+    val send: () -> Unit = send@{
         val picked = composer.pickedCommand
         if (picked != null && (live.hostId != null || pluginCommands.none { it.name == picked })) {
             toast(R.string.command_unavailable)
