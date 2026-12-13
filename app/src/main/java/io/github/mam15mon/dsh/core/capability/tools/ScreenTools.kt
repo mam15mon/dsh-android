@@ -92,6 +92,10 @@ class ScreenTools @Inject constructor(
         return null
     }
 
+    private fun canWrite(call: CallContext, t: ScreenTarget): Boolean =
+        (!t.agent || agent.current(call.sessionId) == t.displayId) &&
+            (!t.agent && call.boundDisplayId == null || !agent.userTookOver(call.sessionId))
+
     private suspend fun settle() = delay(400)
 
     private fun metrics(displayId: Int): DisplayMetrics = DisplayMetrics().also { m ->
@@ -113,6 +117,7 @@ class ScreenTools @Inject constructor(
         var last: Frame? = null
         val result = view(call, t.displayId).state.observe(request, info(t),
             { read(call, t.displayId).frame.also { last = it } }, { recognize(request.args, t, it) })
+        if (call.boundDisplayId != null && request.read) call.batchFrame = last
         val notice = last?.let { visit(call, t, it) }.orEmpty()
         return if (notice.isBlank() || request.mode == "tree") result else result.appendText(notice)
     }
@@ -251,7 +256,7 @@ class ScreenTools @Inject constructor(
             val node = r.snap.nodes[i]
             val element = r.frame.elements[i]
             if (node.matches(element)) return Hit(node, element.x, element.y, element.label, note)
-            if (refresh) {
+            if (refresh && call.boundDisplayId == null) {
                 val fresh = read(call, t.displayId)
                 if (fresh.frame.pageVersion == r.frame.pageVersion && fresh.frame.packageName == r.frame.packageName) {
                     val original = JsonObject(mapOf("node" to kotlinx.serialization.json.JsonPrimitive(r.frame.ids[i])))
@@ -324,7 +329,11 @@ class ScreenTools @Inject constructor(
             val tree = name == "screen_read" && args.str("return_mode") == "tree"
             val result = try {
                 if (action || name == "screen_read") ScreenRequest(name, args)
-                if (!screenBound(args.optStr("screen"), initial, t, agent.current(call.sessionId)))
+                if (call.boundDisplayId != null && name == "screen_type" &&
+                    (args.optStr("node")?.matches(Regex("e[1-9][0-9]*")) != true ||
+                        args.bool("append") == true || args.bool("submit") == true))
+                    throw InvalidArgsException("Batch input requires a single node replacement")
+                if (!screenBound(args.optStr("screen"), initial, t, agent.current(call.sessionId), call.boundDisplayId))
                     ToolResult.error("screen_changed", "Requested display no longer available")
                 else dispatch(args, call, t, tree)
             } catch (e: CancellationException) {
@@ -341,7 +350,7 @@ class ScreenTools @Inject constructor(
                 return ToolResult.error("screen_unavailable", text ?: "Tree unavailable")
             if (action && text?.startsWith("{\"action_sent\":") != true) {
                 val sent = if (result.errorCode in listOf("invalid_args", "screen_changed", "agent_display_off", "user_took_over", "no_focus")) false else null
-                return result.prependText(ScreenInfo(t.displayId, null, null).action(null, sent, null, null).toString())
+                return result.prependText(ScreenInfo(call.boundDisplayId ?: t.displayId, null, null).action(null, sent, null, null).toString())
             }
             return result
         }
@@ -349,14 +358,14 @@ class ScreenTools @Inject constructor(
         private suspend fun dispatch(args: JsonObject, call: CallContext, t: ScreenTarget, tree: Boolean): ToolResult {
             t.off?.let { return ToolResult.error("agent_display_off", it) }
             if (t.agent && risk == Risk.write && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
-            if (t.agent && risk != Risk.read && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over",
+            if ((t.agent || call.boundDisplayId != null) && risk != Risk.read && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over",
                 "The user took the app over from the agent screen and is using it on their own screen. Do not operate it; wait for their message or ask them.")
             val r = if (name != "phone_watch" && (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null))) {
                 if (t.agent && name in setOf("screen_read", "screen_capture") && agent.showsProtected(t.displayId))
                     return protectedScreen(call, t, name)
                 val watch = if (t.agent && risk == Risk.write) agent.watch(call.sessionId) else null
                 val pr = privileged.invokeDetailed(name, args, call, t.displayId) {
-                    !t.agent || agent.current(call.sessionId) == t.displayId && !agent.userTookOver(call.sessionId)
+                    canWrite(call, t)
                 }
                 var result = pr.toolResult
                 if (t.agent && risk == Risk.write) {
@@ -506,7 +515,8 @@ class ScreenTools @Inject constructor(
                 }
                 val watch = if (t.agent) agent.watch(call.sessionId) else null
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (t.agent && (agent.current(call.sessionId) != d || agent.userTookOver(call.sessionId))) return ToolResult.error("user_took_over", "User took over")
+                call.checkBatchFrame(r.frame)
+                if (!canWrite(call, t)) return ToolResult.error("user_took_over", "User took over")
                 val c = hit.node?.let(::clickable)
                 val tapped = if (c != null && (!long || c.isLongClickable)) {
                     c.performAction(if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK)
@@ -552,7 +562,8 @@ class ScreenTools @Inject constructor(
                     if (append && field.isPassword) throw InvalidArgsException("Cannot append to a hidden value")
                     if (args.bool("submit") == true && !field.isFocused) return ToolResult.error("no_focus", "Focus the field before submitting")
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (t.agent && (agent.current(call.sessionId) != d || agent.userTookOver(call.sessionId)))
+                    call.checkBatchFrame(r.frame)
+                    if (!canWrite(call, t))
                         return ToolResult.error("user_took_over", "Display unavailable or taken over")
                     val value = if (append) before.orEmpty() + text else text
                     if (!field.setOnce(value)) return ToolResult.error("input_failed", "Input not acknowledged; verify before continuing")
@@ -632,6 +643,9 @@ class ScreenTools @Inject constructor(
                 val target = locate(call, t, args.only("node", "ocr", "ocr_region"), r)
                 val n = target?.node
                 if (target != null && n?.isScrollable != true) throw InvalidArgsException("Target is not scrollable")
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                call.checkBatchFrame(r.frame)
+                if (!canWrite(call, t)) return ToolResult.error("user_took_over", "User took over")
                 val sent = if (n != null) {
                     n.performAction(if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
                 } else {

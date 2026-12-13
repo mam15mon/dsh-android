@@ -268,6 +268,8 @@ internal fun AccessibilityNodeInfo.setOnce(value: String): Boolean =
         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
     })
 
-internal fun screenBound(requested: String?, initial: Int?, resolved: ScreenTarget, current: Int?): Boolean =
-    if (resolved.agent) requested != "main" && resolved.displayId == initial && initial == current
+internal fun screenBound(requested: String?, initial: Int?, resolved: ScreenTarget, current: Int?, bound: Int? = null): Boolean {
+    if (bound != null && resolved.displayId != bound) return false
+    return if (resolved.agent) requested != "main" && resolved.displayId == initial && initial == current
     else requested != "agent" && (requested == "main" || initial == null && current == null)
+}

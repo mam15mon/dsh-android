@@ -103,7 +103,8 @@ class StableIds(
     private var seq = 0
     var latest: Frame? = null
         private set
-    private var version = 0L
+    // A recreated tracker (process restart, backend switch or eviction) must not reuse page 1.
+    private var version = kotlin.random.Random.nextLong(1L shl 52)
     private var lastRead = 0L
     private class Retired(val element: UiElement, val version: Long, val seen: Long)
     private val retired = object : LinkedHashMap<String, Retired>() {

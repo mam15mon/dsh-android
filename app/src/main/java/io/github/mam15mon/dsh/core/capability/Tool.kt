@@ -99,9 +99,19 @@ class CallContext(
     val deadlineMs: Long = Long.MAX_VALUE,
     /** From the engine (its hardline and approvals ran); false for rule "steps", which call tools directly. */
     val viaEngine: Boolean = false,
+    /** Set only by the local batch executor, never by tool arguments. */
+    val boundDisplayId: Int? = null,
 ) {
     @Volatile var waitingFor: String? = null
     internal var batchProgress: BatchProgress? = null
+    internal var batchFrame: Frame? = null
+
+    internal fun checkBatchFrame(frame: Frame) {
+        if (boundDisplayId == null) return
+        val previous = batchFrame
+        if (previous == null || !previous.sameLayout(frame) || previous.ids != frame.ids)
+            throw InvalidArgsException("Screen changed before dispatch; read again")
+    }
 
     /** Runs a user-facing wait, recording what it waits for (cleared when it ends or is cancelled). */
     suspend fun <T> waitFor(what: String, block: suspend () -> T): T {

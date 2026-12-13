@@ -100,6 +100,7 @@ class DshAccessibilityService : AccessibilityService() {
         val nodes = ArrayList<AccessibilityNodeInfo>()
         val elements = ArrayList<UiElement>()
         if (Build.VERSION.SDK_INT < 30) {
+            require(displayId == Display.DEFAULT_DISPLAY)
             val root = rootInActiveWindow
             root?.let { walk(it, 0, false, nodes, elements) }
             return ScreenSnapshot(displayId, root?.packageName?.toString(), elements, nodes)

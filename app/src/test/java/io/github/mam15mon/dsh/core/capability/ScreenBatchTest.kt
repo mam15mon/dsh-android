@@ -43,6 +43,7 @@ class ScreenBatchTest {
         calls += action
         assertEquals("agent", args.str("screen"))
         assertEquals("outer", call.callId)
+        assertEquals(7, call.boundDisplayId)
         gate(action)
         dispatch()
         when (action) {

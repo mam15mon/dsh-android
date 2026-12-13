@@ -204,6 +204,7 @@ internal class ScreenBatch(
     private inner class Run(val call: CallContext, val p: BatchProgress) {
         private val sid = call.sessionId
         private lateinit var screen: String
+        private lateinit var boundCall: CallContext
 
         private suspend fun checkScreen() {
             currentCoroutineContext().ensureActive()
@@ -217,7 +218,7 @@ internal class ScreenBatch(
 
         private suspend fun send(action: String, args: JsonObject, before: suspend () -> Unit = {}): ToolResult {
             checkScreen()
-            val result = invokeStep(action, JsonObject(args + ("screen" to JsonPrimitive(screen))), call) {
+            val result = invokeStep(action, JsonObject(args + ("screen" to JsonPrimitive(screen))), boundCall) {
                 checkScreen()
                 before()
                 checkScreen()
@@ -264,6 +265,7 @@ internal class ScreenBatch(
             p.screen = screen
             p.display = if (screen == "main") 0 else agent ?: throw BatchStop("agent_display_off")
             checkScreen()
+            boundCall = CallContext(sid, call.callId, call.unattended, call.deadlineMs, call.viaEngine, p.display)
             val signature = digest(buildJsonArray { add(name); add(JsonObject(input - "operation_id" - "screen")) })
             val key = digest(buildJsonArray { add(input.str("screen") ?: "default"); add(input.str("operation_id") ?: signature) })
             val journal = if (steps.any { it.writes }) Journal(directory, sid, key) else null

@@ -81,11 +81,17 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         suspend fun recognize(f: Frame) = ocr.observe(args, f) { capture(display, 0) }
         if (request.read || request.wait) {
             var pkg: String? = null
-            val result = state.observe(request, info, { read().also { pkg = it.packageName } }, ::recognize)
+            val result = state.observe(request, info, {
+                read().also {
+                    pkg = it.packageName
+                    if (call.boundDisplayId != null && request.read) call.batchFrame = it
+                }
+            }, ::recognize)
             return PrivilegedResult(result, pkg)
         }
 
         val before = read()
+        call.checkBatchFrame(before)
         val params = JSONObject(args.toString()).put("_seq", before.seq).put("_page", before.pageVersion)
 
         if (name == "screen_tap") {

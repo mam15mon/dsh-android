@@ -286,7 +286,7 @@ class CapabilityHub @Inject constructor(
         return run(tool, name, args, call) {
             denied(tool, sid)?.let { throw BatchStop("not_authorized") }
             val target = agentScreen.target(sid, args.str("screen"))
-            requireBatch(target.off == null && target.displayId == call.batchProgress?.display, "screen_changed")
+            requireBatch(target.off == null && target.displayId == call.boundDisplayId, "screen_changed")
             requireBatch(!agentScreen.userTookOver(sid), "user_took_over")
             before()
             // The final tree read can itself trip the loop guard.
