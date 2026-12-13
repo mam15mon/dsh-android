@@ -20,7 +20,7 @@ class CallContextTest {
 
     @Test fun userWaitCanOutlastExecutionButExecutionStillTimesOut() = runBlocking {
         val call = CallContext("root", "one", false)
-        assertTrue(CapabilityHub.USER_WAIT_MS >= 900_000L)
+        assertTrue(ToolDescriptor.USER_WAIT_MS >= 900_000L)
         val result = call.executeWithin(200) {
             call.waitFor("approval") { delay(300) }
             ToolResult.text("done")

@@ -45,6 +45,7 @@ data class ToolDescriptor(
     companion object {
         const val DEFAULT_TIMEOUT_MS = 5 * 60_000L
         const val UNLOCK_TIMEOUT_MS = 15 * 60_000L
+        const val USER_WAIT_MS = 15 * 60_000L
     }
 }
 
@@ -115,9 +116,7 @@ internal class ExecutionBudget(private val scope: CoroutineScope, private var re
 }
 
 /**
- * One capability call. [deadlineMs] (SystemClock.elapsedRealtime) bounds every wait for the user;
- * [waitingFor] names what the call is blocked on so a timeout can say "waiting for the user" rather
- * than "failed".
+ * One capability call. [deadlineMs] is the hard elapsedRealtime deadline, including user waits.
  */
 class CallContext(
     val sessionId: String,

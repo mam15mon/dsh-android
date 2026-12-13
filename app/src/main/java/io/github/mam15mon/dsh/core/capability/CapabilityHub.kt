@@ -233,7 +233,7 @@ class CapabilityHub @Inject constructor(
         // Answer a little before the engine gives up, so the model gets a clear result instead of a bare timeout.
         val budgetMs = (budget - ANSWER_MARGIN_MS).coerceAtLeast(budget / 2)
         val attended = viaEngine && sessionId.isNotEmpty() && !unattended
-        val wallMs = if (attended) budgetMs + USER_WAIT_MS else budgetMs
+        val wallMs = if (attended) budgetMs + ToolDescriptor.USER_WAIT_MS else budgetMs
         val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + wallMs, viaEngine)
         call.executionMs = budgetMs
         call.runAllowed = { sessions.get().runAllowed(it) }
@@ -402,7 +402,6 @@ class CapabilityHub @Inject constructor(
         /** Fixed-step automations (no engine): how long a needsUnlock step waits for the user to unlock. */
         const val UNATTENDED_UNLOCK_WAIT_MS = 2 * 60 * 60_000L
         const val ANSWER_MARGIN_MS = 5_000L
-        const val USER_WAIT_MS = 15 * 60_000L
     }
 }
 
