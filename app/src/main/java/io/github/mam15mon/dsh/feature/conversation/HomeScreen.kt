@@ -278,8 +278,12 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         }
     }
     awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
-    val send = {
+    val send = send@{
         val picked = composer.pickedCommand
+        if (picked != null && (live.hostId != null || pluginCommands.none { it.name == picked })) {
+            toast(R.string.command_unavailable)
+            return@send
+        }
         val draft = composer.outgoingText(context)
         val text = if (picked != null) draft else prepare(draft)
         val images = composer.images.map { it.mime to it.base64 }
@@ -308,7 +312,9 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         if ((listenRequest > handled || replay) && !cardShown) { if (!replay) handledAt = now; handled = listenRequest; voice.start() }
     }
     // Queued messages the run never sent (stopped / failed) come back into the composer.
-    LaunchedEffect(live.sessionId, live.restoredDraft) {
+    LaunchedEffect(live.sessionId, live.restoredDraft, composer.pickedCommand) {
+        // Never merge a queued prompt with a command's private arguments.
+        if (composer.pickedCommand != null) return@LaunchedEffect
         val draft = live.restoredDraft ?: return@LaunchedEffect
         composer.text = listOf(draft, composer.text).filter { it.isNotBlank() }.joinToString("\n\n")
         vm.consumeRestoredDraft()
