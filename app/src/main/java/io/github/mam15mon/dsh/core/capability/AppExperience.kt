@@ -126,7 +126,12 @@ class RouteTracker {
                 }
             }
             "screen_key" -> if (steps != null && ok) { if (args.str("key") == "back") steps.removeLastOrNull() else t.steps = null }
-            "screen_type", "browser_type" -> if (steps != null) t.steps = null
+            "screen_type", "browser_type", "screen_set_quantity", "screen_find_and_tap" -> t.steps = null
+            "screen_batch", "screen_repeat" -> {
+                val actions = if (tool == "screen_batch") args["steps"].asList() else listOf(args)
+                if (actions.any { (it as? JsonObject)?.str("action") !in listOf("screen_read", "screen_wait") })
+                    t.steps = null
+            }
         }
     }
 

@@ -61,9 +61,11 @@ internal class ScreenRequest(val name: String, val args: JsonObject) {
         if (wait) {
             if (pkg != null && frame.packageName != pkg) return false
             if (text != null) {
+                val gone = args.bool("gone") == true
                 val found = elements.any { it.containsText(text) } || ocr.lines.any { it.text.contains(text, true) }
-                if (!found && (ocr.error != null || elements.isEmpty() && ocr.lines.isEmpty())) return null
-                if (found == (args.bool("gone") == true)) return false
+                if (!found && (ocr.error != null || elements.isEmpty() && ocr.lines.isEmpty() ||
+                    gone && elements.any { !it.sensitive && it.truncated })) return null
+                if (found == gone) return false
             }
         }
         val e = expect ?: return if (wait) true else null

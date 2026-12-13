@@ -13,7 +13,6 @@ import io.github.mam15mon.dsh.core.capability.tools.Images
 import io.github.mam15mon.dsh.service.FloatingBallService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -24,6 +23,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 internal data class PrivilegedResult(val toolResult: ToolResult, val packageName: String?)
+
+/** OCR and service binding can both suspend before a write reaches Binder. */
+internal suspend fun dispatchPrivileged(call: CallContext, canWrite: () -> Boolean, send: () -> String): String? {
+    call.checkRun()
+    return if (canWrite()) send() else null
+}
 
 @Singleton
 class PrivilegedScreen @Inject constructor(@ApplicationContext private val context: Context, private val shell: PhoneShell, private val ocr: ScreenOcr) {
@@ -107,8 +112,9 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         }
         val sent = withContext(Dispatchers.IO) {
             val service = shell.service()
-            ensureActive()
-            if (!canWrite()) null else JSONObject(service.screen(name, params.put("_frame", true).toString(), session, display))
+            dispatchPrivileged(call, canWrite) {
+                service.screen(name, params.put("_frame", true).toString(), session, display)
+            }?.let(::JSONObject)
         } ?: return PrivilegedResult(ToolResult.error("screen_changed", "Display unavailable or taken over")
             .prependText(info.action(before, false, null, null).toString()), before.packageName)
         if (!sent.getBoolean("ok")) {
