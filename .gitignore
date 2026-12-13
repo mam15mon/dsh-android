@@ -42,3 +42,4 @@ app/libs/*.aar
 
 # 下载的素材源文件，不参与构建
 /deepseek-animation-gif-download-*.mp4
+/.ai/
