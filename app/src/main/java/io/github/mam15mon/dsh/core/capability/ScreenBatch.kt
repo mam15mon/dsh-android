@@ -134,10 +134,12 @@ private class Page(val tree: JsonObject) {
     fun matches(expect: JsonObject): Boolean {
         requireBatch(tree.bool("truncated") != true, "incomplete_tree")
         val condition = ScreenCondition(expect)
-        return nodes.any {
+        val found = nodes.any {
             it.bool("sensitive") != true && it.bool("truncated") != true &&
                 condition.node(it.str("text"), it.str("description"), it.str("resource_id"), it.bool("editable"))
         } || tree["ocr"].asList().any { condition.ocr(it.jsonObject.str("text")) }
+        requireBatch(found || !condition.textOnly || tree.str("ocr_error") == null, "condition_unknown")
+        return found
     }
 
     fun satisfied(step: BatchStep): Boolean {
@@ -339,12 +341,11 @@ internal class ScreenBatch(
                 app = digest(JsonPrimitive(page.pkg))
                 requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
                 checkNotNull(journal)
-                page.context // Reject an unknown page before approval.
+                val context = page.context
                 val satisfied = page.satisfied(step)
                 if (pending != null) {
                     requireBatch(satisfied, "unresolved_write")
-                    if (p.verified.size + 1 < steps.size)
-                        requireBatch(previous?.str("context") == page.context, "state_changed")
+                    requireBatch(previous?.str("context") == context, "state_changed")
                 } else {
                     requireBatch(previous == null || previous.str("page") == page.fingerprint, "state_changed")
                 }
@@ -403,7 +404,7 @@ internal class ScreenBatch(
                     requireBatch(result.pkg == page.pkg, "package_changed")
                     requireBatch(result.tree.bool("truncated") != true, "incomplete_tree")
                     if (step.action == "screen_type") {
-                        requireBatch(result.context == page.context && result.field(step)["node"] == target?.get("node"), "state_changed")
+                        requireBatch(result.context == context && result.field(step)["node"] == target?.get("node"), "state_changed")
                     }
                     if (step.action == "screen_scroll" && step.expect == null) {
                         requireBatch(report["ui_changed"] == JsonPrimitive(true) &&
