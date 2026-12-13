@@ -178,6 +178,29 @@ class RunWatchTest {
         }
     })
 
+    private fun screenCall(name: String) = call.copy(data = buildJsonObject { put("callId", "c"); put("name", name) })
+    private fun screenResult(text: String) = result().copy(data = buildJsonObject {
+        putJsonObject("message") { put("toolCallId", "c"); put("content", text) }
+    })
+
+    @Test fun sentIsNotSuccessForTheConversationOrEitherTrajectory() {
+        for ((expected, tool, status) in listOf(
+            Triple("null", ToolState.Unverified, RecordStatus.Unverified),
+            Triple("false", ToolState.Error, RecordStatus.Failed),
+            Triple("true", ToolState.Done, RecordStatus.Ok),
+        )) {
+            val events = listOf(screenCall("screen_tap"), screenResult("""{"action_sent":true,"ui_changed":true,"expected_result":$expected}"""))
+            val projected = Projector.conversation(events, true).tool("c")!!
+            assertEquals(tool, projected.state)
+            assertEquals(true, projected.screen?.sent)
+            val records = Projector.trajectory(events, listOf(events), true).records
+            assertEquals(listOf(status, status), records.map { it.status })
+            assertTrue(records.all { it.duration == 350L })
+        }
+        val read = listOf(screenCall("screen_read"), screenResult("""{"nodes":[]}"""))
+        assertEquals(ToolState.Done, Projector.conversation(read, false).tool("c")!!.state)
+    }
+
     @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
         assertNull(result(true).batchFailure(listOf(call)))
         assertNull(result().batchFailure(emptyList()))

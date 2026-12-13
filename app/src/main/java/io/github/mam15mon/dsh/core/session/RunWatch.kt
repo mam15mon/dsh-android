@@ -88,7 +88,8 @@ data class ScreenProgress(
     val page: String? = null,
 ) {
     companion object {
-        private val batches = setOf("screen_batch", "screen_repeat", "screen_wait_until", "screen_find_and_tap", "screen_set_quantity")
+        internal val actions = setOf("screen_tap", "screen_type", "screen_set_wheel", "screen_swipe", "screen_scroll", "screen_key")
+        internal val batches = setOf("screen_batch", "screen_repeat", "screen_wait_until", "screen_find_and_tap", "screen_set_quantity")
         private val component = Regex("[a-zA-Z0-9_.$]+")
         fun parse(name: String, result: String?, error: Boolean = false): ScreenProgress? {
             if (!name.startsWith("screen_") || result == null) return null

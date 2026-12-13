@@ -208,7 +208,7 @@ enum class EndReason {
 
 // ---- conversation projection --------------------------------------------------------------------
 
-enum class ToolState { Running, Done, Error, Rejected, Stopped }
+enum class ToolState { Running, Done, Unverified, Error, Rejected, Stopped }
 
 sealed interface Block {
     val key: String
@@ -310,12 +310,17 @@ data class Conversation(
     fun tool(callId: String): Block.Tool? = turns.asSequence().flatMap { it.blocks }.filterIsInstance<Block.Tool>().firstOrNull { it.callId == callId }
 }
 
-private fun LoggedEvent.failedTool(name: String?): Boolean {
-    val msg = data.o("message") ?: return false
-    if (msg.b("isError") == true || data.o("error") != null) return true
-    if (name == null || !name.startsWith("screen_")) return false
-    val screen = ScreenProgress.parse(name, textOf(msg["content"]))
-    return screen?.stop != null || screen?.achieved == false
+private fun toolStatus(name: String?, screen: ScreenProgress?, error: Boolean): RecordStatus = when {
+    error || screen?.stop != null || screen?.achieved == false -> RecordStatus.Failed
+    name in ScreenProgress.actions && screen?.achieved != true -> RecordStatus.Unverified
+    else -> RecordStatus.Ok
+}
+
+private fun LoggedEvent.toolStatus(name: String?): RecordStatus {
+    val msg = data.o("message")
+    val failed = msg?.b("isError") == true || data.o("error") != null
+    val screen = if (name?.startsWith("screen_") == true) ScreenProgress.parse(name, textOf(msg?.get("content")), failed) else null
+    return toolStatus(name, screen, failed)
 }
 
 object Projector {
@@ -464,9 +469,9 @@ object Projector {
                         val screen = ScreenProgress.parse(b.name, text.ifBlank { err?.s("reason").orEmpty() }, isError)
                         b.copy(
                             screen = screen,
-                            state = when {
-                                rejected -> ToolState.Rejected
-                                isError || screen?.stop != null || screen?.achieved == false -> ToolState.Error
+                            state = if (rejected) ToolState.Rejected else when (toolStatus(b.name, screen, isError)) {
+                                RecordStatus.Unverified -> ToolState.Unverified
+                                RecordStatus.Failed -> ToolState.Error
                                 else -> ToolState.Done
                             },
                             result = text,
@@ -595,8 +600,7 @@ object Projector {
                     val t = toolTurn[callId] ?: continue
                     val idx = toolIndex[callId] ?: continue
                     if (t.records[idx].end != null) continue
-                    val failed = e.failedTool(t.records[idx].toolName)
-                    t.records[idx] = t.records[idx].copy(end = e.time, status = if (failed) RecordStatus.Failed else RecordStatus.Ok,
+                    t.records[idx] = t.records[idx].copy(end = e.time, status = e.toolStatus(t.records[idx].toolName),
                         output = textOf(msg["content"]).ifBlank { d.o("error")?.s("reason") ?: "" }, resultRaw = d)
                 }
                 "compaction/start" -> cur().records += TrajRecord("m${d.s("compactionId") ?: e.seq}", RecordKind.Compaction, e.seq, "", e.time, null, null,
@@ -630,7 +634,7 @@ object Projector {
                     val id = msg.s("toolCallId") ?: continue
                     val call = childCalls[id]?.takeIf { it.end == null } ?: continue
                     childCalls[id] = call.copy(end = e.time, output = textOf(msg["content"]),
-                        status = if (e.failedTool(call.toolName)) RecordStatus.Failed else RecordStatus.Ok, resultRaw = d)
+                        status = e.toolStatus(call.toolName), resultRaw = d)
                 }
             }
             childCalls.values.forEach { r ->
@@ -655,7 +659,7 @@ object Projector {
 }
 
 enum class RecordKind { User, Context, Assistant, Tool, Subtool, Compaction, Error }
-enum class RecordStatus { Ok, Failed, Pending }
+enum class RecordStatus { Ok, Failed, Unverified, Pending }
 
 data class TrajRecord(
     val id: String,

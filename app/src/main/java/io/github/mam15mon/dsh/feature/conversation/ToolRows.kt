@@ -99,11 +99,12 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit, activ
         ToolState.Error -> t.error ?: ToolPresentation.summary(context, t)
         ToolState.Rejected -> stringResource(R.string.tool_rejected)
         ToolState.Stopped -> stringResource(R.string.tool_stopped)
+        ToolState.Unverified -> stringResource(R.string.watch_unknown)
         else -> ToolPresentation.summary(context, t)
     }
     val color = when (t.state) {
         ToolState.Error -> c.warnLabel
-        ToolState.Rejected, ToolState.Stopped -> c.amber
+        ToolState.Rejected, ToolState.Stopped, ToolState.Unverified -> c.amber
         else -> c.labelTertiary
     }
     // Directory listing off the main thread (one per tool row).
