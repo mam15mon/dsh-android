@@ -121,13 +121,19 @@ object EngineRuntimeEnv {
      */
     internal val RUNTIME_NODE_OPTIONS = listOf("--network-family-autoselection-attempt-timeout=1500")
 
-    fun apply(context: Context, env: Bundle) {
+    /** Environment inherited by child processes, before adding platform-specific certificates and proxy. */
+    internal fun childEnvironment(env: Bundle): MutableMap<String, String> {
         val vars = LinkedHashMap<String, String>()
         env.keySet().forEach { if (it != EXTRA_OPTIONS_ENV) vars[it] = env.getString(it) ?: "" }
-        CaBundle.export(context)?.let { vars["NODE_EXTRA_CA_CERTS"] = it.path }
-        vars["NODE_COMPILE_CACHE"] = File(context.cacheDir, "node-compile-cache").apply { mkdirs() }.path
         mergeNodeOptions(vars["NODE_OPTIONS"], RUNTIME_NODE_OPTIONS)
             .takeIf { it.isNotEmpty() }?.let { vars["NODE_OPTIONS"] = it }
+        return vars
+    }
+
+    fun apply(context: Context, env: Bundle) {
+        val vars = childEnvironment(env)
+        CaBundle.export(context)?.let { vars["NODE_EXTRA_CA_CERTS"] = it.path }
+        vars["NODE_COMPILE_CACHE"] = File(context.cacheDir, "node-compile-cache").apply { mkdirs() }.path
         val proxy = systemProxy(context)?.also { Log.i(TAG, "engine proxy ${it.host}:${it.port}, ${it.exclusions.size} exclusions") }
         val proxyEnv = EngineProxy.env(proxy)
         EngineProxy.ENV_NAMES.forEach { if (it !in proxyEnv) runCatching { Os.unsetenv(it) } }

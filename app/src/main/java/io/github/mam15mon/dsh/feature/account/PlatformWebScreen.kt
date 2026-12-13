@@ -302,6 +302,8 @@ internal class PlatformWindows {
     }
 }
 
+private const val TAG = "PlatformWeb"
+
 /** What the WebViews (the page's and its popups') report to the screen. */
 private class WebHooks(
     val onProgress: (Int) -> Unit,
