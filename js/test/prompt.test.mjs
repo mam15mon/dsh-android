@@ -59,6 +59,21 @@ test('date and list picker guidance follows registered tools', () => {
   assert.ok(!screenSection([screen, listValue]).includes('screen_set_datetime'))
 })
 
+test('screen guidance only describes registered actions and their limits', () => {
+  const hints = {
+    screen_set_quantity: ['read the current quantity first', 'target total', 'verify', 'never add the same item twice'],
+    screen_wait_until: ['expect', 'condition'],
+    screen_batch: ['one screen', 'completed'],
+    screen_repeat: ['only for scroll, read or wait'],
+    screen_find_and_tap: ['one exact match', 'expect'],
+  }
+  for (const [name, phrases] of Object.entries(hints)) {
+    const text = systemPromptSection('zh-CN', [screen, { name, group: 'screen' }])
+    for (const phrase of phrases) assert.ok(text.includes(phrase), phrase)
+    for (const tool of Object.keys(hints)) assert.equal(text.includes(tool), tool === name, tool)
+  }
+})
+
 test('long tasks: no "next round" claims, progress kept with todo_write (#37)', () => {
   const text = systemPromptSection('zh-CN', [screen])
   for (const s of ['keep calling tools until the task is done', 'there is no automatic next round', 'todo_write', 'does not repeat actions', 'what remains'])

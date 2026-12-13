@@ -207,6 +207,21 @@ export function screenSection(descriptors = []) {
   const listValue = descriptors.some(d => d.name === 'screen_set_list_value')
     ? '- ListView scrolling lists (such as #sw_wheel_view_hour and #sw_wheel_view_minute): prefer screen_set_list_value(node, value); use screen_scroll(direction, node) only when it is unavailable.\n'
     : ''
+  const quantity = descriptors.some(d => d.name === 'screen_set_quantity')
+    ? '- For a target total, read the current quantity first. If needed, set the absolute value with screen_set_quantity(resource_id, quantity), then verify the result. In a cart, never add the same item twice.\n'
+    : ''
+  const wait = descriptors.some(d => d.name === 'screen_wait_until')
+    ? '- Use screen_wait_until(expect) to wait for a visible condition instead of guessing a delay.\n'
+    : ''
+  const tap = descriptors.some(d => d.name === 'screen_find_and_tap')
+    ? '- Use screen_find_and_tap for one exact match with an explicit postcondition (expect).\n'
+    : ''
+  const batch = descriptors.some(d => d.name === 'screen_batch')
+    ? '- Use screen_batch(steps) for a short sequence on one screen. Check completed steps before resuming.\n'
+    : ''
+  const repeat = descriptors.some(d => d.name === 'screen_repeat')
+    ? '- Use screen_repeat only for scroll, read or wait.\n'
+    : ''
   return `Operating apps on screen:
 - ${where} Pass screen: "main" only to see or act on what the user is looking at ("how do I reply to this?"). Without Shizuku everything happens on the user's screen; the result says so.
 - Login, captcha, payment, a page that blocks screenshots, or a choice only the user can make: call hand_to_user(reason, kind) instead of guessing or typing credentials, then read the screen again when it returns.
@@ -215,7 +230,7 @@ export function screenSection(descriptors = []) {
 - Waits before sending, posting or replying are deliberate pacing so the app does not flag you as a bot; they are normal.
 - Before screen_type, focus the input or pass its node to screen_type.
 - ${guide}
-${datetime}${listValue}${wheel}${notes}
+${datetime}${listValue}${wheel}${quantity}${wait}${tap}${batch}${repeat}${notes}
 `
 }
 
