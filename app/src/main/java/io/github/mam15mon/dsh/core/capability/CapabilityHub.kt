@@ -87,7 +87,8 @@ class CapabilityHub @Inject constructor(
     private val autoUnlock: io.github.mam15mon.dsh.nativeextra.AutoUnlock,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val allTools: Map<String, Tool> = listOf(files, apps, screen, system, notifications, comms, media, clipboard, browser, ruleTools, knowledge, rootTools)
+    private val batch = ScreenBatch(context.noBackupFilesDir.resolve("screen-batch"), agentScreen::current, agentScreen::userTookOver, ::batchStep)
+    val allTools: Map<String, Tool> = listOf(files, apps, screen, batch, system, notifications, comms, media, clipboard, browser, ruleTools, knowledge, rootTools)
         .flatMap { it.tools }.associateBy { it.name }
     @Volatile private var bridge: JsonRpcPeer? = null
     private val liveSeq = java.util.concurrent.atomic.AtomicLong()
@@ -173,13 +174,14 @@ class CapabilityHub @Inject constructor(
         val key = callKey(sessionId, callId)
         // Own job (so capability/cancel can target this call), linked both ways to the engine request:
         // the request's cancellation (EngineCalls: teardown / EOF) cancels it below, and it keeps the Call element.
-        val job = scope.async(currentCoroutineContext()[io.github.mam15mon.dsh.core.engine.EngineCalls.Call] ?: kotlin.coroutines.EmptyCoroutineContext) { invoke(params, viaEngine = true) }
+        val progress = batchProgress(params)
+        val job = scope.async(currentCoroutineContext()[io.github.mam15mon.dsh.core.engine.EngineCalls.Call] ?: kotlin.coroutines.EmptyCoroutineContext) { dispatch(params, true, progress) }
         inFlight.put(key, job)?.cancel(CancellationException("superseded by a new call with the same id"))
         return try {
             job.await()
         } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive) { job.cancel(); throw e }
-            ToolResult.error("cancelled", "The call was cancelled (${e.message ?: "cancelled"}) before it acted; nothing was done.")
+            progress?.result("cancelled") ?: ToolResult.error("cancelled", "The call was cancelled (${e.message ?: "cancelled"}) before it acted; nothing was done.")
         } finally {
             inFlight.remove(key, job)
         }
@@ -192,12 +194,14 @@ class CapabilityHub @Inject constructor(
      * tool itself only starts once those waits are over and the call is still live. [viaEngine]: the
      * call came over the bridge, so the engine's policy (plugin-guard hardline, approvals) saw it first.
      */
-    suspend fun invoke(params: JsonObject, viaEngine: Boolean = false): ToolResult {
-        val name = params["tool"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.error("invalid_args", "missing tool")
-        val sessionId = params["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
-        val callId = params["callId"]?.jsonPrimitive?.contentOrNull ?: ""
-        val args = (params["args"] as? JsonObject) ?: JsonObject(emptyMap())
-        val tool = allTools[name] ?: return ToolResult.error("invalid_args", "unknown tool $name")
+    suspend fun invoke(params: JsonObject, viaEngine: Boolean = false): ToolResult =
+        dispatch(params, viaEngine, batchProgress(params))
+
+    private fun batchProgress(params: JsonObject) =
+        if (batch.tools.any { it.name == params.str("tool") }) BatchProgress() else null
+
+    private suspend fun denied(tool: Tool, sessionId: String): ToolResult? {
+        val name = tool.name
         val group = ToolGroup.of(tool.descriptor.group)
         if (group !in settings.current().enabledGroups) return ToolResult.error("not_authorized",
             "The '${tool.descriptor.group}' capability is turned off. Ask the user to enable it in DSH → Settings → Agent.")
@@ -210,26 +214,40 @@ class CapabilityHub @Inject constructor(
             if (spec == null || name !in spec.effectiveAllowedTools()) return ToolResult.error("not_authorized",
                 "tool_not_authorized: '$name' is not in this automation's approved tool list.")
         }
-        val unattended = ruleId != null
+        return null
+    }
+
+    private suspend fun dispatch(params: JsonObject, viaEngine: Boolean, progress: BatchProgress?): ToolResult {
+        val name = params["tool"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.error("invalid_args", "missing tool")
+        val sessionId = params["sessionId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val callId = params["callId"]?.jsonPrimitive?.contentOrNull ?: ""
+        val args = (params["args"] as? JsonObject) ?: JsonObject(emptyMap())
+        val tool = allTools[name] ?: return ToolResult.error("invalid_args", "unknown tool $name")
+        denied(tool, sessionId)?.let { return progress?.result("not_authorized") ?: it }
+        val unattended = ruleIdOfSession(sessionId) != null
         val requested = params["timeoutMs"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }
         // Bridge calls carry the engine's timeout; rule steps (no engine) may wait longer for an unlock.
         val budget = requested ?: if (sessionId.isEmpty() || unattended && tool.needsUnlock) UNATTENDED_UNLOCK_WAIT_MS else tool.descriptor.timeoutMs
         // Answer a little before the engine gives up, so the model gets a clear result instead of a bare timeout.
         val budgetMs = (budget - ANSWER_MARGIN_MS).coerceAtLeast(budget / 2)
         val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + budgetMs, viaEngine)
+        call.batchProgress = progress
         val liveKey = liveSeq.incrementAndGet()
         // A screen call without an agent screen to act on works on the user's own screen (AgentScreen.target).
         val mainScreen = name.startsWith("screen_") && (args.str("screen") == "main" || agentScreen.current(sessionId) == null)
         _live.update { it + (liveKey to LiveCall(sessionId, name, mainScreen, acts = tool.descriptor.risk != Risk.read)) }
         val result = try {
-            withTimeoutOrNull(budgetMs) { run(tool, name, args, call) }?.also {
+            withTimeoutOrNull(budgetMs) {
+                // The individual steps own the lock/permission gates and guard accounting.
+                if (progress == null) run(tool, name, args, call) else tool.invoke(args, call)
+            }?.also {
                 experience.observe(sessionId, name, args, it)
                 agentStepCache.observe(sessionId, name, args, it)
             }
         } finally {
             _live.update { it - liveKey }
         }
-        return result ?: call.waitingFor.let { waiting ->
+        return result ?: progress?.result("timeout") ?: call.waitingFor.let { waiting ->
             if (waiting != null) ToolResult.error("waiting_for_user",
                 "Still waiting for the user to $waiting after ${budgetMs / 1000}s, so the call was cancelled and nothing was done. " +
                     "Call the tool again when the user is ready, or tell them what is needed.")
@@ -249,13 +267,39 @@ class CapabilityHub @Inject constructor(
         agentScreen.clearUserTakeover(sessionId)
     }
 
-    /** Screen and app calls pass the loop guard (docs/AGENT-SCREEN-V2.md §3.5): refused once stopped, reminders appended. */
-    private suspend fun run(tool: Tool, name: String, args: JsonObject, call: CallContext): ToolResult {
-        guard.before(call.sessionId, tool, args)?.let { return it }
-        return guard.after(call.sessionId, tool, args, execute(tool, name, args, call))
+    private suspend fun batchStep(name: String, args: JsonObject, call: CallContext, before: suspend () -> Unit): ToolResult {
+        val tool = allTools.getValue(name)
+        val sid = call.sessionId
+        denied(tool, sid)?.let { return it }
+        if (tool.risk != Risk.read && !call.unattended) {
+            val decision = call.waitFor("approve $name") {
+                sessions.get().onServerRequest("approval/request", buildJsonObject {
+                    put("sessionId", sid)
+                    put("rootSessionId", sid.substringBefore('/'))
+                    put("toolName", name)
+                    put("callId", call.callId)
+                    put("reason", "$name $args")
+                })
+            }
+            if (decision.jsonObject.str("outcome") != "allowed-once") throw BatchStop("not_authorized")
+        }
+        return run(tool, name, args, call) {
+            denied(tool, sid)?.let { throw BatchStop("not_authorized") }
+            val target = agentScreen.target(sid, args.str("screen"))
+            requireBatch(target.off == null && target.displayId == call.batchProgress?.display, "screen_changed")
+            requireBatch(!agentScreen.userTookOver(sid), "user_took_over")
+            if (tool.risk != Risk.read) guard.before(sid, tool, args)?.let { throw BatchStop("loop_guard") }
+            before()
+        }
     }
 
-    private suspend fun execute(tool: Tool, name: String, args: JsonObject, call: CallContext): ToolResult {
+    /** Screen and app calls pass the loop guard (docs/AGENT-SCREEN-V2.md §3.5): refused once stopped, reminders appended. */
+    private suspend fun run(tool: Tool, name: String, args: JsonObject, call: CallContext, before: (suspend () -> Unit)? = null): ToolResult {
+        guard.before(call.sessionId, tool, args)?.let { return it }
+        return guard.after(call.sessionId, tool, args, execute(tool, name, args, call, before))
+    }
+
+    private suspend fun execute(tool: Tool, name: String, args: JsonObject, call: CallContext, before: (suspend () -> Unit)?): ToolResult {
         val sessionId = call.sessionId
         autoUnlock.onBusy()
         if (tool.needsUnlock && lock.isLocked && autoUnlock.isReady) {
@@ -284,13 +328,17 @@ class CapabilityHub @Inject constructor(
             while (result == null) {
                 // Re-check right before acting: a call cancelled while it waited must never run late.
                 io.github.mam15mon.dsh.core.engine.EngineCalls.ensureCallActive()
+                before?.invoke()
+                currentCoroutineContext().ensureActive()
                 try {
                     result = tool.invoke(args, call)
                 } catch (e: io.github.mam15mon.dsh.core.platform.ShellUnavailableException) {
+                    if (before != null && tool.risk != Risk.read) throw BatchStop("shizuku_unavailable")
                     // Shizuku-only step: the Shizuku card waits in the composer slot and the call resumes
                     // as soon as Shizuku is ready; 不用了 (or an automation) gets a clear model-facing result.
                     if (attempt++ >= 2 || !shellGate.acquire(call, name, optional = false)) return shellGate.unavailable(call)
                 } catch (e: PermissionMissingException) {
+                    if (before != null && tool.risk != Risk.read) throw BatchStop("permission_missing")
                     // Attended sessions get a just-in-time permission card in the composer slot; the call
                     // waits there and is retried once the user comes back from the system settings page.
                     if (call.unattended || sessionId.isEmpty()) return ToolResult.error("permission_missing",
@@ -304,6 +352,8 @@ class CapabilityHub @Inject constructor(
             // Our own cancellation (cancel / stop / deadline) propagates; a timeout inside the tool is a failure.
             currentCoroutineContext().ensureActive()
             ToolResult.error("failed", "The step timed out internally (${e.message}); check the current state before retrying.")
+        } catch (e: BatchStop) {
+            throw e
         } catch (e: InvalidArgsException) {
             ToolResult.error("invalid_args", e.message ?: "invalid arguments")
         } catch (e: Exception) {
