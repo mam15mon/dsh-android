@@ -177,7 +177,7 @@ class CapabilityHub @Inject constructor(
         val progress = batchProgress(params)
         val job = scope.async(currentCoroutineContext()[io.github.mam15mon.dsh.core.engine.EngineCalls.Call] ?: kotlin.coroutines.EmptyCoroutineContext) { dispatch(params, true, progress) }
         inFlight.put(key, job)?.cancel(CancellationException("superseded by a new call with the same id"))
-        return try {
+        val result = try {
             job.await()
         } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive) { job.cancel(); throw e }
@@ -185,14 +185,16 @@ class CapabilityHub @Inject constructor(
         } finally {
             inFlight.remove(key, job)
         }
+        if (progress != null && !result.ok && sessionId.isNotBlank()) {
+            // SDK tool/result events arrive independently. Close this session's gate before replying.
+            sessions.get().blockBatch(sessionId, (result.content.first() as Content.Text).text)
+        }
+        return result
     }
 
     /**
-     * Executes one call. Also used directly by rule "steps" actions (no engine involved). Every wait
-     * for the user (unlock, permission card, Shizuku card, takeover) is bounded by the call's deadline
-     * (`timeoutMs` from the request, else the tool's descriptor) and is cancelled with the call; the
-     * tool itself only starts once those waits are over and the call is still live. [viaEngine]: the
-     * call came over the bridge, so the engine's policy (plugin-guard hardline, approvals) saw it first.
+     * Executes one call. Direct rule steps retain their wall-clock deadline. Attended bridge calls
+     * also have a separate allowance for unlock, permission cards, approvals and takeover.
      */
     suspend fun invoke(params: JsonObject, viaEngine: Boolean = false): ToolResult =
         dispatch(params, viaEngine, batchProgress(params))
@@ -230,30 +232,36 @@ class CapabilityHub @Inject constructor(
         val budget = requested ?: if (sessionId.isEmpty() || unattended && tool.needsUnlock) UNATTENDED_UNLOCK_WAIT_MS else tool.descriptor.timeoutMs
         // Answer a little before the engine gives up, so the model gets a clear result instead of a bare timeout.
         val budgetMs = (budget - ANSWER_MARGIN_MS).coerceAtLeast(budget / 2)
-        val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + budgetMs, viaEngine)
+        val attended = viaEngine && sessionId.isNotEmpty() && !unattended
+        val wallMs = if (attended) budgetMs + USER_WAIT_MS else budgetMs
+        val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + wallMs, viaEngine)
+        call.executionMs = budgetMs
+        call.runAllowed = { sessions.get().runAllowed(it) }
         call.batchProgress = progress
         val liveKey = liveSeq.incrementAndGet()
         // A screen call without an agent screen to act on works on the user's own screen (AgentScreen.target).
         val mainScreen = name.startsWith("screen_") && (args.str("screen") == "main" || agentScreen.current(sessionId) == null)
         _live.update { it + (liveKey to LiveCall(sessionId, name, mainScreen, acts = tool.descriptor.risk != Risk.read)) }
         val result = try {
-            withTimeoutOrNull(budgetMs) {
+            withTimeoutOrNull(wallMs) {
+                call.checkRun()
                 // The individual steps own the lock/permission gates and guard accounting.
-                if (progress == null) run(tool, name, args, call) else tool.invoke(args, call)
+                when {
+                    progress != null -> tool.invoke(args, call)
+                    attended -> call.executeWithin(budgetMs) { run(tool, name, args, call) }
+                    else -> run(tool, name, args, call)
+                }
             }?.also {
                 experience.observe(sessionId, name, args, it)
                 agentStepCache.observe(sessionId, name, args, it)
             }
+        } catch (_: RunBlocked) {
+            progress?.result("run_blocked") ?: ToolResult.error("run_blocked", "Session blocked. Stop and do not retry.")
         } finally {
             _live.update { it - liveKey }
         }
-        return result ?: progress?.result("timeout") ?: call.waitingFor.let { waiting ->
-            if (waiting != null) ToolResult.error("waiting_for_user",
-                "Still waiting for the user to $waiting after ${budgetMs / 1000}s, so the call was cancelled and nothing was done. " +
-                    "Call the tool again when the user is ready, or tell them what is needed.")
-            else ToolResult.error("timeout", "The step did not finish within ${budgetMs / 1000}s and was cancelled. " +
-                "Check the current state (e.g. screen_read / device_status) before retrying.")
-        }
+        return result ?: progress?.result("timeout") ?: ToolResult.error("timeout",
+            "The call timed out. Verify the current state before taking any further action.")
     }
 
     /**
@@ -271,6 +279,7 @@ class CapabilityHub @Inject constructor(
         val tool = allTools.getValue(name)
         val sid = call.sessionId
         denied(tool, sid)?.let { return it }
+        call.checkRun()
         if (tool.risk != Risk.read && !call.unattended) {
             val decision = call.waitFor("approve $name") {
                 sessions.get().onServerRequest("approval/request", buildJsonObject {
@@ -304,7 +313,9 @@ class CapabilityHub @Inject constructor(
         val sessionId = call.sessionId
         autoUnlock.onBusy()
         if (tool.needsUnlock && lock.isLocked && autoUnlock.isReady) {
+            call.checkRun()
             autoUnlock.tryUnlock()
+            call.checkRun()
         }
         if (tool.needsUnlock && lock.isLocked && !agentScreen.canRunWhileLocked(sessionId, args.optStr("screen"), name in CREATE_AGENT_SCREEN_TOOLS)) {
             // The conversation's own unlock slot (only for the user's sessions); a step without a session gets a plain one.
@@ -328,9 +339,9 @@ class CapabilityHub @Inject constructor(
             var result: ToolResult? = null
             while (result == null) {
                 // Re-check right before acting: a call cancelled while it waited must never run late.
-                io.github.mam15mon.dsh.core.engine.EngineCalls.ensureCallActive()
+                call.checkRun()
                 before?.invoke()
-                currentCoroutineContext().ensureActive()
+                if (before != null) call.checkRun()
                 try {
                     result = tool.invoke(args, call)
                 } catch (e: io.github.mam15mon.dsh.core.platform.ShellUnavailableException) {
@@ -349,6 +360,8 @@ class CapabilityHub @Inject constructor(
                 }
             }
             result.also { r -> ShotStore.save(context, sessionId, call.callId, r.content.filterIsInstance<Content.Image>()) }
+        } catch (e: RunBlocked) {
+            throw e
         } catch (e: CancellationException) {
             // Our own cancellation (cancel / stop / deadline) propagates; a timeout inside the tool is a failure.
             currentCoroutineContext().ensureActive()
@@ -389,6 +402,7 @@ class CapabilityHub @Inject constructor(
         /** Fixed-step automations (no engine): how long a needsUnlock step waits for the user to unlock. */
         const val UNATTENDED_UNLOCK_WAIT_MS = 2 * 60 * 60_000L
         const val ANSWER_MARGIN_MS = 5_000L
+        const val USER_WAIT_MS = 15 * 60_000L
     }
 }
 

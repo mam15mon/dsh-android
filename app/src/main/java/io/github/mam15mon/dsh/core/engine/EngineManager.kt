@@ -40,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
@@ -410,8 +411,15 @@ class EngineManager @Inject constructor(
                 ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(bridgeFd.fileDescriptor)),
                 scope,
                 onRequest = { m, p ->
-                    if (m == "command-policy/get") RpcJson.encodeToJsonElement(commandPolicy.policy.first())
-                    else capabilities.get().onBridgeRequest(m, p)
+                    when (m) {
+                        "command-policy/get" -> RpcJson.encodeToJsonElement(commandPolicy.policy.first())
+                        "run/check" -> {
+                            val sid = (p["sessionId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            val allowed = !sid.isNullOrBlank() && sessions.get().runAllowed(sid)
+                            buildJsonObject { put("allowed", allowed) }
+                        }
+                        else -> capabilities.get().onBridgeRequest(m, p)
+                    }
                 },
                 onNotification = { m, p -> if (m == "budget/exceeded") sessions.get().onBudgetExceeded(p) else capabilities.get().onBridgeNotification(m, p) },
                 onClosed = {})
