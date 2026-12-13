@@ -2,6 +2,9 @@ package io.github.mam15mon.dsh.nativeextra
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import io.github.mam15mon.dsh.core.capability.withNodeContent
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.OcrLine
 import io.github.mam15mon.dsh.core.capability.UiElement
@@ -75,5 +78,20 @@ class PrivilegedScreenOcrTest {
         assertThrows(CancellationException::class.java) {
             runBlocking { ocr.observe(auto, tree(0)) { throw CancellationException() } }
         }
+    }
+
+    @Test fun hintIsNotContentAndLongEditableValuesCannotMasqueradeAsPrefixes() {
+        val node = AccessibilityNodeInfo().apply { isEditable = true; text = "120"; isShowingHintText = true }
+        val field = UiElement("EditText", "120", null, "quantity", 1, 1, editable = true)
+        assertEquals("", field.withNodeContent(node, Rect()).text)
+        node.isShowingHintText = false
+        node.text = "1".repeat(256)
+        assertEquals(256, field.withNodeContent(node, Rect()).text?.length)
+        node.text = "1".repeat(513)
+        assertTrue(field.withNodeContent(node, Rect()).truncated)
+        node.isPassword = true
+        node.contentDescription = "private"
+        val secret = field.withNodeContent(node, Rect())
+        assertTrue(secret.sensitive && secret.desc == null && secret.text == null)
     }
 }
