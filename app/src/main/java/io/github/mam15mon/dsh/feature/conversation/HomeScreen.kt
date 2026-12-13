@@ -56,6 +56,7 @@ import io.github.mam15mon.dsh.core.designsystem.Tag
 import io.github.mam15mon.dsh.core.designsystem.Tone
 import io.github.mam15mon.dsh.core.designsystem.Whale
 import io.github.mam15mon.dsh.core.session.Conversation
+import io.github.mam15mon.dsh.core.session.PluginQuery
 import io.github.mam15mon.dsh.core.session.SessionLive
 import io.github.mam15mon.dsh.core.session.SessionWorkspaces
 import io.github.mam15mon.dsh.feature.trajectory.TrajectoryView
@@ -280,7 +281,7 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
     awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
     val send: () -> Unit = send@{
         val picked = composer.pickedCommand
-        if (picked != null && (live.hostId != null || pluginCommands.none { it.name == picked })) {
+        if (picked != null && (live.hostId != null || !PluginQuery.stillListed(picked, composer.text, vm.pluginCommands.value))) {
             toast(R.string.command_unavailable)
             return@send
         }

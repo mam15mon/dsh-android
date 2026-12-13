@@ -36,6 +36,28 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** A recognizer revises the same draft until the user or another action replaces it. */
+private class VoiceDraft(private val composer: ComposerState) {
+    private val original = composer.text
+    private val picked = composer.pickedCommand
+    private val editing = composer.editing
+    private val images = composer.images.toList()
+    private val files = composer.files.toList()
+    private var expected = original
+
+    private fun current() = composer.text == expected && composer.pickedCommand == picked && composer.editing == editing
+
+    fun update(spoken: String): Boolean {
+        if (!current()) return false
+        expected = if (picked != null && original.trim() == "/$picked") "/$picked ${spoken.trim()}"
+            else VoiceMachine.join(original, spoken)
+        composer.text = expected
+        return true
+    }
+
+    fun canSend() = current() && composer.images.toList() == images && composer.files.toList() == files
+}
+
 @Stable
 class VoiceInput internal constructor(private val context: Context, private val composer: ComposerState, private val scope: CoroutineScope) {
     private val machine = VoiceMachine()
@@ -51,7 +73,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
     private var stopSignal: AtomicBoolean? = null
     private var recognizer: SpeechRecognizer? = null
     private var timer: Job? = null
-    private var draft = ""
+    private var draft: VoiceDraft? = null
 
     fun toggle() {
         when (state) {
@@ -77,7 +99,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
             requestPermission()
             return
         }
-        draft = composer.text
+        draft = VoiceDraft(composer)
         dispatch(VoiceEvent.Start)
         if (key == null) startSystem() else startDoubao(key)
     }
@@ -137,7 +159,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
                 val text = DoubaoVoiceService.transcribe(key, stop::get, ::dispatch) { partial ->
                     if (stopSignal === stop) updatePartial(partial)
                 }
-                dispatch(VoiceEvent.Final(text))
+                if (stopSignal === stop) dispatch(VoiceEvent.Final(text))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -155,7 +177,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
 
     private fun updatePartial(text: String) {
         if (text.isNotBlank() && (state is VoiceState.Listening || state == VoiceState.Transcribing)) {
-            composer.text = VoiceMachine.join(draft, text)
+            if (draft?.update(text) != true) cancel()
         }
     }
 
@@ -175,14 +197,13 @@ class VoiceInput internal constructor(private val context: Context, private val 
         state = machine.state
         when (val next = state) {
             is VoiceState.Countdown -> if (event !is VoiceEvent.Tick) {
-                composer.text = VoiceMachine.join(draft, next.text)
-                runTimer()
+                if (draft?.update(next.text) == true) runTimer() else cancel()
             }
             is VoiceState.Failed -> if (event !is VoiceEvent.Tick) runTimer()
             else -> Unit
         }
         when (effect) {
-            is VoiceEffect.Send -> onSend()
+            is VoiceEffect.Send -> if (draft?.canSend() == true) onSend()
             VoiceEffect.Release -> {
                 session?.cancel()
                 session = null
@@ -193,6 +214,7 @@ class VoiceInput internal constructor(private val context: Context, private val 
             }
             null -> Unit
         }
+        if (!active) draft = null
         if (!active && state !is VoiceState.Failed) {
             timer?.cancel()
             timer = null

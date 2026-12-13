@@ -424,6 +424,28 @@ class ScreenBatchTest {
         {"action":"screen_wait","args":{"text":"就绪"}},
         {"action":"screen_tap","args":{"text":"加入"},"expect":{"text":"已加入"}}]}"""
 
+    @Test fun waitMustKeepTheReadProductWhenReadyAppearsInTheSameWindow() = runBlocking {
+        val input = waitThenTap.replace(""""args":{}""", """"args":{},"expect":{"text":"商品 A"}""")
+        nodes = listOf(node("e1", "加入"))
+        ocr = OcrLine("商品 A", 20, 40)
+        gate = {
+            if (it == "screen_wait") {
+                ocr = OcrLine("商品 B", 20, 40)
+                nodes = nodes + node("e4", "就绪")
+            }
+        }
+        assertEquals(1, invoke("screen_batch", input, "state_changed").int("completed"))
+        assertTrue(writes.isEmpty())
+        assertFalse("screen_tap" in calls)
+
+        // Retry from the original checkpoint with only the readiness node added.
+        nodes = listOf(node("e1", "加入"))
+        ocr = OcrLine("商品 A", 20, 40)
+        gate = { if (it == "screen_wait") nodes = nodes + node("e4", "就绪") }
+        assertEquals(3, invoke("screen_batch", input, "completed").int("completed"))
+        assertEquals(listOf("screen_tap"), writes)
+    }
+
     @Test fun samePageWaitCanObserveANewNodeBeforeApproval() = runBlocking {
         gate = { if (it == "screen_wait") nodes = nodes + node("e4", "就绪") }
         assertEquals(3, invoke("screen_batch", waitThenTap, "completed").int("completed"))

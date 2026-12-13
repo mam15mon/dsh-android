@@ -350,6 +350,13 @@ internal class ScreenBatch(
                         if (previous != null) requireBatch(
                             if (waiting) previous.str("context") == page.context else previous.str("page") == page.fingerprint,
                             "state_changed")
+                        // A wait can add new content, but must not erase read conditions guarding the next write.
+                        if (waiting && steps.drop(p.verified.size + 1).any { it.writes }) {
+                            for (prior in steps.take(p.verified.size).takeLastWhile { !it.writes }) {
+                                if (prior.action == "screen_read" && prior.expect != null)
+                                    requireBatch(page.matches(prior.expect), "state_changed")
+                            }
+                        }
                     }
                     app = digest(JsonPrimitive(page.pkg))
                     p.verified.add("observed")
