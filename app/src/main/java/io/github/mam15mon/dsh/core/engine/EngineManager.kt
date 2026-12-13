@@ -50,6 +50,12 @@ import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Both session recovery and keep-alive must read settings after the same exit import. */
+internal suspend fun settingsAfterExit(exitImport: Job?, read: suspend () -> io.github.mam15mon.dsh.core.data.Settings): io.github.mam15mon.dsh.core.data.Settings {
+    exitImport?.join()
+    return read()
+}
+
 sealed interface EngineState {
     data object Stopped : EngineState
     data object Starting : EngineState
@@ -142,7 +148,15 @@ class EngineManager @Inject constructor(
         if (running) shutdownLocked()
         if (!wanted) io.github.mam15mon.dsh.nativeextra.RootConnection.disconnect()
         rootIdentity = wanted; pendingRoot = null
-        if (running) startLocked(settings.current(), secrets.read() != null)
+        if (running) startLocked(settingsAfterExit(exitImport, settings::current), secrets.read() != null)
+    }
+
+    @Volatile private var exitImport: Job? = null
+    private fun scheduleExitImport() {
+        exitImport = scope.launch {
+            delay(2_000) // let the system record the exit reason
+            collectExits()
+        }
     }
 
     @Volatile private var startingJob: Job? = null
@@ -243,7 +257,7 @@ class EngineManager @Inject constructor(
      * the credential / failed-route checks apply to that route, not to the default.
      */
     suspend fun sdk(route: EngineRoute?): JsonRpcPeer = mutex.withLock {
-        val st = settings.current()
+        val st = settingsAfterExit(exitImport, settings::current)
         val hasKey = secrets.read() != null
         val peer = sdk?.takeIf { _state.value == EngineState.Ready }?.let { peer ->
             val want = wantedRoute(st, hasKey)
@@ -279,7 +293,7 @@ class EngineManager @Inject constructor(
 
     /** A ready peer for control traffic (account login, profile); never restarts a running engine. */
     suspend fun control(): JsonRpcPeer = mutex.withLock {
-        sdk?.takeIf { _state.value == EngineState.Ready } ?: startLocked(settings.current(), secrets.read() != null)
+        sdk?.takeIf { _state.value == EngineState.Ready } ?: startLocked(settingsAfterExit(exitImport, settings::current), secrets.read() != null)
     }
 
     /** SessionStore is about to open (create/resume) an SDK session in the current generation. */
@@ -400,7 +414,7 @@ class EngineManager @Inject constructor(
             Log.e(TAG, "engine start failed", e)
             if (e is EngineBackgroundStartException) { teardown(gen); throw e }
             restarts.recordFailure()
-            scope.launch { delay(2_000); collectExits() } // Node may die before the SDK channel opens.
+            scheduleExitImport() // Node may die before the SDK channel opens.
             val detail = engineLogTail()
             teardown(gen)
             killEngineProcess()
@@ -524,6 +538,7 @@ class EngineManager @Inject constructor(
             peer = sdk ?: return
             if (gen != generation || gen == expectedExit) return
             Log.w(TAG, "engine gen $gen channel closed")
+            scheduleExitImport()
             teardown(gen)
             retryInMs = restarts.recordFailure()
         }
@@ -533,9 +548,7 @@ class EngineManager @Inject constructor(
             withTimeoutOrNull(2_000) { peer.closed.await() }
             sessions.get().onEngineLost(gen, retryInMs)
             // 引擎常驻: come back after the same backoff even when no conversation was running.
-            if (retryInMs != null) scope.launch { delay(retryInMs); keepAlive() }
-            delay(2_000) // let the system record the exit reason
-            collectExits()
+            if (retryInMs != null) { delay(retryInMs); keepAlive() }
         }
     }
 

@@ -1,10 +1,29 @@
 package io.github.mam15mon.dsh.core.engine
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** #66: the user-supplied Node option channel. */
 class EngineNodeOptionsTest {
+    @Test fun `both retries read the saved settings only after exit collection finishes`() = runBlocking {
+        for (manual in listOf(null, false)) {
+            val gate = CompletableDeferred<Unit>()
+            var settings = io.github.mam15mon.dsh.core.data.Settings(engineCompat = manual)
+            val starts = List(2) {
+                async(start = CoroutineStart.UNDISPATCHED) { settingsAfterExit(gate) { settings }.engineExtraNodeOptions }
+            }
+            assertEquals(true, starts.none { it.isCompleted })
+            if (manual == null) settings = settings.copy(engineCompatAutoAt = 1)
+            gate.complete(Unit)
+            val expected = if (manual == null) EngineRuntimeEnv.COMPAT_OPTIONS.joinToString(" ") else ""
+            starts.forEach { assertEquals(expected, it.await()) }
+        }
+    }
+
     @Test fun `two distinct crash records within ten minutes trigger compatibility mode`() {
         val now = 900_000L
         val times = EngineDiagnostics.mergeCrashTimes(listOf(300_000L), listOf(300_000L, now))
