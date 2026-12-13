@@ -312,6 +312,7 @@ class SessionStore @Inject constructor(
     /** Third-party plugins' "/" commands (#100), as the engine last reported them. */
     val pluginCommands: StateFlow<List<PluginCommand>> by lazy { extensions.get().store.commands }
     val commandLoad get() = extensions.get().store.commandLoad
+    private val pluginQueries = PluginQueries()
 
     fun clearPluginCommands() {
         extensions.get().store.replaceCommands(emptyList())
@@ -363,17 +364,20 @@ class SessionStore @Inject constructor(
             sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
             sendModel(sdk, sessionId, engine.sessionRoute(model))
             applyWorkspace(sdk, sessionId)
-            sdk.request("session/query", request.params(sessionId, images))
+            pluginQueries.send(sessionId, request) {
+                sdk.request("session/query", request.params(sessionId, images))
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             android.util.Log.w(TAG, "command in $sessionId failed: ${e.javaClass.simpleName}")
             // A handler that threw is already logged by the engine (its command/done); anything earlier is ours to show.
-            val logged = flowOf(sessionId).value.events.drop(live.events.size).any {
-                it.type == "command/run" && it.data.s("name") == PluginCommand.nameOf(line)
-            }
-            if (!logged) appendLocal(sessionId, "app/command", request.failure())
+            if (!request.started.isCompleted || request.started.await() == null) appendLocal(sessionId, "app/command", request.failure())
         } finally {
+            // No done record after the ordered RPC reply means an unknown outcome, never a spinning history row.
+            if (request.started.isCompleted) request.started.await()?.let { id ->
+                flowOf(sessionId).update { if (id in it.activeCommandIds) it.copy(activeCommandIds = it.activeCommandIds - id) else it }
+            }
             if (!hasRunning(null)) engine.scheduleIdleShutdown()
         }
     }
@@ -1083,6 +1087,11 @@ class SessionStore @Inject constructor(
                         val next = s.copy(events = s.events + logged)
                         if (type == "command/run" && (!source.androidExtensions || gen <= source.retiredGeneration)) next else next.withLogged(logged)
                     }
+                }
+                if (type == "command/run" && source.androidExtensions && gen == engine.generation) {
+                    val name = data.s("name")
+                    val id = data.s("commandId")
+                    if (name != null && id != null) pluginQueries.started(sessionId, name, id)
                 }
                 if (type == "session/title") data.s("title")?.let { rename(sessionId, it) }
                 if (type == "assistant/message" || type == "assistant/attempt") recordUsage(data)

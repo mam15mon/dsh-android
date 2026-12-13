@@ -59,7 +59,7 @@ class JsonRpcPeer(
     private val nextId = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
     private val writeLock = Mutex()
-    private val notifications = Channel<Pair<String, JsonObject>>(Channel.UNLIMITED)
+    private val notifications = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     /** Completed once the channel closed and every notification received before that was handled. */
     val closed = CompletableDeferred<Unit>()
     /** Parent of every in-flight incoming-request handler (child of [scope], so it never outlives it). */
@@ -77,9 +77,7 @@ class JsonRpcPeer(
     fun start() {
         scope.launch {
             try {
-                for ((method, params) in notifications) {
-                    runCatching { onNotification(method, params) }.onFailure { Log.e(TAG, "$name notify $method", it) }
-                }
+                for (deliver in notifications) deliver()
             } finally {
                 closed.complete(Unit)
                 onClosed()
@@ -111,6 +109,12 @@ class JsonRpcPeer(
             throw JsonRpcException(-32000, "$name channel closed: ${e.message}")
         } finally {
             pending.remove(id)
+            // The SDK records command/run and command/done before returning, even on handler errors.
+            // Only a query waits for its notifications. Other RPCs may be made by a notification itself.
+            if (method == "session/query") {
+                val delivered = CompletableDeferred<Unit>()
+                if (notifications.trySend { delivered.complete(Unit) }.isSuccess) delivered.await() else closed.await()
+            }
         }
     }
 
@@ -148,7 +152,9 @@ class JsonRpcPeer(
                 ensureActive()
                 try { send(response) } catch (e: IOException) { Log.w(TAG, "$name response to $method dropped: channel closed") }
             }
-            method != null -> notifications.trySend(method to params)
+            method != null -> notifications.trySend {
+                runCatching { onNotification(method, params) }.onFailure { Log.e(TAG, "$name notify $method", it) }
+            }
             id != null -> {
                 val deferred = pending.remove((id as? JsonPrimitive)?.longOrNull ?: return) ?: return
                 val err = msg["error"] as? JsonObject
