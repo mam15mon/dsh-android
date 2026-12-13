@@ -31,6 +31,7 @@ class ScreenBatchIntegrationTest {
     private var resolved = ScreenTarget(7, true)
     private val approvals = mutableListOf<String>()
     private var taps = 0
+    private var allowSave = false
 
     private fun frame(): Frame {
         val field = UiElement("EditText", null, null, "item_quantity", 20, 20, editable = true,
@@ -43,6 +44,7 @@ class ScreenBatchIntegrationTest {
         val executor = ScreenBatch(folder.root, { 7 }, { false }) { action, args, call, dispatch ->
             val request = ScreenRequest(action, args)
             if (!request.read && !request.wait) approvals += action
+            if (action == "screen_tap" && button == "保存" && !allowSave) throw BatchStop("not_authorized")
             dispatch()
             val before = frame()
             when {
@@ -50,7 +52,7 @@ class ScreenBatchIntegrationTest {
                     call.batchFrame = before
                     state.result(request, info, before, ocr)
                 }
-                request.wait -> state.observe(request, info, ::frame, { ocr })
+                request.wait -> state.observe(request, info, { frame() }, { ocr })
                 !screenBound(args.str("screen"), resolved.displayId, resolved, resolved.displayId, call.boundDisplayId) ->
                     ToolResult.error("screen_changed", info.action(null, false, null, null).toString())
                 else -> {
@@ -67,7 +69,7 @@ class ScreenBatchIntegrationTest {
                     } else {
                         assertEquals("screen_tap", action)
                         taps++
-                        button = "已加入购物车"
+                        button = if (button == "保存") "已保存" else "已加入购物车"
                     }
                     state.result(request, info, frame(), ocr, before).also {
                         if (revert) { focused = false; input.text = "1" }
@@ -92,6 +94,26 @@ class ScreenBatchIntegrationTest {
         assertEquals(AccessibilityNodeInfo.ACTION_SET_TEXT, action.first.toInt())
         assertEquals("120", action.second.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE))
         assertEquals(listOf("screen_type"), approvals)
+    }
+
+    @Test fun savingNeedsItsOwnApprovalAndConfirmationAfterQuantityReadback() = runBlocking {
+        button = "保存"
+        val steps = """{"steps":[
+            {"action":"screen_type","args":{"node":"e1","text":"120"}},
+            {"action":"screen_tap","args":{"text":"保存"},"expect":{"text":"已保存"}}]}"""
+        assertEquals(1, runTool("not_authorized", "screen_batch", steps).int("completed"))
+        assertEquals(0, taps)
+        allowSave = true
+        assertEquals(2, runTool("completed", "screen_batch", steps).int("completed"))
+        assertEquals(listOf("screen_type", "screen_tap", "screen_tap"), approvals)
+        assertEquals(1, shadowOf(input).performedActions.size)
+        assertEquals(1, taps)
+    }
+
+    @Test fun unknownOcrCannotAuthorizeAnotherTap() = runBlocking {
+        ocr = Recognition(error = "No screenshot")
+        runTool("condition_unknown", "screen_find_and_tap", """{"text":"加入","expect":{"text":"已加入"}}""")
+        assertTrue(approvals.isEmpty())
     }
 
     @Test fun initial120NeedsNoApprovalOrWrite() = runBlocking {

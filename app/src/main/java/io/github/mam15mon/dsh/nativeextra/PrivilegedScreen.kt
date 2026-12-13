@@ -13,6 +13,7 @@ import io.github.mam15mon.dsh.core.capability.tools.Images
 import io.github.mam15mon.dsh.service.FloatingBallService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -69,11 +70,10 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         context.getSystemService(DisplayManager::class.java).getDisplay(display)?.getRealMetrics(metrics)
         val info = ScreenInfo(display, metrics.widthPixels.takeIf { it > 0 }, metrics.heightPixels.takeIf { it > 0 })
 
-        suspend fun rpc(method: String, params: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-            JSONObject(shell.service().screen(method, params.put("_frame", true).toString(), session, display))
-        }
         suspend fun read(): Frame {
-            val data = rpc("screen_read", JSONObject())
+            val data = withContext(Dispatchers.IO) {
+                JSONObject(shell.service().screen("screen_read", JSONObject().put("_frame", true).toString(), session, display))
+            }
             check(data.getBoolean("ok")) { data.optString("text") }
             val compressed = Base64.decode(data.getString("frame"), Base64.NO_WRAP)
             return GZIPInputStream(compressed.inputStream()).bufferedReader().use { Json.decodeFromString<Frame>(it.readText()) }
@@ -105,9 +105,12 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
                 params.put("x", line.x).put("y", line.y)
             }
         }
-        if (!canWrite()) return PrivilegedResult(ToolResult.error("screen_changed", "Display unavailable or taken over")
+        val sent = withContext(Dispatchers.IO) {
+            val service = shell.service()
+            ensureActive()
+            if (!canWrite()) null else JSONObject(service.screen(name, params.put("_frame", true).toString(), session, display))
+        } ?: return PrivilegedResult(ToolResult.error("screen_changed", "Display unavailable or taken over")
             .prependText(info.action(before, false, null, null).toString()), before.packageName)
-        val sent = rpc(name, params)
         if (!sent.getBoolean("ok")) {
             val acknowledged = if (sent.isNull("action_sent")) null else sent.getBoolean("action_sent")
             val meta = info.action(before, acknowledged, null, null)

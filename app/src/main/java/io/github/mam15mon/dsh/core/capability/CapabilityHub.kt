@@ -88,6 +88,7 @@ class CapabilityHub @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val batch = ScreenBatch(context.noBackupFilesDir.resolve("screen-batch"), agentScreen::current, agentScreen::userTookOver, ::batchStep)
+    private val screenWrites = ScreenWriteGuard()
     val allTools: Map<String, Tool> = listOf(files, apps, screen, batch, system, notifications, comms, media, clipboard, browser, ruleTools, knowledge, rootTools)
         .flatMap { it.tools }.associateBy { it.name }
     @Volatile private var bridge: JsonRpcPeer? = null
@@ -233,7 +234,7 @@ class CapabilityHub @Inject constructor(
         // Answer a little before the engine gives up, so the model gets a clear result instead of a bare timeout.
         val budgetMs = (budget - ANSWER_MARGIN_MS).coerceAtLeast(budget / 2)
         val attended = viaEngine && sessionId.isNotEmpty() && !unattended
-        val wallMs = if (attended) budgetMs + USER_WAIT_MS else budgetMs
+        val wallMs = if (attended) budgetMs + ToolDescriptor.USER_WAIT_MS else budgetMs
         val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + wallMs, viaEngine)
         call.executionMs = budgetMs
         call.runAllowed = { sessions.get().runAllowed(it) }
@@ -343,7 +344,11 @@ class CapabilityHub @Inject constructor(
                 before?.invoke()
                 if (before != null) call.checkRun()
                 try {
-                    result = tool.invoke(args, call)
+                    result = if (call.viaEngine && before == null && sessionId.isNotEmpty() &&
+                        tool.group == ToolGroup.Screen && (tool.risk == Risk.write || name == "screen_read")) {
+                        val display = if (args.str("screen") == "main") 0 else agentScreen.current(sessionId) ?: 0
+                        screenWrites.invoke(sessionId, display, name, args) { tool.invoke(args, call) }
+                    } else tool.invoke(args, call)
                 } catch (e: io.github.mam15mon.dsh.core.platform.ShellUnavailableException) {
                     if (before != null && tool.risk != Risk.read) throw BatchStop("shizuku_unavailable")
                     // Shizuku-only step: the Shizuku card waits in the composer slot and the call resumes
@@ -402,7 +407,6 @@ class CapabilityHub @Inject constructor(
         /** Fixed-step automations (no engine): how long a needsUnlock step waits for the user to unlock. */
         const val UNATTENDED_UNLOCK_WAIT_MS = 2 * 60 * 60_000L
         const val ANSWER_MARGIN_MS = 5_000L
-        const val USER_WAIT_MS = 15 * 60_000L
     }
 }
 
