@@ -633,6 +633,13 @@ fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
             }
             if (elapsed != null) Text(elapsed, style = DshType.xxs12, color = c.labelSecondary, maxLines = 1)
         }
+        if (working && phase is RunPhase.NextStep) {
+            val progress = lastTurn?.screenProgress
+            progress?.summary(context)?.takeIf { it.isNotBlank() }?.let {
+                Text(it, Modifier.padding(top = 6.dp), style = DshType.xs13,
+                    color = if (progress.stop != null || progress.achieved == false) c.warnLabel else c.labelSecondary)
+            }
+        }
     }
 }
 

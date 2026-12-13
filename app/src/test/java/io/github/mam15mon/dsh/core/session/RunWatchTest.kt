@@ -201,6 +201,51 @@ class RunWatchTest {
         assertEquals(ToolState.Done, Projector.conversation(read, false).tool("c")!!.state)
     }
 
+    @Test fun screenSummaryUsesConfirmedCountsAndBoundDisplayOnly() {
+        val text = """{"completed":1,"total":3,"stopReason":"timeout","screen":"agent","display_id":7,"focus_changed":true,"last_success_at":650,"steps":[{"status":"verified","expected_result":true},{"expected_result":false}]}"""
+        val p = ScreenProgress.parse("screen_batch", text, true, 850)!!
+        assertEquals(33, p.percent)
+        assertEquals(2, p.remaining)
+        assertEquals(7, p.displayId)
+        assertTrue(p.focusChanged)
+        assertEquals(650L, p.lastSuccessAt)
+        val saved = RunWatch.restore(listOf(checkpoint(-1, RunWatch(hold = RunHold.Batch, batch = p))))
+        assertEquals(p.copy(achieved = null), saved.batch)
+        assertNull(ScreenProgress.parse("screen_batch", text.replace("verified", "observed"), true, 850)!!.lastSuccessAt)
+        assertNull(ScreenProgress.parse("screen_batch", text.replace("agent", "main"))!!.displayId)
+        val read = """{"screen":"main","display_id":0,"package":"app","activity":"app.Cart"}"""
+        assertEquals("app.Cart", ScreenProgress.parse("screen_read", read)!!.page)
+        assertNull(ScreenProgress.parse("screen_read", read.replace("main", "agent"))!!.page)
+        assertNull(ScreenProgress(1).percent)
+        assertNull(ScreenProgress(3, 2).remaining)
+        assertEquals(100, ScreenProgress(3, 3).percent)
+    }
+
+    @Test fun runningProgressDoesNotCarrySuccessAcrossDisplaysOrPendingReads() {
+        val action = """{"screen":"agent","display_id":7,"action_sent":true,"expected_result":true,"focus_changed":true}"""
+        val events = listOf(screenCall("screen_tap"), screenResult(action))
+        val turn = Projector.conversation(events, true).turns.single()
+        assertEquals(850L, turn.screenProgress?.lastSuccessAt)
+        assertTrue(turn.screenProgress!!.focusChanged)
+        val read = screenCall("screen_read").copy(seq = 3, time = 900, data = buildJsonObject {
+            put("callId", "read"); put("name", "screen_read")
+        })
+        assertNull(Projector.conversation(events + read, true).turns.single().screenProgress)
+        fun afterRead(screen: String, id: Int): ScreenProgress? {
+            val result = LoggedEvent(4, "tool/result", 950, buildJsonObject {
+                putJsonObject("message") {
+                    put("toolCallId", "read")
+                    put("content", """App: app · read #2 · {"screen":"$screen","display_id":$id,"package":"app"}""")
+                }
+            })
+            return Projector.conversation(events + read + result, true).turns.single().screenProgress
+        }
+        assertEquals(850L, afterRead("agent", 7)?.lastSuccessAt)
+        assertNull(afterRead("main", 0)!!.lastSuccessAt)
+        assertNull(ScreenProgress.parse("screen_tap", action, true, 850)!!.lastSuccessAt)
+        assertNull(ScreenProgress.parse("screen_tap", action.replace("true", "null"), false, 850)!!.lastSuccessAt)
+    }
+
     @Test fun unknownWritesPreventGenericRetryWithoutBlockingReadsOrOtherTools() {
         val calls = listOf(screenCall("screen_type"))
         for (expected in listOf("false", "null")) {

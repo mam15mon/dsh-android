@@ -11,7 +11,11 @@
     <string name="watch_cancel_pending">正在取消本地工具调用，等待本轮结束</string>
     <string name="watch_waiting">已等待 %1$s</string>
     <string name="watch_batch">批量操作中断，请核验进度</string>
-    <string name="watch_progress">已完成 %1$d/%2$d</string>
+    <string name="watch_progress">已完成 %1$d/%2$d（%3$d%%）· 剩余 %4$d 步</string>
+    <string name="watch_bound_main">绑定主屏 #%1$d</string>
+    <string name="watch_bound_agent">绑定后台屏 #%1$d</string>
+    <string name="watch_focus_changed">焦点已变化</string>
+    <string name="watch_last_success">最近成功 %1$s</string>
     <string name="watch_completed">已完成 %1$d 步</string>
     <string name="watch_sent">动作已发送</string>
     <string name="watch_unsent">动作未发送</string>

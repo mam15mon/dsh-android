@@ -19,6 +19,7 @@ import io.github.mam15mon.dsh.core.designsystem.BtnVariant
 import io.github.mam15mon.dsh.core.designsystem.DButton
 import io.github.mam15mon.dsh.core.designsystem.Dsh
 import io.github.mam15mon.dsh.core.designsystem.DshType
+import io.github.mam15mon.dsh.core.designsystem.Fmt
 import io.github.mam15mon.dsh.core.session.BatchStop
 import io.github.mam15mon.dsh.core.session.RunHold
 import io.github.mam15mon.dsh.core.session.ScreenProgress
@@ -33,8 +34,11 @@ internal fun WaitKind.label() = when (this) {
 }
 
 internal fun ScreenProgress.summary(context: Context): String = buildList {
-    if (completed != null) add(if (total != null) context.getString(R.string.watch_progress, completed, total)
+    if (completed != null) add(if (remaining != null) context.getString(R.string.watch_progress, completed, total, percent, remaining)
         else context.getString(R.string.watch_completed, completed))
+    displayId?.let { add(context.getString(if (it == 0) R.string.watch_bound_main else R.string.watch_bound_agent, it)) }
+    if (focusChanged) add(context.getString(R.string.watch_focus_changed))
+    lastSuccessAt?.let { add(context.getString(R.string.watch_last_success, Fmt.clock(it).substringBefore('.'))) }
     sent?.let { add(context.getString(if (it) R.string.watch_sent else R.string.watch_unsent)) }
     if (sent != null || achieved != null) add(context.getString(when (achieved) {
         true -> R.string.watch_achieved

@@ -111,11 +111,19 @@ class ScreenStateTest {
     @Test fun waitTimeoutFailsAndGoneDoesNotMatchMissingScreen() = runBlocking {
         val req = request("""{"text":"Buy","gone":true,"timeoutMs":500}""", "screen_wait")
         assertNull(req.matches(Frame(0, null, emptyList(), emptyList()), Recognition()))
-        val timeout = state.observe(req, info, { frame }, { Recognition() })
+        var queries = 0
+        suspend fun tasks(): List<TaskRow> {
+            queries++
+            return listOf(TaskRow(10, 7, "app", "app.Cart", true, true))
+        }
+        val timeout = state.observe(req, info, { frame }, { Recognition() }, ::tasks)
+        assertEquals(0, queries)
         assertFalse(timeout.ok)
         assertEquals("wait_timeout", timeout.errorCode)
         assertEquals(false, timeout.meta().bool("expected_result"))
-        val met = state.observe(request("""{"text":"Quantity","package":"app"}""", "screen_wait"), info, { frame }, { Recognition() })
+        val met = state.observe(request("""{"text":"Quantity","package":"app"}""", "screen_wait"), info, { frame }, { Recognition() }, ::tasks)
+        assertEquals(1, queries)
+        assertEquals("app.Cart", met.meta().str("activity"))
         assertEquals(true, met.meta().bool("expected_result"))
         assertEquals(false, met.meta().bool("action_sent"))
     }

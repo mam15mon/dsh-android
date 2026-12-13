@@ -11,7 +11,11 @@
     <string name="watch_cancel_pending">Отмена локальных вызовов. Ждём завершения хода.</string>
     <string name="watch_waiting">Ожидание %1$s</string>
     <string name="watch_batch">Пакет прерван. Проверьте ход работы.</string>
-    <string name="watch_progress">Выполнено %1$d из %2$d</string>
+    <string name="watch_progress">Выполнено %1$d из %2$d (%3$d%%) · Осталось %4$d</string>
+    <string name="watch_bound_main">Основной экран №%1$d</string>
+    <string name="watch_bound_agent">Фоновый экран №%1$d</string>
+    <string name="watch_focus_changed">Фокус изменился</string>
+    <string name="watch_last_success">Последний успех %1$s</string>
     <string name="watch_completed">Выполнено шагов · %1$d</string>
     <string name="watch_sent">Действие отправлено</string>
     <string name="watch_unsent">Действие не отправлено</string>
