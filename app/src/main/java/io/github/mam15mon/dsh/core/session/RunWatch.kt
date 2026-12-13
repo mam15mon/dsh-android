@@ -1,5 +1,7 @@
 package io.github.mam15mon.dsh.core.session
 
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -109,6 +111,9 @@ data class ScreenProgress(
         }
     }
 }
+
+internal suspend fun StateFlow<SessionLive>.awaitRun(): Boolean =
+    !first { it.watch.hold?.resumable != true }.blocked
 
 /** The SDK cannot certify what took effect across a disconnect. Never restart a turn with tool activity. */
 internal val SessionLive.needsReview: Boolean

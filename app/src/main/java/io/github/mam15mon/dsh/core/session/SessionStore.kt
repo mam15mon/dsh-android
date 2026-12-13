@@ -1138,7 +1138,7 @@ class SessionStore @Inject constructor(
 
     /** A paused call waits in its original coroutine. A lost callback must never be replayed. */
     private suspend fun mayProceed(owner: String): Boolean =
-        !flowOf(owner).first { it.watch.hold?.resumable != true }.blocked
+        flowOf(owner).awaitRun()
 
     fun pauseRun(owner: String) = scope.launch {
         changeWatch(owner) { s ->

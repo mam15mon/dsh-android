@@ -554,6 +554,7 @@ fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
     LaunchedEffect(live.sessionId) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val start = lastTurn?.takeIf { it.status == TurnStatus.Running }?.let { it.user?.time ?: it.startTime } ?: live.runStartedAt ?: now
     val wait = live.waiting
+    val tick = now
     val phase = RunPhase.of(lastTurn)
     var working = false
     val text = when {
@@ -587,9 +588,9 @@ fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
             } else Text(text, Modifier.weight(1f, fill = false), style = DshType.xxs12, color = if (live.startingEngine) c.labelPrimary else c.amber)
             val elapsed = when {
                 wait != null -> stringResource(R.string.watch_waiting, Fmt.duration(context, wait.elapsed(android.os.SystemClock.elapsedRealtime())))
-                working && phase is RunPhase.Tool && now >= phase.tool.startTime ->
-                    stringResource(R.string.watch_tool_time, Fmt.duration(context, now - phase.tool.startTime))
-                now >= start -> stringResource(R.string.run_elapsed, Fmt.duration(context, now - start))
+                working && phase is RunPhase.Tool && tick >= phase.tool.startTime ->
+                    stringResource(R.string.watch_tool_time, Fmt.duration(context, tick - phase.tool.startTime))
+                tick >= start -> stringResource(R.string.run_elapsed, Fmt.duration(context, tick - start))
                 else -> null
             }
             if (elapsed != null) Text(elapsed, style = DshType.xxs12, color = c.labelSecondary, maxLines = 1)
