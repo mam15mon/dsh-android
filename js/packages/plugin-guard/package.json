@@ -12,6 +12,7 @@
     "./experience": "./experience.js",
     "./continuation": "./continuation.js",
     "./session-model": "./session-model.js",
+    "./engine-models": "./engine-models.js",
     "./session-fork": "./session-fork.js",
     "./translate": "./translate.js",
     "./package.json": "./package.json"
@@ -22,6 +23,7 @@
     "experience.js",
     "continuation.js",
     "session-model.js",
+    "engine-models.js",
     "session-fork.js",
     "translate.js",
     "package.json"

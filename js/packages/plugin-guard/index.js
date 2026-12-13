@@ -29,6 +29,7 @@ import { format } from 'node:util'
 import { checkCommand, isReadOnlyCommand, refusalText } from './hardline.js'
 import { setupExperience } from './experience.js'
 import { setupContinuation } from './continuation.js'
+import { listEngineModels } from './engine-models.js'
 import { setupSessionModel } from './session-model.js'
 import { setupSessionFork } from './session-fork.js'
 
@@ -391,6 +392,8 @@ export function apply(ctx, config = {}) {
     }],
     // ── 7. reasoning levels per model route (the composer's 推理强度; #46) ──────
     ['android/models/reasoning', params => reasoningLevels(ctx.get('llm'), params?.models)],
+    // ── 7b. the engine's model directory (the app's picker; plugins register their own) ──
+    ['android/models/list', () => listEngineModels(ctx, message => log(ctx, 'warn', message))],
     ['android/command-policy/check', async params => {
       if (typeof params?.command !== 'string' || params.command.trim() === '') throw new TypeError('A command is required')
       const policy = await readCommandPolicy()

@@ -1,0 +1,22 @@
+--- a/@deepseek-ai/dsh-tool-bash/lib/index.js
++++ b/@deepseek-ai/dsh-tool-bash/lib/index.js
+@@ -679,6 +679,8 @@
+ 			},
+ 			async execute(args, exec) {
+ 				const standingPolicy = resolveSandboxPolicy(exec);
++				// DSH-Android (js patch 32): workspace-write cannot widen a full-access session.
++				if (process.platform === "android" && standingPolicy?.mode === "danger-full-access" && args.sandbox_permissions === "workspace-write") args = { ...args, sandbox_permissions: void 0, justification: void 0 };
+ 				validateBashArgs(args, standingPolicy?.mode);
+ 				const approvedMode = args.sandbox_permissions !== void 0 && args.justification !== void 0 ? await approveBashEscalation(args.sandbox_permissions, args.justification, exec, standingPolicy) : void 0;
+ 				const policy = approvedMode === void 0 ? standingPolicy : {
+--- a/@deepseek-ai/dsh-tool-fs/lib/index.js
++++ b/@deepseek-ai/dsh-tool-fs/lib/index.js
+@@ -1960,6 +1960,8 @@
+ 	*/
+ 	async resolvePolicy(toolName, args, exec) {
+ 		const standingPolicy = this.policy?.resolve({ ...exec.agent ? { session: exec.agent.session } : {} });
++		// DSH-Android (js patch 32): workspace-write cannot widen a full-access session.
++		if (process.platform === "android" && standingPolicy?.mode === "danger-full-access" && args.sandbox_permissions === "workspace-write") return standingPolicy;
+ 		if (args.sandbox_permissions !== void 0 && args.sandbox_permissions === standingPolicy?.mode) return standingPolicy;
+ 		const justification = args.sandbox_permissions === void 0 && args.justification?.trim() === "" ? void 0 : args.justification;
+ 		validateEscalationArgs(args.sandbox_permissions, justification);
