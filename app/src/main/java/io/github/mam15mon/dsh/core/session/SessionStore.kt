@@ -334,6 +334,14 @@ class SessionStore @Inject constructor(
     /** Third-party plugins' "/" commands (#100), as the engine last reported them. */
     val pluginCommands: StateFlow<List<PluginCommand>> by lazy { extensions.get().store.commands }
     val commandLoad get() = extensions.get().store.commandLoad
+    private val pluginQueries = PluginQueries()
+
+    fun clearPluginCommands() {
+        extensions.get().store.replaceCommands(emptyList())
+        states.values.forEach { flow ->
+            flow.update { if (it.hostId == null && it.activeCommandIds.isNotEmpty()) it.copy(activeCommandIds = emptySet()) else it }
+        }
+    }
 
     /** The "/" list opened: ask a running engine again (never started just for this). */
     fun refreshPluginCommands() {
@@ -349,11 +357,13 @@ class SessionStore @Inject constructor(
     private suspend fun command(sessionId: String, line: String, images: List<Pair<String, String>>) {
         val now = System.currentTimeMillis()
         val live = flowOf(sessionId).value
+        if (live.hostId != null) return
+        val request = PluginQuery(line)
         val existing = dao.get(sessionId)
         if (existing == null) {
             val model = live.model ?: SessionModels.default(settings.current())
             val workspace = SessionWorkspaces.initial(live.workspace, io.github.mam15mon.dsh.nativeextra.NativeRoot.selected(context), io.github.mam15mon.dsh.nativeextra.NativeRoot.enabled(context))
-            dao.upsert(SessionEntity(sessionId, line.lineSequence().first().take(40), now, now, preset = live.preset.id, modeId = live.modeId,
+            dao.upsert(SessionEntity(sessionId, request.label, now, now, preset = live.preset.id, modeId = live.modeId,
                 modelProvider = model.provider, modelId = model.model, modelEffort = model.effort, workspace = workspace))
             mutate(sessionId) { it.copy(exists = true, model = model, workspace = workspace) }
         }
@@ -376,27 +386,21 @@ class SessionStore @Inject constructor(
             sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
             sendModel(sdk, sessionId, engine.sessionRoute(model))
             applyWorkspace(sdk, sessionId)
-            if (flowOf(sessionId).value.blocked) return restoreDraft(sessionId, line)
-            sdk.request("session/query", buildJsonObject {
-                put("sessionId", sessionId)
-                putJsonArray("contentBlocks") {
-                    addJsonObject { put("type", "text"); put("text", line) }
-                    images.forEach { (mime, data) -> addJsonObject { put("type", "image"); put("mimeType", mime); put("data", data) } }
-                }
-            })
+            pluginQueries.send(sessionId, request) {
+                if (flowOf(sessionId).value.blocked) return@send restoreDraft(sessionId, line)
+                sdk.request("session/query", request.params(sessionId, images))
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            android.util.Log.w(TAG, "command in $sessionId failed: ${e.message}")
+            android.util.Log.w(TAG, "command in $sessionId failed: ${e.javaClass.simpleName}")
             // A handler that threw is already logged by the engine (its command/done); anything earlier is ours to show.
-            val logged = flowOf(sessionId).value.events.drop(live.events.size).any {
-                it.type == "command/run" && it.data.s("name") == PluginCommand.nameOf(line)
-            }
-            if (!logged) appendLocal(sessionId, "app/command", buildJsonObject {
-                put("line", line)
-                put("error", e.message ?: e.javaClass.simpleName)
-            })
+            if (!request.started.isCompleted || request.started.await() == null) appendLocal(sessionId, "app/command", request.failure())
         } finally {
+            // No done record after the ordered RPC reply means an unknown outcome, never a spinning history row.
+            if (request.started.isCompleted) request.started.await()?.let { id ->
+                flowOf(sessionId).update { if (id in it.activeCommandIds) it.copy(activeCommandIds = it.activeCommandIds - id) else it }
+            }
             if (!hasRunning(null)) engine.scheduleIdleShutdown()
         }
     }
@@ -1084,7 +1088,7 @@ class SessionStore @Inject constructor(
     suspend fun onNotification(method: String, params: JsonObject, gen: Int, source: SdkEngine = engine) {
         if (method.startsWith("android.ext.")) {
             // Boot notifications can arrive before initialize publishes the new generation.
-            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation)) return
+            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation || gen == engine.generation && gen <= engine.retiredGeneration)) return
             extensions.get().onNotification(method, params)
             return
         }
@@ -1113,15 +1117,26 @@ class SessionStore @Inject constructor(
                 val time = event.l("time") ?: System.currentTimeMillis()
                 if (type in UNLOGGED) return
                 // A replace names engine seqs: kept in log seqs, like the events it covers (LogSeqs).
-                val op = event["surfaceOp"].let { o -> if (o is JsonObject && seq != engineSeq) Surface.shifted(o, seq - engineSeq) else o }
-                val data = slim(type, event.o("data") ?: JsonObject(emptyMap())).let { d ->
+                val op = event["surfaceOp"].let { o -> if (o is JsonObject) Surface.mapped(o, flowOf(sessionId).value.events) else o }
+                val data = slim(type, event.o("data") ?: JsonObject(emptyMap())).let { raw ->
+                    val d = if (seq == engineSeq) raw else JsonObject(raw + (Surface.ENGINE_SEQ to JsonPrimitive(engineSeq)))
                     // Keep a non-append surfaceOp (the pruner's `replace` of an old tool result): it is not a new result.
                     if (op == null || (op is JsonPrimitive && op.contentOrNull == "append")) d else JsonObject(d + (SURFACE_OP_KEY to op))
                 }
                 if (dao.get(sessionId) != null) dao.insertEvent(EventEntity(sessionId, seq, type, data.toString(), time))
                 else if (source.androidExtensions) noteBackgroundSession(sessionId)
                 val logged = LoggedEvent(seq, type, time, data)
-                mutate(sessionId) { s -> if (s.events.any { it.seq == seq }) s else s.copy(events = s.events + logged).withLogged(logged) }
+                mutate(sessionId) { s ->
+                    if (s.events.any { it.seq == seq }) s else {
+                        val next = s.copy(events = s.events + logged)
+                        if (type == "command/run" && (!source.androidExtensions || gen <= source.retiredGeneration)) next else next.withLogged(logged)
+                    }
+                }
+                if (type == "command/run" && source.androidExtensions && gen == engine.generation) {
+                    val name = data.s("name")
+                    val id = data.s("commandId")
+                    if (name != null && id != null) pluginQueries.started(sessionId, name, id)
+                }
                 if (source.androidExtensions && type == "tool/result" && gen > source.retiredGeneration) {
                     logged.batchFailure(flowOf(sessionId).value.events)?.let { holdBatch(sessionId, it) }
                 }

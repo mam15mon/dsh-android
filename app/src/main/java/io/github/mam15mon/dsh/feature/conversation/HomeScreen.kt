@@ -320,7 +320,7 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         live.approval != null && !live.blocked -> ApprovalCard(live.approval) { vm.approve(live.approval, it) }
         live.question != null -> QuestionCard(live.question, paused = live.blocked, onSubmit = { vm.answer(live.question, it) }, onSkip = { vm.skipQuestion(live.question) })
         else -> Composer(
-            composer, live.running, live.preset, vm::setPreset, model.choice, settings.providers,
+            composer, live.running && live.hostId == null, live.preset, vm::setPreset, model.choice, settings.providers,
             engineProviders = engineProviders, onRefreshModels = vm::refreshEngineModels, modelLoad = modelLoad,
             effort = model.effort, onModel = vm::setModel, onEffort = vm::setEffort, contextTokens = conv.contextTokens,
             onSend = { voice.cancel(); send() },

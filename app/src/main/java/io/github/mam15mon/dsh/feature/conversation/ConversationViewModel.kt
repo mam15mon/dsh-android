@@ -32,6 +32,7 @@ import io.github.mam15mon.dsh.core.session.TakeoverAnswer
 import io.github.mam15mon.dsh.core.session.Trajectory
 import io.github.mam15mon.dsh.core.session.TurnError
 import io.github.mam15mon.dsh.core.session.UsageMeter
+import io.github.mam15mon.dsh.core.session.pendingStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,11 +132,11 @@ open class ConversationController(
     /** Trajectory record to scroll to and inspect (set by a tool row's 查看 pill). */
     val focusRecord = MutableStateFlow<String?>(null)
 
-    val trajectory: StateFlow<Trajectory?> = combine(view, live.distinctUntilChangedBy { Triple(it.sessionId, it.events.size, it.running) }) { v, l -> v to l }
+    val trajectory: StateFlow<Trajectory?> = combine(view, live.distinctUntilChangedBy { Triple(it.sessionId, it.events.size, it.pendingStatus) }) { v, l -> v to l }
         .conflate()
         .flatMapLatest { (v, l) ->
             if (v != SessionView.Trajectory) flowOf<Trajectory?>(null)
-            else flow<Trajectory?> { emit(Projector.trajectory(l.events, store.childEvents(l.sessionId), l.running)) }
+            else flow<Trajectory?> { emit(Projector.trajectory(l.events, store.childEvents(l.sessionId), l.running, l.pendingStatus)) }
         }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)

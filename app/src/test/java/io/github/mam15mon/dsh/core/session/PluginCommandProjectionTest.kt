@@ -3,7 +3,6 @@ package io.github.mam15mon.dsh.core.session
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.extensions.PluginCommand
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -83,11 +82,31 @@ class PluginCommandProjectionTest {
         assertEquals(listOf("first", "second"), kept.turns.map { it.user?.text })
     }
 
-    @Test fun `a marker's seqs follow the log's offset`() {
-        val op = Surface.shifted(RpcJson.parseToJsonElement("""{"op":"replace","startSeq":3,"endSeq":9}""") as JsonObject, 20)
-        assertEquals(JsonPrimitive(23L), op["startSeq"])
-        assertEquals(JsonPrimitive(29L), op["endSeq"])
-        assertEquals(JsonPrimitive("replace"), op["op"])
+    @Test fun `rewind of the first exchange preserves later turns tools and todos`() {
+        val later = turn(5, 2, "keep").dropLast(1) +
+            ev(9, "tool/call", """{"callId":"later","name":"read","arguments":"{}"}""") +
+            ev(10, "todo/write", """{"todos":[{"content":"keep","status":"pending"}]}""") +
+            ev(11, "turn/end", """{"turn":2,"reason":{"kind":"completed"}}""")
+        val marker = ev(12, "user/message", """{"content":[],"$SURFACE_OP_KEY":{"op":"replace","startSeq":2,"endSeq":3}}""")
+        val c = Projector.conversation(turn(0, 1, "remove") + later + marker, false)
+        assertEquals("keep", c.turns.single().user?.text)
+        assertEquals("read", c.tool("later")?.name)
+        assertEquals("keep", c.todos?.single()?.content)
+    }
+
+    @Test fun `a marker maps each endpoint to its own generation even after a reload`() {
+        val log = turn(0, 1, "old") + turn(5, 2, "crashed") +
+            ev(12, "user/message", """{"${Surface.ENGINE_SEQ}":9}""") +
+            ev(13, "assistant/message", """{"${Surface.ENGINE_SEQ}":10}""")
+        val reloaded = log.map { ev(it.seq, it.type, it.data.toString()) }
+        fun mapped(start: Long, end: Long) = Surface.mapped(
+            RpcJson.parseToJsonElement("""{"op":"replace","startSeq":$start,"endSeq":$end}""") as JsonObject, reloaded)
+        assertEquals(2L, mapped(2, 3).l("startSeq"))
+        assertEquals(3L, mapped(2, 3).l("endSeq"))
+        assertEquals(2L, mapped(2, 10).l("startSeq"))
+        assertEquals(13L, mapped(2, 10).l("endSeq"))
+        assertEquals(12L, mapped(9, 10).l("startSeq"))
+        assertNull(mapped(10, 12).l("endSeq"))
     }
 
     @Test fun `interleaved commands preserve model progress and only explicit success counts`() {
@@ -98,6 +117,46 @@ class PluginCommandProjectionTest {
         assertEquals(listOf(CommandState.Unknown, CommandState.Done), conv.turns.mapNotNull { it.command?.state })
         assertEquals(7000L, conv.turns[1].endTime)
         assertEquals(6000L, conv.turns[2].endTime)
+    }
+
+    @Test fun `a matched command is command only and phone records never copy its arguments`() {
+        val q = PluginQuery("/private  secret")
+        val params = q.params("s", listOf("image/png" to "img"))
+        assertEquals(true, params.b("commandOnly"))
+        assertEquals("s", params.s("sessionId"))
+        assertEquals("/private  secret", (params.a("contentBlocks")!![0] as JsonObject).s("text"))
+        assertEquals("img", (params.a("contentBlocks")!![1] as JsonObject).s("data"))
+        assertEquals("/private", q.label)
+        assertEquals("""{"line":"/private"}""", q.failure().toString())
+        val run = ev(0, "command/run", """{"name":"private","commandId":"c"}""")
+        val failed = LoggedEvent(-1, "app/command", 2L, q.failure())
+        val turns = Projector.conversation(listOf(run, done(1, "c", "success", "ok"), failed), false).turns
+        assertEquals(listOf("/private", "/private"), turns.map { it.user?.text })
+    }
+
+    @Test fun `live command ids survive out of order completion and do not restart from history`() {
+        val first = run(1, "a", "echo", "")
+        val second = run(2, "b", "echo", "")
+        val live = SessionLive("s").withLogged(first).withLogged(second)
+        assertEquals(setOf("a", "b"), live.activeCommandIds)
+        assertEquals(setOf("a"), live.withLogged(done(3, "b", "success", "ok")).activeCommandIds)
+        assertEquals(emptySet<String>(), SessionLive("s", events = listOf(first, second)).activeCommandIds)
+    }
+
+    @Test fun `commands never take over retry and continue targets`() {
+        val base = turn(0, 1, "work").dropLast(1) + run(4, "c", "echo", "") + done(5, "c", "success", "ok")
+        val failed = Projector.conversation(base + ev(6, "turn/end", """{"turn":1,"reason":{"kind":"error","error":{"message":"fail"}}}"""), false)
+        assertEquals("fail", failed.lastModelTurn?.error?.message)
+        val capped = base + ev(6, "turn/end", """{"turn":1,"reason":{"kind":"max-tokens"}}""")
+        assertEquals(EndReason.MaxTokens, Projector.conversation(capped, false).lastModelTurn?.endReason)
+        val continued = capped + ev(-1, "app/notice", """{"kind":"$USER_CONTINUE"}""") +
+            ev(7, "turn/start", """{"turn":2}""") +
+            ev(8, "user/message", """{"source":{"kind":"user"},"content":[{"type":"text","text":"${APP_PROMPT_PREFIX}continue"}]}""")
+        val c = Projector.conversation(continued, true)
+        assertEquals(2, c.turns.size)
+        assertEquals("work", c.lastModelTurn?.user?.text)
+        assertEquals(TurnStatus.Running, c.lastModelTurn?.status)
+        assertEquals(CommandState.Done, c.turns.last().command?.state)
     }
 
     @Test fun `command names as dsh parses them`() {

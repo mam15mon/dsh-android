@@ -87,6 +87,17 @@ class ExtensionsStoreTest {
         assertEquals(listOf("new-command"), s.commands.value.map { it.name })
     }
 
+    @Test fun `a late list cannot restore commands from a retired engine`() = runBlocking {
+        val s = store()
+        engine.on(ExtMethods.COMMANDS, """{"commands":[{"name":"old"}]}""")
+        engine.hold(ExtMethods.COMMANDS)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { s.refreshCommands() }
+        s.replaceCommands(emptyList())
+        engine.release(ExtMethods.COMMANDS)
+        assertEquals(emptyList<PluginCommand>(), pending.await())
+        assertTrue(s.commands.value.isEmpty())
+    }
+
     @Test fun `an engine without plugin support is reported, not crashed on`() = runBlocking {
         val s = store()
         assertNull(s.refresh())

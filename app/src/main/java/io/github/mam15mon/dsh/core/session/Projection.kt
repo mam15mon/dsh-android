@@ -93,18 +93,22 @@ object Surface {
             if (from < 0 || to < from || to >= m) return@forEachIndexed
             // The turn the first removed message opened goes with it (its start and the inbox entry before it).
             while (from > 0 && events[from - 1].type in TURN_OPENERS) from--
-            for (i in from until m) {
-                // Commands after the range ran later (the rewind itself): they stay.
-                if (i > to && events[i].type in COMMAND_RECORDS) continue
-                out += i
-            }
+            for (i in from..to) out += i
+            // Remove a matching turn closer, never events from the next turn.
+            if (events[from].type in TURN_OPENERS && events.getOrNull(to + 1)?.type == "turn/end") out += to + 1
         }
         return out
     }
 
-    /** [op] with its seqs moved by [offset] (an engine generation logged after an offset, LogSeqs). */
-    fun shifted(op: JsonObject, offset: Long): JsonObject = JsonObject(op.mapValues { (k, v) ->
-        if ((k == "startSeq" || k == "endSeq") && v is JsonPrimitive) v.longOrNull?.let { JsonPrimitive(it + offset) } ?: v else v
+    // Persist the original seq only when LogSeqs had to move an event. A replacement may span
+    // generations, and after a restart a reused engine seq belongs to its most recent occurrence.
+    const val ENGINE_SEQ = "_engineSeq"
+
+    fun mapped(op: JsonObject, events: List<LoggedEvent>): JsonObject = JsonObject(op.mapValues { (k, v) ->
+        if (k != "startSeq" && k != "endSeq") return@mapValues v
+        val raw = (v as? JsonPrimitive)?.longOrNull ?: return@mapValues v
+        val target = events.lastOrNull { it.seq >= 0 && (it.data.l(ENGINE_SEQ) ?: it.seq) == raw }
+        target?.let { JsonPrimitive(it.seq) } ?: kotlinx.serialization.json.JsonNull
     })
 
     private val TURN_OPENERS = setOf("turn/start", "agent/inbox/spliced")
@@ -204,7 +208,7 @@ enum class EndReason {
 
 // ---- conversation projection --------------------------------------------------------------------
 
-enum class ToolState { Running, Done, Error, Rejected, Stopped }
+enum class ToolState { Running, Done, Unverified, Error, Rejected, Stopped }
 
 sealed interface Block {
     val key: String
@@ -306,12 +310,17 @@ data class Conversation(
     fun tool(callId: String): Block.Tool? = turns.asSequence().flatMap { it.blocks }.filterIsInstance<Block.Tool>().firstOrNull { it.callId == callId }
 }
 
-private fun LoggedEvent.failedTool(name: String?): Boolean {
-    val msg = data.o("message") ?: return false
-    if (msg.b("isError") == true || data.o("error") != null) return true
-    if (name == null || !name.startsWith("screen_")) return false
-    val screen = ScreenProgress.parse(name, textOf(msg["content"]))
-    return screen?.stop != null || screen?.achieved == false
+private fun toolStatus(name: String?, screen: ScreenProgress?, error: Boolean): RecordStatus = when {
+    error || screen?.stop != null || screen?.achieved == false -> RecordStatus.Failed
+    name in ScreenProgress.actions && screen?.achieved != true -> RecordStatus.Unverified
+    else -> RecordStatus.Ok
+}
+
+private fun LoggedEvent.toolStatus(name: String?): RecordStatus {
+    val msg = data.o("message")
+    val failed = msg?.b("isError") == true || data.o("error") != null
+    val screen = if (name?.startsWith("screen_") == true) ScreenProgress.parse(name, textOf(msg?.get("content")), failed) else null
+    return toolStatus(name, screen, failed)
 }
 
 object Projector {
@@ -333,7 +342,8 @@ object Projector {
         var context = 0L
         var total = Usage()
         var cwd: String? = null
-        fun open(): TurnB? = turns.lastOrNull()?.takeIf { it.end == null && it.blocks.singleOrNull() !is Block.Command }
+        fun lastModelTurn() = turns.lastOrNull { it.blocks.singleOrNull() !is Block.Command }
+        fun open(): TurnB? = lastModelTurn()?.takeIf { it.end == null }
         var interrupted = false
         fun close(t: TurnB, time: Long, status: TurnStatus) {
             t.end = time; t.status = status
@@ -393,7 +403,7 @@ object Projector {
                     interrupted = false
                     val into = resumeInto
                     resumeInto = null
-                    if (into != null && turns.lastOrNull() === into) { resume(into, d.i("turn")); continue }
+                    if (into != null && lastModelTurn() === into) { resume(into, d.i("turn")); continue }
                     open()?.let { close(it, e.time, TurnStatus.Stopped) }
                     // Todo state is session-level in dsh (last write wins), so it carries across turns.
                     turns += TurnB("t${e.seq}", d.i("turn"), e.time)
@@ -415,7 +425,7 @@ object Projector {
                         if (prev != null && t != null && t !== prev && t.user == null && t.blocks.isEmpty() && turns.lastOrNull() === t) {
                             turns.removeAt(turns.lastIndex)
                             resume(prev, t.number)
-                        } else if (prev != null && turns.lastOrNull() === prev) resumeInto = prev
+                        } else if (prev != null && lastModelTurn() === prev) resumeInto = prev
                         continue
                     }
                     val msg = UserMsg(e.seq, e.time, textOf(content), countOf(content, "image"), countOf(content, "file"), d.s("id"),
@@ -460,9 +470,9 @@ object Projector {
                         val screen = ScreenProgress.parse(b.name, text.ifBlank { err?.s("reason").orEmpty() }, isError)
                         b.copy(
                             screen = screen,
-                            state = when {
-                                rejected -> ToolState.Rejected
-                                isError || screen?.stop != null || screen?.achieved == false -> ToolState.Error
+                            state = if (rejected) ToolState.Rejected else when (toolStatus(b.name, screen, isError)) {
+                                RecordStatus.Unverified -> ToolState.Unverified
+                                RecordStatus.Failed -> ToolState.Error
                                 else -> ToolState.Done
                             },
                             result = text,
@@ -522,9 +532,9 @@ object Projector {
                 "app/notice" -> {
                     // The failure it follows is not final: the turn stays open until the continuation (or a stop).
                     val kind = d.s("kind")
-                    if (kind == NETWORK_WAIT) turns.lastOrNull()?.takeIf { it.status == TurnStatus.Failed && it.blocks.singleOrNull() !is Block.Command }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null }
+                    if (kind == NETWORK_WAIT) lastModelTurn()?.takeIf { it.status == TurnStatus.Failed }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null }
                     // 继续 on an end card: the continuation is the rest of the same task.
-                    if (kind == USER_CONTINUE) turns.lastOrNull()?.takeIf { it.end != null && it.blocks.singleOrNull() !is Block.Command }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null; it.outcome = null }
+                    if (kind == USER_CONTINUE) lastModelTurn()?.takeIf { it.end != null }?.let { it.end = null; it.status = TurnStatus.Running; it.error = null; it.outcome = null }
                     val t = current(e.time, e.seq)
                     t.blocks += Block.Notice("n${e.seq}", d.s("text") ?: "", kind)
                     if (kind in CONTINUATION_NOTICES) awaiting = t
@@ -538,7 +548,8 @@ object Projector {
 
     // ---- trajectory projection (port of dsh ui-trajectory, phone subset) -----------------------
 
-    fun trajectory(events: List<LoggedEvent>, children: List<List<LoggedEvent>>, running: Boolean): Trajectory {
+    fun trajectory(events: List<LoggedEvent>, children: List<List<LoggedEvent>>, running: Boolean,
+                   pending: RecordStatus = if (running) RecordStatus.Pending else RecordStatus.Interrupted): Trajectory {
         val turns = mutableListOf<TrajTurnB>()
         val between = TrajTurnB(null, 0)
         fun cur(): TrajTurnB = turns.lastOrNull()?.takeIf { it.end == null } ?: between
@@ -547,10 +558,15 @@ object Projector {
         val toolTurn = HashMap<String, TrajTurnB>()
         var lastTime = events.firstOrNull()?.time ?: 0L
         var cumulative = Usage()
+        var interrupted = false
         for (e in events) {
             val d = e.data
             when (e.type) {
-                "turn/start" -> turns += TrajTurnB(d.i("turn"), e.time)
+                "turn/start" -> {
+                    interrupted = false
+                    turns += TrajTurnB(d.i("turn"), e.time)
+                }
+                "app/stopped" -> interrupted = true
                 "turn/end" -> cur().let { t ->
                     if (t !== between && t.number != null && d.i("turn") != null && d.i("turn") != t.number) return@let
                     if (t !== between) t.end = e.time
@@ -591,8 +607,7 @@ object Projector {
                     val t = toolTurn[callId] ?: continue
                     val idx = toolIndex[callId] ?: continue
                     if (t.records[idx].end != null) continue
-                    val failed = e.failedTool(t.records[idx].toolName)
-                    t.records[idx] = t.records[idx].copy(end = e.time, status = if (failed) RecordStatus.Failed else RecordStatus.Ok,
+                    t.records[idx] = t.records[idx].copy(end = e.time, status = e.toolStatus(t.records[idx].toolName),
                         output = textOf(msg["content"]).ifBlank { d.o("error")?.s("reason") ?: "" }, resultRaw = d)
                 }
                 "compaction/start" -> cur().records += TrajRecord("m${d.s("compactionId") ?: e.seq}", RecordKind.Compaction, e.seq, "", e.time, null, null,
@@ -606,8 +621,11 @@ object Projector {
                         else r.copy(end = e.time, status = if (d.s("error") != null) RecordStatus.Failed else RecordStatus.Ok)
                     } }
                 }
-                "app/error" -> cur().records += TrajRecord("e${e.seq}", RecordKind.Error, e.seq, d.s("message") ?: "", e.time, e.time, null,
-                    RecordStatus.Failed, null, null, d.s("message"), null, d)
+                "app/error" -> {
+                    interrupted = true
+                    cur().records += TrajRecord("e${e.seq}", RecordKind.Error, e.seq, d.s("message") ?: "", e.time, e.time, null,
+                        RecordStatus.Failed, null, null, d.s("message"), null, d)
+                }
             }
             lastTime = e.time
         }
@@ -621,12 +639,14 @@ object Projector {
                     val callId = d.s("callId") ?: continue
                     childCalls[callId] = TrajRecord("s$callId", RecordKind.Subtool, e.seq, d.s("name") ?: "?", e.time, null, null, RecordStatus.Pending,
                         callId, d.s("arguments"), null, null, d, toolName = d.s("name"))
+                } else if (e.type == "turn/end" || e.type == "app/stopped" || e.type == "app/error" || e.type == "turn/start") {
+                    childCalls.replaceAll { _, r -> if (r.status == RecordStatus.Pending) r.copy(status = RecordStatus.Interrupted) else r }
                 } else if (e.type == "tool/result" && !e.isReplacement()) {
                     val msg = d.o("message") ?: continue
                     val id = msg.s("toolCallId") ?: continue
                     val call = childCalls[id]?.takeIf { it.end == null } ?: continue
                     childCalls[id] = call.copy(end = e.time, output = textOf(msg["content"]),
-                        status = if (e.failedTool(call.toolName)) RecordStatus.Failed else RecordStatus.Ok, resultRaw = d)
+                        status = e.toolStatus(call.toolName), resultRaw = d)
                 }
             }
             childCalls.values.forEach { r ->
@@ -634,13 +654,18 @@ object Projector {
                 t.records += r
             }
         }
+        val current = allTurns.last().takeIf { it.end == null && !interrupted }
         val built = allTurns.filter { it.records.isNotEmpty() }.map { t ->
+            val status = if (t === current) pending else RecordStatus.Interrupted
+            if (status != RecordStatus.Pending) t.records.replaceAll { r ->
+                if (r.status == RecordStatus.Pending) r.copy(status = status) else r
+            }
             val recs = t.records.sortedWith(compareBy({ it.start }, { it.seq }))
             TrajTurn(if (t.number == null) "between" else "turn${t.number}_${t.start}", t.number, recs, t.start,
-                t.end ?: recs.maxOfOrNull { it.end ?: it.start }, recs.mapNotNull { it.usage }.fold(Usage()) { a, b -> a + b })
+                t.end, recs.mapNotNull { it.usage }.fold(Usage()) { a, b -> a + b })
         }.sortedBy { it.start }
         val start = events.firstOrNull()?.time ?: 0L
-        val end = if (running) System.currentTimeMillis() else (events.lastOrNull()?.time ?: start)
+        val end = if (running && pending == RecordStatus.Pending && current != null) System.currentTimeMillis() else (events.lastOrNull()?.time ?: start)
         return Trajectory(built, start, end, cumulative)
     }
 
@@ -651,7 +676,17 @@ object Projector {
 }
 
 enum class RecordKind { User, Context, Assistant, Tool, Subtool, Compaction, Error }
-enum class RecordStatus { Ok, Failed, Pending }
+enum class RecordStatus { Ok, Failed, Unverified, Pending, Waiting, Paused, Interrupted }
+
+/** Only a live call in an executing turn may animate. Missing results have no end time. */
+internal val SessionLive.pendingStatus: RecordStatus
+    get() = when {
+        watch.hold?.resumable == true -> RecordStatus.Paused
+        blocked || reconnecting -> RecordStatus.Interrupted
+        hasPendingRequest || waitingForUnlock || waitingForNetwork || startingEngine -> RecordStatus.Waiting
+        running -> RecordStatus.Pending
+        else -> RecordStatus.Interrupted
+    }
 
 data class TrajRecord(
     val id: String,

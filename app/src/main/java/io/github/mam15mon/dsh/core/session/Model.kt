@@ -117,6 +117,8 @@ data class SessionLive(
     /** Remote mode (#51): the host whose dsh runs this conversation (row value, or the workspace of a new one); null = this phone. */
     val hostId: String? = null,
     val watch: RunWatch = RunWatch(),
+    /** Live engine notifications only. Never inferred from history or the model turn's status. */
+    val activeCommandIds: Set<String> = emptySet(),
 ) {
     val waiting: UserWait? get() = watch.waits[takeover?.requestKey ?: permission?.requestKey ?: approval?.requestKey ?: question?.requestKey]
     val blocked get() = watch.hold != null
@@ -169,6 +171,10 @@ data class SessionLive(
 
     /** [e] was just logged: a steer it carries is now part of the conversation (no second bubble). */
     fun withLogged(e: LoggedEvent): SessionLive {
+        if (e.type == "command/run" || e.type == "command/done") {
+            val id = e.data.s("commandId") ?: return this
+            return copy(activeCommandIds = if (e.type == "command/run") activeCommandIds + id else activeCommandIds - id)
+        }
         if (e.type != "user/message" || steers.isEmpty()) return this
         val id = e.data.s("id") ?: return this
         return if (steers.none { it.messageId == id }) this else copy(steers = steers.filterNot { it.messageId == id })

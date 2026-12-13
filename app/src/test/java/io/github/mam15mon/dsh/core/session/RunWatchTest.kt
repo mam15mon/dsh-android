@@ -178,6 +178,29 @@ class RunWatchTest {
         }
     })
 
+    private fun screenCall(name: String) = call.copy(data = buildJsonObject { put("callId", "c"); put("name", name) })
+    private fun screenResult(text: String) = result().copy(data = buildJsonObject {
+        putJsonObject("message") { put("toolCallId", "c"); put("content", text) }
+    })
+
+    @Test fun sentIsNotSuccessForTheConversationOrEitherTrajectory() {
+        for ((expected, tool, status) in listOf(
+            Triple("null", ToolState.Unverified, RecordStatus.Unverified),
+            Triple("false", ToolState.Error, RecordStatus.Failed),
+            Triple("true", ToolState.Done, RecordStatus.Ok),
+        )) {
+            val events = listOf(screenCall("screen_tap"), screenResult("""{"action_sent":true,"ui_changed":true,"expected_result":$expected}"""))
+            val projected = Projector.conversation(events, true).tool("c")!!
+            assertEquals(tool, projected.state)
+            assertEquals(true, projected.screen?.sent)
+            val records = Projector.trajectory(events, listOf(events), true).records
+            assertEquals(listOf(status, status), records.map { it.status })
+            assertTrue(records.all { it.duration == 350L })
+        }
+        val read = listOf(screenCall("screen_read"), screenResult("""{"nodes":[]}"""))
+        assertEquals(ToolState.Done, Projector.conversation(read, false).tool("c")!!.state)
+    }
+
     @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
         assertNull(result(true).batchFailure(listOf(call)))
         assertNull(result().batchFailure(emptyList()))
@@ -199,6 +222,29 @@ class RunWatchTest {
         assertEquals(TurnStatus.Stopped, Projector.conversation(events, false).turns.single().status)
         assertNull(result().copy(seq = 5).batchFailure(events))
         assertEquals(TurnStatus.Stopped, Projector.conversation(listOf(call, completed), false).turns.single().status)
+    }
+
+    @Test fun trajectoryOnlyAnimatesLiveCallsAndDoesNotInventEndTimes() {
+        val live = SessionLive("a", running = true)
+        for ((state, expected) in listOf(
+            live to RecordStatus.Pending,
+            live.copy(waitingForUnlock = true) to RecordStatus.Waiting,
+            live.copy(waitingForNetwork = true) to RecordStatus.Waiting,
+            live.copy(watch = RunWatch(hold = RunHold.Manual)) to RecordStatus.Paused,
+            live.copy(watch = RunWatch(hold = RunHold.Timeout)) to RecordStatus.Paused,
+            live.copy(watch = RunWatch(hold = RunHold.Disconnected)) to RecordStatus.Interrupted,
+            live.copy(watch = RunWatch(hold = RunHold.Cancelling)) to RecordStatus.Interrupted,
+            live.idle() to RecordStatus.Interrupted,
+        )) {
+            val records = Projector.trajectory(listOf(call), listOf(listOf(call)), state.running, state.pendingStatus).records
+            assertEquals(listOf(expected, expected), records.map { it.status })
+            assertTrue(records.all { it.end == null && it.duration == null })
+        }
+        val stop = LoggedEvent(3, "app/stopped", 900, JsonObject(emptyMap()))
+        val next = LoggedEvent(4, "turn/start", 950, buildJsonObject { put("turn", 2) })
+        assertEquals(RecordStatus.Interrupted, Projector.trajectory(listOf(call, stop), emptyList(), true).records.single().status)
+        assertEquals(RecordStatus.Interrupted, Projector.trajectory(listOf(call, stop, next), emptyList(), true).records.single().status)
+        assertEquals(RecordStatus.Interrupted, Projector.trajectory(emptyList(), listOf(listOf(call, stop)), true).records.single().status)
     }
 
     @Test fun interruptedToolHasNoInventedEndAndCannotAutoContinue() {
