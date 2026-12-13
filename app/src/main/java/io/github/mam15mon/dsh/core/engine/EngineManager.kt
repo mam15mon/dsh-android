@@ -167,6 +167,7 @@ class EngineManager @Inject constructor(
     private val _route = MutableStateFlow<EngineRoute?>(null)
     /** Route of the running engine (null while stopped). A settings change that differs waits until no run is active. */
     val route: StateFlow<EngineRoute?> = _route.asStateFlow()
+    private var appRoutes = emptySet<String>()
     private val _catalog = MutableStateFlow(EngineCatalog.Empty)
     val catalogFlow: StateFlow<EngineCatalog> = _catalog.asStateFlow()
     private val _modelLoad = MutableStateFlow(DirectoryLoad.Idle)
@@ -350,7 +351,7 @@ class EngineManager @Inject constructor(
      */
     private suspend fun refreshCatalog(peer: JsonRpcPeer) {
         if (sdk !== peer || _modelLoad.getAndUpdate { DirectoryLoad.Loading } == DirectoryLoad.Loading) return
-        val catalog = runCatching { withTimeout(30_000) { EngineCatalog.parse(peer.request("android/models/list")) } }
+        val catalog = runCatching { withTimeout(30_000) { EngineCatalog.parse(peer.request("android/models/list"))?.withoutAppRoutes(appRoutes) } }
             .onFailure { Log.w(TAG, "android/models/list unavailable", it) }.getOrNull()
         if (sdk !== peer) return
         _modelLoad.value = if (catalog == null) DirectoryLoad.Failed else DirectoryLoad.Idle
@@ -421,6 +422,7 @@ class EngineManager @Inject constructor(
                 initialize(peer, EngineRoute(deepSeekRoute(hasKey), io.github.mam15mon.dsh.core.provider.DEFAULT_DEEPSEEK_MODEL, st.effort.id))
             }
             activeFingerprint = fingerprint
+            appRoutes = st.providers.mapTo(mutableSetOf()) { it.id }
             sdk = peer; bridge = bridgePeer
             generation = gen
             capabilities.get().attach(bridgePeer)
