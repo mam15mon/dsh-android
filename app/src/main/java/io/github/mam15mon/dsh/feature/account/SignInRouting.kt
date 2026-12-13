@@ -4,7 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import java.util.Base64
 
-/** What the Platform WebView does with a main-frame navigation (or a popup's first one). */
+/** What the Platform WebView does with a navigation, in any frame (a popup's first one included). */
 internal enum class WebNav {
     /** Load it in this WebView. */
     Load,
@@ -35,17 +35,49 @@ internal object SignInRouting {
     /** The engine's completion link `dsh-android://account/login?result=…` (the scheme is case-insensitive). */
     fun isCallback(uri: Uri?): Boolean = uri != null && uri.scheme?.lowercase() == APP_SCHEME && uri.host?.lowercase() == APP_HOST
 
-    fun route(uri: Uri): WebNav = when (uri.scheme?.lowercase()) {
-        "http", "https", "about", "data", "blob", "javascript" -> WebNav.Load
-        APP_SCHEME -> if (isCallback(uri)) WebNav.Returned else WebNav.Drop
-        "intent" -> if (isCallbackIntent(uri.toString())) WebNav.Returned else WebNav.IntentUrl
-        else -> WebNav.Outside
+    fun route(uri: Uri, signIn: Boolean, mainFrame: Boolean): WebNav {
+        val intent = uri.scheme.equals("intent", ignoreCase = true)
+        val target = if (intent) parseIntent(uri.toString())?.data ?: return WebNav.Drop else uri
+        return when (target.scheme?.lowercase()) {
+            "http", "https", "about", "data", "blob", "javascript" -> if (intent) WebNav.Drop else WebNav.Load
+            null, "file", "content", "android.resource", "intent" -> WebNav.Drop
+            APP_SCHEME -> if (signIn && mainFrame && isCallback(target)) WebNav.Returned else WebNav.Drop
+            else -> if (intent) WebNav.IntentUrl else WebNav.Outside
+        }
     }
 
-    /** `intent://account/login?…#Intent;scheme=dsh-android;package=…;end` (what the engine's completion page opens). */
-    fun isCallbackIntent(url: String): Boolean {
-        val intent = runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return false
-        return isCallback(intent.data) || intent.scheme?.lowercase() == APP_SCHEME
+    private fun parseIntent(url: String): Intent? =
+        runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull()
+            ?.takeUnless { it.scheme.equals("intent", ignoreCase = true) }
+
+    /** Rebuild browsable VIEW links without page-supplied actions, components, selectors, flags or extras. */
+    fun externalIntent(uri: Uri): Intent? {
+        val parsed = when (route(uri, signIn = false, mainFrame = false)) {
+            WebNav.Outside -> null
+            WebNav.IntentUrl -> parseIntent(uri.toString()) ?: return null
+            else -> return null
+        }
+        return Intent(Intent.ACTION_VIEW, parsed?.data ?: uri)
+            .setPackage(parsed?.`package`)
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun webUrl(url: String?): String? {
+        val uri = url?.let(Uri::parse) ?: return null
+        if (uri.host.isNullOrBlank()) return null
+        return when (uri.scheme?.lowercase()) {
+            "http", "https" -> uri.normalizeScheme().toString()
+            else -> null
+        }
+    }
+
+    /** Only a top-level intent may navigate its own WebView. Store links require a separate confirmation. */
+    fun intentFallback(url: String, mainFrame: Boolean): String? {
+        if (!mainFrame) return null
+        val intent = parseIntent(url) ?: return null
+        webUrl(intent.getStringExtra("browser_fallback_url"))?.let { return it }
+        return intent.`package`?.takeIf { it.matches(Regex("[a-zA-Z0-9_.]+")) }?.let { "market://details?id=$it" }
     }
 
     /**

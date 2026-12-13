@@ -54,6 +54,12 @@ import javax.inject.Singleton
 
 enum class DirectoryLoad { Idle, Loading, Failed }
 
+/** Both session recovery and keep-alive must read settings after the same exit import. */
+internal suspend fun settingsAfterExit(exitImport: Job?, read: suspend () -> io.github.mam15mon.dsh.core.data.Settings): io.github.mam15mon.dsh.core.data.Settings {
+    exitImport?.join()
+    return read()
+}
+
 sealed interface EngineState {
     data object Stopped : EngineState
     data object Starting : EngineState
@@ -147,7 +153,15 @@ class EngineManager @Inject constructor(
         if (running) shutdownLocked()
         if (!wanted) io.github.mam15mon.dsh.nativeextra.RootConnection.disconnect()
         rootIdentity = wanted; pendingRoot = null
-        if (running) startLocked(settings.current(), secrets.read() != null)
+        if (running) startLocked(settingsAfterExit(exitImport, settings::current), secrets.read() != null)
+    }
+
+    @Volatile private var exitImport: Job? = null
+    private fun scheduleExitImport() {
+        exitImport = scope.launch {
+            delay(2_000) // let the system record the exit reason
+            collectExits()
+        }
     }
 
     @Volatile private var startingJob: Job? = null
@@ -178,6 +192,7 @@ class EngineManager @Inject constructor(
     @Volatile private var startedTz: String = TimeZone.getDefault().id
     /** DSH_ANDROID_LOCALE the running process got (approval texts, account pages, extension labels follow the app language). */
     @Volatile private var startedLocale: String = Locale.getDefault().toLanguageTag()
+    @Volatile private var startedNodeOptions = ""
     /** Whether an SDK session was opened in this generation (then a route change needs a restart). */
     @Volatile private var sessionsOpened = false
     private var death: CompletableDeferred<Unit>? = null
@@ -266,12 +281,13 @@ class EngineManager @Inject constructor(
      * the credential / failed-route checks apply to that route, not to the default.
      */
     suspend fun sdk(route: EngineRoute?): JsonRpcPeer = mutex.withLock {
-        val st = settings.current()
+        val st = settingsAfterExit(exitImport, settings::current)
         val hasKey = secrets.read() != null
         val peer = sdk?.takeIf { _state.value == EngineState.Ready }?.let { peer ->
             val want = wantedRoute(st, hasKey)
             when {
                 sessions.get().hasEngineRuns() -> peer
+                st.engineExtraNodeOptions != startedNodeOptions -> { Log.i(TAG, "Node options changed: restarting engine"); shutdownLocked(); null }
                 // The device time zone changed since start: a new process picks it up (when idle, like a route change).
                 TimeZone.getDefault().id != startedTz -> { Log.i(TAG, "time zone changed: restarting engine"); shutdownLocked(); null }
                 // The app language changed (设置 → 语言, or the system's per-app language): same, when idle.
@@ -301,7 +317,7 @@ class EngineManager @Inject constructor(
 
     /** A ready peer for control traffic (account login, profile); never restarts a running engine. */
     suspend fun control(): JsonRpcPeer = mutex.withLock {
-        sdk?.takeIf { _state.value == EngineState.Ready } ?: startLocked(settings.current(), secrets.read() != null)
+        sdk?.takeIf { _state.value == EngineState.Ready } ?: startLocked(settingsAfterExit(exitImport, settings::current), secrets.read() != null)
     }
 
     /** SessionStore is about to open (create/resume) an SDK session in the current generation. */
@@ -381,7 +397,7 @@ class EngineManager @Inject constructor(
             val tBound = System.currentTimeMillis()
             val fingerprint = profileFingerprint(st, hasKey)
             withContext(Dispatchers.IO) { writeProfilePatch(profilePatch(st, hasKey)) }
-            val handles = withContext(Dispatchers.IO) { service.start(environment(secrets.read(), providerKeys(st))) }
+            val handles = withContext(Dispatchers.IO) { service.start(environment(secrets.read(), providerKeys(st), st.engineExtraNodeOptions)) }
             val sdkIn = ParcelFileDescriptor.AutoCloseOutputStream(handles.pfd("sdk_in"))
             val sdkOut = ParcelFileDescriptor.AutoCloseInputStream(handles.pfd("sdk_out"))
             val bridgeFd = handles.pfd("bridge")
@@ -441,6 +457,7 @@ class EngineManager @Inject constructor(
             Log.e(TAG, "engine start failed", e)
             if (e is EngineBackgroundStartException) { teardown(gen); throw e }
             restarts.recordFailure()
+            scheduleExitImport() // Node may die before the SDK channel opens.
             val detail = engineLogTail()
             teardown(gen)
             killEngineProcess()
@@ -564,6 +581,7 @@ class EngineManager @Inject constructor(
             peer = sdk ?: return
             if (gen != generation || gen == expectedExit) return
             Log.w(TAG, "engine gen $gen channel closed")
+            scheduleExitImport()
             teardown(gen)
             retryInMs = restarts.recordFailure()
         }
@@ -573,9 +591,19 @@ class EngineManager @Inject constructor(
             withTimeoutOrNull(2_000) { peer.closed.await() }
             sessions.get().onEngineLost(gen, retryInMs)
             // 引擎常驻: come back after the same backoff even when no conversation was running.
-            if (retryInMs != null) scope.launch { delay(retryInMs); keepAlive() }
-            delay(2_000) // let the system record the exit reason
-            EngineDiagnostics.collectExitInfo(context)
+            if (retryInMs != null) { delay(retryInMs); keepAlive() }
+        }
+    }
+
+    /** Startup, engine loss and Doctor all count the same persisted exit times (#66). */
+    suspend fun collectExits() = withContext(Dispatchers.IO) {
+        EngineDiagnostics.collectExitInfo(context)
+        val st = settings.current()
+        if (st.engineCompat != null || st.engineCompatOn) return@withContext
+        val now = System.currentTimeMillis()
+        if (EngineDiagnostics.repeatedNativeCrashes(context, now)) {
+            Log.w(TAG, "Repeated native engine crashes: enabling compatibility mode")
+            settings.setEngineCompatAuto(now)
         }
     }
 
@@ -643,7 +671,9 @@ class EngineManager @Inject constructor(
         check(tmp.renameTo(f)) { "could not write ${f.path}" }
     }
 
-    private fun environment(apiKey: String?, providerKeys: Map<String, String>) = Bundle().apply {
+    private fun environment(apiKey: String?, providerKeys: Map<String, String>, extraNodeOptions: String) = Bundle().apply {
+        startedNodeOptions = extraNodeOptions
+        if (extraNodeOptions.isNotBlank()) putString(EngineRuntimeEnv.EXTRA_OPTIONS_ENV, extraNodeOptions)
         startedTz = TimeZone.getDefault().id
         startedLocale = Locale.getDefault().toLanguageTag()
         val files = context.filesDir

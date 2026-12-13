@@ -1,0 +1,9 @@
+<resources>
+    <string name="web_open_in_browser">Открыть в браузере</string>
+    <string name="web_app_unavailable">Не удалось открыть приложение для этой ссылки — возможно, оно не установлено. Можно открыть страницу в браузере: значок глобуса справа вверху.</string>
+    <string name="web_app_unavailable_short">Не удалось открыть приложение для этой ссылки — возможно, оно не установлено.</string>
+    <string name="web_browser_unavailable">Нет доступного браузера.</string>
+    <string name="web_confirm_external">Страница запрашивает открытие приложения (%1$s). Проверь и подтверди оплату в самом приложении.</string>
+    <string name="web_confirm_store">Приложение недоступно. Открыть %1$s в магазине приложений?</string>
+    <string name="web_invalid_link">Ссылка отсутствует или недействительна</string>
+</resources>

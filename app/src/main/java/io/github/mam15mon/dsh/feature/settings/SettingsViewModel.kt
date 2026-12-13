@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.mam15mon.dsh.core.engine.EngineRuntimeEnv
 import io.github.mam15mon.dsh.core.data.BusySend
 import io.github.mam15mon.dsh.core.data.Effort
 import io.github.mam15mon.dsh.core.data.SecretStore
@@ -231,6 +232,8 @@ class SettingsViewModel @Inject constructor(
     }
     fun setBallStatus(on: Boolean) = viewModelScope.launch { repo.setBallStatus(on) }
     fun setLimits(daily: Long, session: Long) = viewModelScope.launch { repo.setLimits(daily, session) }
+    fun setEngineNodeOptions(raw: String) = viewModelScope.launch { repo.setEngineNodeOptions(EngineRuntimeEnv.parseExtraNodeOptions(raw).joinToString(" ")) }
+    fun setEngineCompat(on: Boolean) = viewModelScope.launch { repo.setEngineCompat(on) }
     fun toggleNotificationApp(pkg: String) = viewModelScope.launch {
         val cur = settings.value.notificationBlocked
         repo.setNotificationBlocked(if (pkg in cur) cur - pkg else cur + pkg)

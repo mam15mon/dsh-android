@@ -1,0 +1,9 @@
+<resources>
+    <string name="set_engine_options">Engine launch options (advanced)</string>
+    <string name="set_engine_options_desc">Extra Node startup flags, space-separated, e.g. --max-old-space-size=1024. An invalid flag can keep the engine from starting; saved flags apply when the idle engine restarts.</string>
+    <string name="set_engine_options_none">None</string>
+    <string name="set_engine_options_refused">Not accepted: %1$s (flags that load code, open a debugger port, make Node do something other than run the engine, or turn off WebAssembly)</string>
+    <string name="engine_compat">Compatibility mode (no JS JIT)</string>
+    <string name="engine_compat_desc">Turn on if the engine keeps crashing on this device (SIGSEGV): JavaScript is interpreted instead of compiled to machine code, more stable but slower; networking and image attachments keep working. Applies when the idle engine restarts.\nIf Android cannot record Root engine crashes, turn this on manually.</string>
+    <string name="engine_compat_auto">Turned on automatically %1$s after repeated engine crashes; once you turn it off it stays off.</string>
+</resources>

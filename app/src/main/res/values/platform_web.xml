@@ -1,0 +1,9 @@
+<resources>
+    <string name="web_open_in_browser">在浏览器中打开</string>
+    <string name="web_app_unavailable">无法打开对应的应用，可能未安装。也可以点右上角的地球图标，在浏览器中打开本页。</string>
+    <string name="web_app_unavailable_short">无法打开对应的应用，可能未安装。</string>
+    <string name="web_browser_unavailable">没有可用的浏览器。</string>
+    <string name="web_confirm_external">此网页请求打开外部应用（%1$s）。如涉及付款，请在对应应用中核对并确认。</string>
+    <string name="web_confirm_store">未安装对应应用。要打开应用商店查看 %1$s 吗？</string>
+    <string name="web_invalid_link">链接为空或无效</string>
+</resources>
