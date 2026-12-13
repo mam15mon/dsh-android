@@ -1,0 +1,204 @@
+package io.github.mam15mon.dsh.core.capability
+
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.*
+
+/** Parsed before dispatch. A malformed expectation must never turn into an unconditional write. */
+internal class ScreenRequest(val name: String, val args: JsonObject) {
+    val read = name == "screen_read"
+    val wait = name == "screen_wait"
+    val mode = args.str("return_mode") ?: if (read) "full" else "diff"
+    val system = args.bool("include_system_ui") ?: read
+    val limit = args.int("max_nodes")?.coerceIn(1, 1500) ?: if (read) Int.MAX_VALUE else 20
+    private val expect = args["expect"] as? JsonObject
+    private val text = args.optStr("text")
+    private val pkg = args.optStr("package")
+
+    init {
+        if (mode !in (if (read) listOf("full", "tree") else listOf("diff", "full")))
+            throw InvalidArgsException("Invalid return_mode")
+        if ("expect" in args && (expect.isNullOrEmpty() || expect.any { (key, value) ->
+                val p = value as? JsonPrimitive
+                when (key) {
+                    "text", "resource_id" -> p?.isString != true || p.content.isBlank()
+                    "editable" -> p == null || p.isString || p.booleanOrNull == null
+                    else -> true
+                }
+            })) throw InvalidArgsException("Invalid expect: use text, editable and/or resource_id")
+        if (wait && text == null && pkg == null && expect == null) throw InvalidArgsException("Give text, package or expect")
+        ScreenOcr.region(args)
+    }
+
+    fun visible(frame: Frame) = frame.elements.indices.filter { system || !frame.elements[it].system }
+
+    fun matches(frame: Frame, ocr: Recognition): Boolean? {
+        if (frame.packageName == null && frame.elements.isEmpty() && ocr.lines.isEmpty()) return null
+        val elements = visible(frame).map { frame.elements[it] }
+        if (wait) {
+            if (pkg != null && frame.packageName != pkg) return false
+            if (text != null) {
+                val found = elements.any { it.containsText(text) } || ocr.lines.any { it.text.contains(text, true) }
+                if (!found && (ocr.error != null || elements.isEmpty() && ocr.lines.isEmpty())) return null
+                if (found == (args.bool("gone") == true)) return false
+            }
+        }
+        val e = expect ?: return if (wait) true else null
+        val id = e.str("resource_id")?.substringAfter(":id/")
+        val editable = e.bool("editable")
+        val label = e.str("text")
+        if (elements.any { !it.sensitive && (id == null || it.resId == id) &&
+                (editable == null || it.editable == editable) && (label == null || it.containsText(label)) }) return true
+        if (label != null && id == null && editable == null) {
+            if (ocr.lines.any { it.text.contains(label, true) }) return true
+            if (ocr.error != null) return null
+        }
+        return false
+    }
+}
+
+internal data class ScreenInfo(val display: Int, val width: Int?, val height: Int?) {
+    fun metadata(f: Frame?) = buildJsonObject {
+        put("screen", if (display == 0) "main" else "agent")
+        put("display_id", display)
+        put("package", f?.packageName)
+        put("activity", JsonNull)
+        put("width", width)
+        put("height", height)
+        put("focused", f?.focused)
+        put("page_version", f?.pageVersion)
+    }
+
+    fun action(f: Frame?, sent: Boolean?, changed: Boolean?, expected: Boolean?, before: Frame? = null) = buildJsonObject {
+        put("action_sent", sent)
+        put("ui_changed", changed)
+        put("expected_result", expected)
+        put("retry_recommended", false)
+        put("focus_changed", if (before != null && f != null) before.focused != f.focused else null)
+        metadata(f).forEach { (k, v) -> put(k, v) }
+    }
+}
+
+/** Per conversation and display. Only published reads advance the diff and OCR reference. */
+internal class ScreenState {
+    private var shown: Frame? = null
+    private var labels = emptyMap<String, OcrLine>()
+    private var nextText = 1
+    private var seenAt = 0L
+
+    fun freshLine(frame: Frame, id: String?, text: String?, fresh: List<OcrLine>): OcrLine {
+        val old = id?.let {
+            if (shown?.sameLayout(frame) != true || System.nanoTime() - seenAt > StableIds.TTL * 1_000_000)
+                throw InvalidArgsException("Stale OCR page; call screen_read")
+            labels[it] ?: throw InvalidArgsException("Unknown OCR node; call screen_read")
+        }
+        val query = old?.text ?: text ?: throw InvalidArgsException("Missing text")
+        val exact = fresh.filter { it.text == query }
+        val candidates = if (old == null && exact.isEmpty()) fresh.filter { it.text.contains(query, true) } else exact
+        return candidates.singleOrNull()?.takeIf {
+            old == null || kotlin.math.hypot((it.x - old.x).toDouble(), (it.y - old.y).toDouble()) <= 48
+        } ?: throw InvalidArgsException("Text missing, moved or ambiguous; call screen_read")
+    }
+
+    suspend fun observe(
+        request: ScreenRequest, info: ScreenInfo, read: suspend () -> Frame, recognize: suspend (Frame) -> Recognition,
+    ): ToolResult {
+        val timeout = (request.args.int("timeoutMs") ?: 10_000).coerceIn(500, 30_000)
+        val end = System.nanoTime() + timeout * 1_000_000L
+        while (true) {
+            val f = read()
+            val ocr = recognize(f)
+            if (!request.wait) return result(request, info, f, ocr)
+            val remaining = (end - System.nanoTime()) / 1_000_000
+            if (remaining >= 0 && request.matches(f, ocr) == true)
+                return result(request, info, f, ocr, done = "Condition met")
+            if (remaining <= 0)
+                return ToolResult.error("wait_timeout", "${info.action(f, false, null, false)}\nTimed out waiting for screen condition")
+            delay(minOf(250L, remaining))
+        }
+    }
+
+    fun result(
+        request: ScreenRequest, info: ScreenInfo, frame: Frame, ocr: Recognition,
+        before: Frame? = null, done: String = "", stable: Boolean = true,
+    ): ToolResult {
+        val old = shown
+        val previous = labels.values.toList()
+        val lines = ocr.lines.take(request.limit)
+        val unchanged = old?.sameLayout(frame) == true && previous == lines
+        val changed = when {
+            before == null || !stable || frame.packageName == null && frame.elements.isEmpty() -> null
+            !before.sameLayout(frame) -> true
+            frame.readableCount >= ScreenOcr.SPARSE -> false
+            old?.sameLayout(before) == true && previous.isNotEmpty() && lines.isNotEmpty() -> previous != lines
+            else -> null
+        }
+        labels = lines.associateBy { "t${nextText++}" }
+        shown = frame
+        seenAt = System.nanoTime()
+        val visible = request.visible(frame)
+        val text = if (request.mode == "tree") buildJsonObject {
+            info.metadata(frame).forEach { (k, v) -> put(k, v) }
+            put("truncated", visible.size > request.limit || ocr.lines.size > lines.size)
+            putJsonArray("nodes") {
+                visible.take(request.limit).forEach { i ->
+                    val e = frame.elements[i]
+                    addJsonObject {
+                        put("node", frame.ids[i])
+                        put("text", e.text.takeUnless { e.sensitive })
+                        put("description", e.desc.takeUnless { e.sensitive })
+                        put("resource_id", e.resId)
+                        put("editable", e.editable)
+                        put("bounds", e.bounds?.let { JsonArray(it.map(::JsonPrimitive)) } ?: JsonNull)
+                    }
+                }
+            }
+            putJsonArray("ocr") {
+                labels.forEach { (id, l) -> addJsonObject {
+                    put("node", id); put("text", l.text); put("x", l.x); put("y", l.y)
+                } }
+            }
+            ocr.error?.let { put("ocr_error", it) }
+        }.toString() else buildString {
+            if (request.read) {
+                appendLine("App: ${frame.packageName} · read #${frame.seq} · ${info.metadata(frame)}")
+            } else {
+                val expected = if (stable) request.matches(frame, ocr) else null
+                appendLine(info.action(frame, !request.wait, changed, expected, before))
+                appendLine(done)
+                if (!stable) appendLine("Screen still moving; read again before acting.")
+                if (changed == false) appendLine("Effect: nothing changed on screen.")
+                LimitNotice.find(before, frame)?.takeIf { before != null }?.let {
+                    appendLine("Effect: the app says \"$it\". Stop repeating this action.")
+                }
+            }
+            val base = before ?: old
+            val diff = if (request.mode == "diff" && base != null) ScreenDiff.of(base, frame, request.system) else null
+            val rows = if (diff == null || base == null) visible.map { i ->
+                val e = frame.elements[i]
+                "  ".repeat(minOf(e.depth, 12)) + e.line(frame.ids[i])
+            } else buildList {
+                diff.added.forEach { add("+ " + frame.elements[it].line(frame.ids[it])) }
+                diff.changed.forEach { add("~ " + frame.elements[it].line(frame.ids[it])) }
+                diff.removed.forEach { add("- " + base.elements[it].line(base.ids[it])) }
+                if (request.args.bool("include_unchanged") == true) {
+                    val edits = (diff.added + diff.changed).toSet()
+                    visible.filterNot { it in edits }.forEach { add(frame.elements[it].line(frame.ids[it])) }
+                }
+            }
+            if (rows.isEmpty()) appendLine(if (visible.isEmpty()) "(no readable elements)" else "(no node changes)")
+            val body = rows.take(request.limit).joinToString("\n")
+            val cap = if (request.read) 12_000 else 6_000
+            appendLine(body.take(cap))
+            if (rows.size > request.limit || body.length > cap) appendLine("(truncated; use screen_read)")
+            ocr.error?.let { appendLine(it) }
+            labels.forEach { (id, l) -> appendLine("[$id] \"${l.text}\" @${l.x},${l.y}") }
+        }.trimEnd()
+        val outcome = when {
+            request.read -> if (unchanged) ActionOutcome.ReadUnchanged else ActionOutcome.ReadChanged
+            changed == true -> ActionOutcome.Effective
+            changed == false -> ActionOutcome.NoEffect
+            else -> null
+        }
+        return ToolResult.text(text).withOutcome(outcome, frame.fingerprint)
+    }
+}
