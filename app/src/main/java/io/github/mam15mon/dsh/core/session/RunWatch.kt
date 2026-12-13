@@ -25,12 +25,19 @@ data class UserWait(val kind: WaitKind, val since: Long) {
     }
 }
 
+/** An approved write is in flight until its own receipt. Only a fresh read can clear an unknown result. */
+data class WriteCheck(val callId: String? = null, val batch: Boolean = false, val displayId: Int? = null, val resultTime: Long = 0)
+
 data class RunWatch(
     val waits: Map<String, UserWait> = emptyMap(),
     val hold: RunHold? = null,
     val blockedOn: WaitKind? = null,
     val batch: ScreenProgress? = null,
+    val write: WriteCheck? = null,
 ) {
+    fun permitsWrite(callId: String?): Boolean =
+        write == null || (write.batch && callId != null && callId == write.callId)
+
     fun paused(key: String, since: Long, now: Long): RunWatch {
         val wait = waits[key] ?: return this
         if (hold != null || wait.since != since || wait.elapsed(now) < UserWait.TIMEOUT) return this
@@ -38,13 +45,17 @@ data class RunWatch(
     }
 
     fun resumed(now: Long): RunWatch = if (hold?.resumable != true) this else
-        RunWatch(waits.mapValues { (_, wait) -> wait.copy(since = now) })
+        copy(waits = waits.mapValues { (_, wait) -> wait.copy(since = now) }, hold = null, blockedOn = null)
 
     /** Persist no answer, prompt, arguments, page text or raw error. The log already has the tool events. */
     fun checkpoint(): JsonObject = buildJsonObject {
         hold?.let { put("hold", it.name) }
         (blockedOn ?: waits.values.firstOrNull()?.kind)?.let { put("waiting", it.name) }
         waits.keys.firstOrNull()?.let { put("request", it) }
+        write?.let {
+            put("verifyWrite", true)
+            it.displayId?.let { id -> put("display", id) }
+        }
         batch?.let { progress ->
             progress.completed?.let { put("completed", it) }
             progress.total?.let { put("total", it) }
@@ -70,7 +81,7 @@ data class RunWatch(
                 hold == RunHold.Disconnected -> RunWatch(hold = hold, blockedOn = kind)
                 kind != null || hold != null -> RunWatch(hold = RunHold.Expired, blockedOn = kind)
                 else -> RunWatch()
-            }
+            }.copy(write = if (d.b("verifyWrite") == true) WriteCheck(displayId = d.i("display")) else null)
         }
     }
 }
@@ -86,6 +97,7 @@ data class ScreenProgress(
     val achieved: Boolean? = null,
     val app: String? = null,
     val page: String? = null,
+    val displayId: Int? = null,
 ) {
     companion object {
         internal val actions = setOf("screen_tap", "screen_type", "screen_set_wheel", "screen_swipe", "screen_scroll", "screen_key")
@@ -123,18 +135,18 @@ data class ScreenProgress(
             val last = if (name in batches) d?.a("steps")?.lastOrNull() as? JsonObject else d
             return ScreenProgress(done?.takeUnless { invalidCounts }, total, stop,
                 last?.b("action_sent"), last?.b("expected_result"),
-                d?.s("package")?.takeIf(component::matches), d?.s("activity")?.takeIf(component::matches))
+                d?.s("package")?.takeIf(component::matches), d?.s("activity")?.takeIf(component::matches), d?.i("display_id"))
         }
     }
 }
 
 /** Bridge checks never wait or restart a call. A dismissed interruption still belongs to the old turn. */
 internal val SessionLive.localRunAllowed: Boolean
-    get() = hostId == null && !blocked && !waitingForNetwork && !startingEngine && !reviewOnly
+    get() = hostId == null && !blocked && !waitingForNetwork && !startingEngine && !interruptedTurn
 
 internal fun SessionLive.blockedByBatch(failure: ScreenProgress): SessionLive {
     if (hostId != null || failure.stop == null || (blocked && watch.hold?.resumable != true)) return this
-    return copy(watch = watch.copy(hold = RunHold.Batch, batch = failure))
+    return copy(watch = watch.copy(hold = RunHold.Batch, batch = failure, write = null))
 }
 
 internal suspend fun StateFlow<SessionLive>.awaitRun(started: Long? = value.runStartedAt): Boolean {
@@ -144,9 +156,11 @@ internal suspend fun StateFlow<SessionLive>.awaitRun(started: Long? = value.runS
 
 /** The SDK cannot certify what took effect across a disconnect. Never restart a turn with tool activity. */
 internal val SessionLive.needsReview: Boolean
-    get() = blocked || hasPendingRequest || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any { it.type == "tool/call" }
+    get() = blocked || hasPendingRequest || watch.write != null || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any { it.type == "tool/call" }
 
-val SessionLive.reviewOnly: Boolean
+val SessionLive.reviewOnly: Boolean get() = watch.write != null || interruptedTurn
+
+private val SessionLive.interruptedTurn: Boolean
     get() = watch.hold?.resumable == false || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any {
         it.type == RunWatch.EVENT && it.data.s("hold") in listOf("Batch", "Disconnected", "Expired", "Cancelling")
     }
@@ -154,7 +168,24 @@ val SessionLive.reviewOnly: Boolean
 val SessionLive.reconnecting: Boolean
     get() = startingEngine && events.lastOrNull { it.type != RunWatch.EVENT && it.type !in Surface.COMMAND_RECORDS }?.data?.s("kind") == ENGINE_RECOVERING
 
-internal fun LoggedEvent.batchFailure(events: List<LoggedEvent>): ScreenProgress? {
+internal data class ScreenReceipt(val name: String, val id: String, val start: Long, val end: Long,
+                                  val progress: ScreenProgress?, val failed: Boolean) {
+    fun update(watch: RunWatch): RunWatch {
+        val write = watch.write
+        if (name == "screen_read") {
+            if (write == null || write.callId != null || failed || start < write.resultTime || progress?.displayId == null ||
+                (write.displayId != null && write.displayId != progress.displayId)) return watch
+            return watch.copy(write = null)
+        }
+        if (write != null && write.callId != id) return watch
+        if (name in ScreenProgress.batches) return watch.copy(write = null)
+        if (name !in ScreenProgress.actions) return watch
+        val certain = progress?.sent == false || (!failed && progress?.achieved == true)
+        return watch.copy(write = if (certain) null else WriteCheck(displayId = progress?.displayId, resultTime = end))
+    }
+}
+
+internal fun LoggedEvent.screenReceipt(events: List<LoggedEvent>): ScreenReceipt? {
     if (type != "tool/result" || isReplacement()) return null
     val msg = data.o("message") ?: return null
     val id = msg.s("toolCallId") ?: return null
@@ -164,8 +195,17 @@ internal fun LoggedEvent.batchFailure(events: List<LoggedEvent>): ScreenProgress
                 (e.type == "tool/result" && e.seq != seq && !e.isReplacement() && e.data.o("message")?.s("toolCallId") == id)
         }?.takeIf { it.type == "tool/call" } ?: return null
     val name = call.data.s("name") ?: return null
-    if (!name.startsWith("screen_")) return null
-    return ScreenProgress.parse(name, textOf(msg["content"]).ifBlank { data.o("error")?.s("reason").orEmpty() },
-        msg.b("isError") == true || data.o("error") != null)
-        ?.takeIf { it.stop != null }
+    if (name !in ScreenProgress.actions && name !in ScreenProgress.batches && name != "screen_read") return null
+    val text = textOf(msg["content"]).ifBlank { data.o("error")?.s("reason").orEmpty() }
+    val failed = msg.b("isError") == true || data.o("error") != null
+    val progress = if (name == "screen_read") {
+        // Full reads prefix their metadata with the app and read number. Tree reads start with JSON.
+        val line = text.substringBefore('\n')
+        val meta = parseArgs(line.substring(line.indexOf('{').takeIf { it >= 0 } ?: return null)) ?: return null
+        val visible = if (line.startsWith('{')) !meta.a("nodes").isNullOrEmpty() || !meta.a("ocr").isNullOrEmpty()
+            else meta.s("package") != null && text.substringAfter('\n', "").isNotBlank()
+        if (!visible) return null
+        ScreenProgress(displayId = meta.i("display_id"))
+    } else ScreenProgress.parse(name, text, failed)
+    return ScreenReceipt(name, id, call.time, time, progress, failed)
 }

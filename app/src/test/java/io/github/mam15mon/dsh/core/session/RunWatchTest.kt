@@ -202,9 +202,9 @@ class RunWatchTest {
     }
 
     @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
-        assertNull(result(true).batchFailure(listOf(call)))
-        assertNull(result().batchFailure(emptyList()))
-        val failed = result().batchFailure(listOf(call))!!
+        assertNull(result(true).screenReceipt(listOf(call)))
+        assertNull(result().screenReceipt(emptyList()))
+        val failed = result().screenReceipt(listOf(call))!!.progress!!
         assertEquals(BatchStop.Timeout, failed.stop)
         val events = listOf(call, result())
         val tool = Projector.conversation(events, true).tool("c")!!
@@ -220,7 +220,7 @@ class RunWatchTest {
         val completed = LoggedEvent(4, "turn/end", 1_000, buildJsonObject { putJsonObject("reason") { put("kind", "completed") } })
         val events = listOf(call, result(), checkpoint(-3, RunWatch(hold = RunHold.Cancelling)), completed)
         assertEquals(TurnStatus.Stopped, Projector.conversation(events, false).turns.single().status)
-        assertNull(result().copy(seq = 5).batchFailure(events))
+        assertNull(result().copy(seq = 5).screenReceipt(events))
         assertEquals(TurnStatus.Stopped, Projector.conversation(listOf(call, completed), false).turns.single().status)
     }
 
