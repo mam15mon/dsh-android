@@ -177,7 +177,8 @@ class ScreenBatchTest {
         run.cancelAndJoin()
         invoke("screen_find_and_tap", tap, "unresolved_write")
         nodes = listOf(node("e4", "已加入", "status"))
-        invoke("screen_find_and_tap", tap, "already_satisfied")
+        val late = invoke("screen_find_and_tap", tap, "already_satisfied")
+        assertEquals(JsonNull, late.getValue("steps").jsonArray.single().jsonObject["action_sent"])
         assertEquals(1, writes.size)
     }
 
@@ -225,6 +226,63 @@ class ScreenBatchTest {
         val result = invoke("screen_repeat", """{"action":"screen_scroll","args":{"direction":"down"},"count":3}""", "scroll_unconfirmed")
         assertEquals(1, result.int("completed"))
         assertEquals(2, writes.size)
+    }
+
+    @Test fun explicitAndDefaultScreenShareOneOperationEvenAfterToastDisappears() = runBlocking {
+        val implicit = tap.replaceFirst("{", """{"operation_id":"join",""")
+        val explicit = implicit.replaceFirst("{", """{"screen":"agent",""")
+        val original = nodes
+        for ((first, second) in listOf(implicit to explicit, explicit to implicit)) {
+            invoke("screen_find_and_tap", first, "completed", first)
+            nodes = original
+            invoke("screen_find_and_tap", second, "state_changed", first)
+            display = null
+            invoke("screen_find_and_tap", implicit, "screen_changed", first)
+            display = 8
+            invoke("screen_find_and_tap", explicit, "screen_changed", first)
+            display = 7
+        }
+        assertEquals(listOf("screen_tap", "screen_tap"), writes)
+    }
+
+    @Test fun resumedReadCannotReplaceVerifiedWindowOrFocus() = runBlocking {
+        val original = nodes
+        for (withRead in listOf(false, true)) {
+            nodes = original
+            val sid = "resume$withRead"
+            val plan = if (!withRead) batch else batch.replace("""{"action":"screen_type"""",
+                """{"action":"screen_read","args":{}},{"action":"screen_type"""")
+            var reads = 0
+            gate = { if (it == "screen_read" && ++reads == 4) throw BatchStop("cancelled") }
+            assertEquals(1, invoke("screen_batch", plan, "cancelled", sid).int("completed"))
+            gate = {}
+            version++
+            assertEquals(1, invoke("screen_batch", plan, "state_changed", sid).int("completed"))
+            version--
+            focus = "e2"
+            invoke("screen_batch", plan, "state_changed", sid)
+            focus = null
+        }
+        assertEquals(listOf("screen_tap", "screen_tap"), writes)
+    }
+
+    @Test fun onlyConfirmedRejectionClearsPendingAndAllowsFreshApproval() = runBlocking {
+        val normal = write
+        var approvals = 0
+        gate = { if (it == "screen_tap") approvals++ }
+        fun receipt(sent: Boolean) = ToolResult.error("rejected",
+            (report(sent, false).content.first() as Content.Text).text)
+        write = { _, _ -> receipt(false) }
+        val rejected = invoke("screen_find_and_tap", tap, "rejected")
+        assertEquals(JsonPrimitive(false), rejected.getValue("steps").jsonArray.single().jsonObject["action_sent"])
+        write = { _, _ -> receipt(true) }
+        val failed = invoke("screen_find_and_tap", tap, "rejected")
+        val step = failed.getValue("steps").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), step["action_sent"])
+        assertEquals(JsonPrimitive(false), step["expected_result"])
+        write = normal
+        invoke("screen_find_and_tap", tap, "unresolved_write")
+        assertEquals(2, approvals)
     }
 
     @Test fun corruptionCannotResetJournal() = runBlocking {

@@ -1,5 +1,7 @@
 package io.github.mam15mon.dsh.core.capability
 
+import io.github.mam15mon.dsh.core.model.Risk
+import io.github.mam15mon.dsh.core.model.ToolGroup
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -118,6 +120,8 @@ class ScreenStateTest {
 
     @Test fun bindingsRejectFallbackAndRecreatedAgentDisplays() {
         assertFalse(screenBound("agent", 7, ScreenTarget(0, false), null))
+        assertFalse(screenBound("agent", 8, ScreenTarget(8, true), 8, bound = 7))
+        assertFalse(screenBound("main", null, ScreenTarget(0, false), null, bound = 7))
         assertFalse(screenBound("agent", 7, ScreenTarget(8, true), 8))
         assertFalse(screenBound("agent", 7, ScreenTarget(7, true), null))
         assertTrue(screenBound("agent", 7, ScreenTarget(7, true), 7))
@@ -136,9 +140,15 @@ class ScreenStateTest {
 
     @Test fun unchangedTreeStaysParseableAfterGuardReminder() {
         val read = request("""{"return_mode":"tree"}""", "screen_read")
-        state.result(read, info, frame, Recognition())
-        val result = state.result(read, info, frame, Recognition()).appendText("guard")
-        assertEquals("agent", Json.parseToJsonElement(result.text()).jsonObject.str("screen"))
-        assertTrue((result.content.last() as Content.Text).text.contains("guard"))
+        val guard = ActionGuard()
+        val tool = object : Tool("screen_read", ToolGroup.Screen, Risk.read, true, "", {}) {
+            override suspend fun invoke(args: JsonObject, call: CallContext) = ToolResult.text("")
+        }
+        repeat(6) { i ->
+            assertNull(guard.before("session", tool, read.args))
+            val result = guard.after("session", tool, read.args, state.result(read, info, frame, Recognition()))
+            assertEquals("agent", Json.parseToJsonElement(result.text()).jsonObject.str("screen"))
+            if (i == 5) assertTrue((result.content.last() as Content.Text).text.contains("[Loop guard]"))
+        }
     }
 }
