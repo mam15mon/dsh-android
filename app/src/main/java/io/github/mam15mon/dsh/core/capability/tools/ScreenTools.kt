@@ -152,8 +152,11 @@ class ScreenTools @Inject constructor(
     ): ToolResult {
         val info = info(t)
         return try {
-            val (frame, stable) = settledFrame(name) { read(call, t.displayId).frame }
-            val spill = agent.pullBack(call.sessionId, watch)
+            var spill: String? = null
+            val (frame, stable) = settledFrame(name) {
+                if (watch != null) spill = agent.pullBack(call.sessionId, watch)
+                read(call, t.displayId).frame
+            }
             if (t.agent && agent.showsProtected(t.displayId))
                 return protectedScreen(call, t, "screen").prependText(info.action(null, true, null, null).toString())
             val effects = buildList {
@@ -305,17 +308,17 @@ class ScreenTools @Inject constructor(
     private abstract inner class ScreenTool(name: String, risk: Risk, needsUnlock: Boolean, description: String, schema: SchemaBuilder.() -> Unit) :
         Tool(name, ToolGroup.Screen, risk, needsUnlock, description, {
             schema()
-            screen()
+            string("screen", "", enum = listOf("agent", "main"))
             if (name != "phone_watch" && name != "screen_capture") {
                 val read = name == "screen_read"
                 string("return_mode", "", enum = if (read) listOf("full", "tree") else listOf("diff", "full"))
                 int("max_nodes", "")
                 bool("include_system_ui", "")
-                bool("ocr", "Auto on sparse screens")
-                obj("ocr_region", "left,top,right,bottom")
+                bool("ocr", "")
+                if (read) obj("ocr_region", "left,top,right,bottom")
                 if (!read) {
                     bool("include_unchanged", "")
-                    obj("expect", "Same node: text, editable, resource_id")
+                    obj("expect", "text,editable,resource_id")
                 }
             }
         }) {
@@ -338,6 +341,8 @@ class ScreenTools @Inject constructor(
                 ToolResult.error("screen_failed", "Screen unavailable; verify before continuing")
             }
             val text = (result.content.firstOrNull() as? Content.Text)?.text
+            if (tree && result.ok && text?.startsWith("{") != true)
+                return ToolResult.error("screen_unavailable", text ?: "Tree unavailable")
             if (action && text?.startsWith("{\"action_sent\":") != true) {
                 val sent = if (result.errorCode in listOf("invalid_args", "agent_display_off", "user_took_over", "no_focus")) false else null
                 return result.prependText(ScreenInfo(t.displayId, null, null).action(null, sent, null, null).toString())
@@ -347,6 +352,7 @@ class ScreenTools @Inject constructor(
 
         private suspend fun dispatch(args: JsonObject, call: CallContext, t: ScreenTarget, tree: Boolean): ToolResult {
             t.off?.let { return ToolResult.error("agent_display_off", it) }
+            if (t.agent && risk == Risk.write && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
             if (t.agent && risk != Risk.read && agent.userTookOver(call.sessionId)) return ToolResult.error("user_took_over",
                 "The user took the app over from the agent screen and is using it on their own screen. Do not operate it; wait for their message or ask them.")
             val r = if (name != "phone_watch" && (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null))) {
@@ -476,8 +482,7 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_tap", Risk.write, true,
-            "Tap an element (id from the latest screen read: e12, or a recognized text line: t3), visible text, or screen-pixel coordinates. " +
-                "Returns the effect and what changed on screen.", {
+            "Tap by node, unique text or screen pixels. Verify expected_result before repeating.", {
                 string("node", "Element id from the latest screen read (e12) or recognized text id (t3)")
                 string("text", "Visible text/description of the element to tap")
                 number("x", "X in screen pixels"); number("y", "Y in screen pixels")
@@ -523,8 +528,7 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_type", Risk.write, true,
-            "Type text into an editable field (element id, or the focused field). Replaces the field's content unless append=true. " +
-                "submit=true then presses the keyboard's Enter/Search key. Works in WebView/Flutter fields too (falls back to the DSH keyboard, Shizuku or paste).", {
+            "Replace text in an editable field or the focused input. Verify the result before continuing.", {
                 string("text", "Text to enter", required = true)
                 string("node", "Editable element id from the latest screen read (default: focused field)")
                 bool("append", "Append instead of replacing")
@@ -565,11 +569,7 @@ class ScreenTools @Inject constructor(
                 else r.snap.nodes.firstOrNull { it.isEditable && it.isFocused }
         },
         object : ScreenTool("screen_set_wheel", Risk.write, true,
-            "Set a wheel picker to a value in one call (time/date/number spinners, NumberPicker, the scrolling columns in alarm, " +
-                "train/flight booking and similar apps) instead of swiping it step by step. Give the wheel's id (marked {wheel} in screen_read) " +
-                "or the id of the value it shows now (e12, or t3 for recognized text), and the value as the wheel writes it (\"07\", \"40\", \"下午\", \"2026年\"). " +
-                "One column per call: for hour and minute call it twice. Uses the picker's text field, scroll actions or slow drags, reading the value back after each move. " +
-                "Returns the value now shown (with the previous value, attempts and method), or wheel_at_end / wheel_unreadable / wheel_not_moving / wheel_not_reached with what it shows.", {
+            "Set one picker wheel by node or displayed value id (e12/t3). Returns the observed value or failure.", {
                 string("node", "Id of the wheel or of the value it currently shows (e12 / t3)", required = true)
                 string("value", "Target value as shown on the wheel", required = true)
             }) {
@@ -637,10 +637,8 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_key", Risk.write, true,
-            "Press a key. enter/search = the keyboard's action key in the focused field (submit a search box or a form); delete = backspace; " +
-                "back/home/recents; notifications/quick_settings open the shade; lock_screen turns the screen off. " +
-                "On the agent screen only enter/search/delete/back/home apply.", {
-            string("key", "Key", required = true, enum = listOf("enter", "search", "delete", "back", "home", "recents", "notifications", "quick_settings", "lock_screen"))
+            "Press a key. Agent screen supports enter/search/delete/back/home.", {
+                string("key", "Key", required = true, enum = listOf("enter", "search", "delete", "back", "home", "recents", "notifications", "quick_settings", "lock_screen"))
         }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val key = args.reqStr("key")
@@ -659,7 +657,8 @@ class ScreenTools @Inject constructor(
                         val global = when (key) {
                             "back" -> GLOBAL_ACTION_BACK; "home" -> GLOBAL_ACTION_HOME; "recents" -> GLOBAL_ACTION_RECENTS
                             "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS; "lock_screen" -> GLOBAL_ACTION_LOCK_SCREEN
-                            else -> GLOBAL_ACTION_NOTIFICATIONS
+                            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+                            else -> throw InvalidArgsException("Invalid key")
                         }
                         if (d != Display.DEFAULT_DISPLAY) {
                             val code = when (key) { "back" -> 4; "home" -> 3; else -> throw InvalidArgsException("'$key' only works on the user's screen (screen: \"main\")") }
@@ -673,8 +672,7 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_wait", Risk.read, true,
-            "Wait until an element with this text appears (or disappears with gone=true), or until an app is in front, instead of sleeping and polling. " +
-                "Fails on timeout.", {
+            "Wait for text, package or expect. Fails on timeout.", {
                 string("text", "Visible text/description to wait for")
                 string("package", "Wait until this app is in front")
                 bool("gone", "Wait for the text to disappear instead")

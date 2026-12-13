@@ -87,12 +87,15 @@ internal class ScreenState {
     private var nextText = 1
     private var seenAt = 0L
 
+    @Synchronized
     fun freshLine(frame: Frame, id: String?, text: String?, fresh: List<OcrLine>): OcrLine {
         val old = id?.let {
             if (shown?.sameLayout(frame) != true || System.nanoTime() - seenAt > StableIds.TTL * 1_000_000)
                 throw InvalidArgsException("Stale OCR page; call screen_read")
             labels[it] ?: throw InvalidArgsException("Unknown OCR node; call screen_read")
         }
+        if (old != null && labels.values.count { it.text == old.text } != 1)
+            throw InvalidArgsException("Ambiguous OCR node; call screen_read")
         val query = old?.text ?: text ?: throw InvalidArgsException("Missing text")
         val exact = fresh.filter { it.text == query }
         val candidates = if (old == null && exact.isEmpty()) fresh.filter { it.text.contains(query, true) } else exact
@@ -119,6 +122,7 @@ internal class ScreenState {
         }
     }
 
+    @Synchronized
     fun result(
         request: ScreenRequest, info: ScreenInfo, frame: Frame, ocr: Recognition,
         before: Frame? = null, done: String = "", stable: Boolean = true,
@@ -173,7 +177,7 @@ internal class ScreenState {
                     appendLine("Effect: the app says \"$it\". Stop repeating this action.")
                 }
             }
-            val base = before ?: old
+            val base = old ?: before
             val diff = if (request.mode == "diff" && base != null) ScreenDiff.of(base, frame, request.system) else null
             val rows = if (diff == null || base == null) visible.map { i ->
                 val e = frame.elements[i]
