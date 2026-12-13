@@ -309,11 +309,18 @@ class SessionStore @Inject constructor(
      * (dsh 排队发送) unless [now] is set (插话发送) or it carries images: then it is steered into the
      * running turn ([steer]).
      */
-    suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false) {
+    suspend fun send(sessionId: String, text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false,
+                     pickedCommand: String? = null) {
         // The session's preset is the store's (row value, or the settings default for a new id;
         // setPreset changes it): a caller's copy can belong to the previously shown session.
         val session = flowOf(sessionId)
         val initial = session.value
+        // A menu selection never becomes a prompt, queue entry, steer or unbound restored draft.
+        if (pickedCommand != null) {
+            if (initial.blocked || initial.hostId != null || !PluginQuery.stillListed(pickedCommand, text, pluginCommands.value))
+                return toast(context.getString(R.string.command_unavailable))
+            return command(sessionId, text.trim(), images)
+        }
         if (initial.blocked) return restoreDraft(sessionId, text)
         // Resolving an unknown slash word may start the engine. Re-read the session before dispatch.
         val pluginCommand = initial.hostId == null && PluginCommand.nameOf(text)?.let { extensions.get().store.hasCommand(it) } == true
@@ -357,7 +364,7 @@ class SessionStore @Inject constructor(
     private suspend fun command(sessionId: String, line: String, images: List<Pair<String, String>>) {
         val now = System.currentTimeMillis()
         val live = flowOf(sessionId).value
-        if (live.hostId != null) return
+        if (live.hostId != null || live.blocked) return toast(context.getString(R.string.command_unavailable))
         val request = PluginQuery(line)
         val existing = dao.get(sessionId)
         if (existing == null) {
@@ -387,7 +394,9 @@ class SessionStore @Inject constructor(
             sendModel(sdk, sessionId, engine.sessionRoute(model))
             applyWorkspace(sdk, sessionId)
             pluginQueries.send(sessionId, request) {
-                if (flowOf(sessionId).value.blocked) return@send restoreDraft(sessionId, line)
+                val current = flowOf(sessionId).value
+                if (current.blocked || current.hostId != null || !PluginQuery.stillListed(request.name, line, pluginCommands.value))
+                    return@send toast(context.getString(R.string.command_unavailable))
                 sdk.request("session/query", request.params(sessionId, images))
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1088,7 +1097,7 @@ class SessionStore @Inject constructor(
     suspend fun onNotification(method: String, params: JsonObject, gen: Int, source: SdkEngine = engine) {
         if (method.startsWith("android.ext.")) {
             // Boot notifications can arrive before initialize publishes the new generation.
-            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation || gen == engine.generation && gen <= engine.retiredGeneration)) return
+            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation || gen <= engine.retiredGeneration)) return
             extensions.get().onNotification(method, params)
             return
         }
@@ -1132,13 +1141,18 @@ class SessionStore @Inject constructor(
                         if (type == "command/run" && (!source.androidExtensions || gen <= source.retiredGeneration)) next else next.withLogged(logged)
                     }
                 }
-                if (type == "command/run" && source.androidExtensions && gen == engine.generation) {
+                if (type == "command/run" && source.androidExtensions && gen == engine.generation && gen > source.retiredGeneration) {
                     val name = data.s("name")
                     val id = data.s("commandId")
                     if (name != null && id != null) pluginQueries.started(sessionId, name, id)
                 }
-                if (source.androidExtensions && type == "tool/result" && gen > source.retiredGeneration) {
-                    logged.batchFailure(flowOf(sessionId).value.events)?.let { holdBatch(sessionId, it) }
+                if (source.androidExtensions && gen > source.retiredGeneration) {
+                    if (type == "turn/start" && flowOf(sessionId).value.watch.unverified)
+                        changeWatch(sessionId) { s -> s.copy(watch = s.watch.copy(unverified = false)) }
+                    if (type == "tool/result") logged.screenFailure(flowOf(sessionId).value.events)?.let { failure ->
+                        if (failure.stop != null) holdBatch(sessionId, failure)
+                        else changeWatch(rootOf(sessionId)) { s -> s.copy(watch = s.watch.copy(unverified = true)) }
+                    }
                 }
                 if (type == "session/title") data.s("title")?.let { rename(sessionId, it) }
                 if (type == "assistant/message" || type == "assistant/attempt") recordUsage(data)
@@ -1150,7 +1164,10 @@ class SessionStore @Inject constructor(
                 val running = params.s("status") == "running"
                 // A repeated idle while the session waits for the network must not end (or re-arm) the wait.
                 if (!running && flowOf(sessionId).value.waitingForNetwork) return
-                if (!running && flowOf(sessionId).value.blocked) { finishHeld(sessionId); return }
+                if (!running && flowOf(sessionId).value.let { it.blocked || it.watch.unverified }) {
+                    finishHeld(sessionId)
+                    return
+                }
                 dao.setRunning(sessionId, running)
                 mutate(sessionId) { it.copy(running = running, startingEngine = false, runStartedAt = if (running) (it.runStartedAt ?: System.currentTimeMillis()) else null) }
                 if (!running) onTurnFinished(sessionId)
@@ -1334,7 +1351,11 @@ class SessionStore @Inject constructor(
         }
         if (cancelled) appendLocal(owner, "app/stopped", JsonObject(emptyMap()))
         ruleIdOfSession(owner)?.let { rule ->
-            rules.updateRunOutcome(owner, if (cancelled) "stopped" else "failed: paused")
+            rules.updateRunOutcome(owner, when {
+                cancelled -> "stopped"
+                live.watch.unverified -> "failed: unverified"
+                else -> "failed: paused"
+            })
             agentStepCache.finish(owner, false, rule, false)
         }
         if (!hasRunning(live.hostId)) engineOf(live.hostId).scheduleIdleShutdown()

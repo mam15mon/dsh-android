@@ -174,8 +174,8 @@ open class ConversationController(
     }
 
     /** The session's preset is the store's own; [live] can still be the previous session's right after open/newSession. */
-    fun send(text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false) = viewModelScope.launch {
-        store.send(sessionId.value, text, images, now = now)
+    fun send(text: String, images: List<Pair<String, String>> = emptyList(), now: Boolean = false, pickedCommand: String? = null) = viewModelScope.launch {
+        store.send(sessionId.value, text, images, now = now, pickedCommand = pickedCommand)
     }
 
     /** The composer took [SessionLive.restoredDraft] (queued messages handed back after a stop or failure). */

@@ -71,6 +71,9 @@ sealed interface EngineState {
 /** Neither a DeepSeek API key nor a DeepSeek account login: the engine is up, but no model route can authenticate. */
 class NoCredentialsException : Exception("No DeepSeek API key and not signed in to a DeepSeek account")
 class EngineStartException(message: String, val log: String?, cause: Throwable) : Exception(message, cause)
+/** A failed attempt retires its id before it can be published as the current generation. */
+internal fun nextEngineGeneration(current: Int, retired: Int) = maxOf(current, retired) + 1
+
 /** Android refused to start the engine's foreground service from the background (Android 12+). */
 class EngineBackgroundStartException(cause: Throwable) : Exception("foreground service start not allowed from the background", cause)
 
@@ -383,7 +386,7 @@ class EngineManager @Inject constructor(
         pendingRoot = null
         _state.value = EngineState.Starting
         val t0 = System.currentTimeMillis()
-        val gen = generation + 1
+        val gen = nextEngineGeneration(generation, retiredGeneration)
         try {
             var service = bind(gen, st.engineKeepAlive)
             if (runCatching { service.isRunning() }.getOrDefault(false)) {

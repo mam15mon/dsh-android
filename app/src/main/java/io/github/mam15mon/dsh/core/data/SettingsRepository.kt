@@ -81,6 +81,8 @@ data class Settings(
     val reflectExperience: Boolean = true,
     /** Third-party OpenAI-compatible providers (keys live in SecretStore, never here). */
     val providers: List<ProviderConfig> = emptyList(),
+    /** Explicitly removed local routes are known unavailable even before the first discovery. */
+    val deletedProviderIds: Set<String> = emptySet(),
     /** Third-party 推理强度 per route + model ([ReasoningLevels.key] → level id); absent = the model's default. */
     val reasoningChoices: Map<String, String> = emptyMap(),
     /** Each third-party model's levels as the engine last reported them (refreshed at every engine start). */
@@ -150,6 +152,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     private object K {
         val provider = stringPreferencesKey("provider")
         val providers = stringPreferencesKey("providers_json")
+        val deletedProviderIds = stringSetPreferencesKey("deleted_provider_ids")
         val modes = stringPreferencesKey("session_modes_json")
         val model = stringPreferencesKey("model")
         val effort = stringPreferencesKey("effort")
@@ -191,6 +194,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     private fun Preferences.toSettings() = Settings(
         provider = this[K.provider] ?: "",
         providers = this[K.providers]?.let { runCatching { json.decodeFromString(providerList, it) }.getOrNull() } ?: emptyList(),
+        deletedProviderIds = this[K.deletedProviderIds].orEmpty(),
         modes = decodeModes(this[K.modes]),
         model = this[K.model] ?: Settings.DEFAULT_MODEL,
         effort = Effort.of(this[K.effort]),
@@ -230,6 +234,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
         val cur = it[K.providers]?.let { s -> runCatching { json.decodeFromString(providerList, s) }.getOrNull() } ?: emptyList()
         val next = if (cur.any { c -> c.id == p.id }) cur.map { c -> if (c.id == p.id) p else c } else cur + p
         it[K.providers] = json.encodeToString(providerList, next)
+        it[K.deletedProviderIds] = it[K.deletedProviderIds].orEmpty() - p.id
     }
     /** Read-modify-write of one stored provider (no-op when it is gone), e.g. recording a test result. */
     suspend fun updateProvider(id: String, transform: (ProviderConfig) -> ProviderConfig) = context.store.edit {
@@ -238,6 +243,7 @@ class SettingsRepository @Inject constructor(@ApplicationContext private val con
     }
     suspend fun deleteProvider(id: String) = context.store.edit {
         val cur = it[K.providers]?.let { s -> runCatching { json.decodeFromString(providerList, s) }.getOrNull() } ?: emptyList()
+        if (cur.any { c -> c.id == id }) it[K.deletedProviderIds] = it[K.deletedProviderIds].orEmpty() + id
         it[K.providers] = json.encodeToString(providerList, cur.filter { c -> c.id != id })
         if (it[K.provider] == id) { it[K.provider] = ""; it[K.model] = Settings.DEFAULT_MODEL }
         // A later provider may get the same route id: it starts from its models' defaults.

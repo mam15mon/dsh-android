@@ -201,10 +201,27 @@ class RunWatchTest {
         assertEquals(ToolState.Done, Projector.conversation(read, false).tool("c")!!.state)
     }
 
+    @Test fun unknownWritesPreventGenericRetryWithoutBlockingReadsOrOtherTools() {
+        val calls = listOf(screenCall("screen_type"))
+        for (expected in listOf("false", "null")) {
+            val receipt = screenResult("""{"action_sent":true,"expected_result":$expected}""")
+            val failure = receipt.screenFailure(calls)!!
+            assertNull(failure.stop)
+            val saved = checkpoint(-1, RunWatch(unverified = true))
+            val live = SessionLive("a", watch = RunWatch.restore(listOf(saved)))
+            assertTrue(live.reviewOnly)
+            assertTrue(live.localRunAllowed)
+            assertFalse(live.blocked)
+        }
+        assertNull(screenResult("""{"action_sent":true,"expected_result":true}""").screenFailure(calls))
+        assertNull(screenResult("""{"action_sent":false,"expected_result":null}""").screenFailure(calls))
+        assertNull(screenResult("""{"nodes":[]}""").screenFailure(listOf(screenCall("screen_read"))))
+    }
+
     @Test fun failedBatchStopsOnlyOnMatchingNonReplacementResult() {
-        assertNull(result(true).batchFailure(listOf(call)))
-        assertNull(result().batchFailure(emptyList()))
-        val failed = result().batchFailure(listOf(call))!!
+        assertNull(result(true).screenFailure(listOf(call)))
+        assertNull(result().screenFailure(emptyList()))
+        val failed = result().screenFailure(listOf(call))!!
         assertEquals(BatchStop.Timeout, failed.stop)
         val events = listOf(call, result())
         val tool = Projector.conversation(events, true).tool("c")!!
@@ -220,7 +237,7 @@ class RunWatchTest {
         val completed = LoggedEvent(4, "turn/end", 1_000, buildJsonObject { putJsonObject("reason") { put("kind", "completed") } })
         val events = listOf(call, result(), checkpoint(-3, RunWatch(hold = RunHold.Cancelling)), completed)
         assertEquals(TurnStatus.Stopped, Projector.conversation(events, false).turns.single().status)
-        assertNull(result().copy(seq = 5).batchFailure(events))
+        assertNull(result().copy(seq = 5).screenFailure(events))
         assertEquals(TurnStatus.Stopped, Projector.conversation(listOf(call, completed), false).turns.single().status)
     }
 

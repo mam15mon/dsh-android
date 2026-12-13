@@ -55,7 +55,8 @@ internal fun ScreenProgress.summary(context: Context): String = buildList {
 
 @Composable
 internal fun RunDock(vm: ConversationController, live: SessionLive) {
-    if (!live.running && !live.blocked && !live.hasPendingRequest) return
+    val verify = live.watch.unverified && !live.running
+    if (!live.running && !live.blocked && !live.hasPendingRequest && !verify) return
     val local = live.hostId == null
     if (!local && !live.blocked) return
     val c = Dsh.colors
@@ -68,23 +69,25 @@ internal fun RunDock(vm: ConversationController, live: SessionLive) {
         RunHold.Disconnected -> R.string.watch_lost
         RunHold.Expired -> R.string.watch_expired
         RunHold.Batch -> R.string.watch_batch
-        null -> R.string.watch_task
+        null -> if (verify) R.string.watch_unknown else R.string.watch_task
     }
     val needsReview = hold == RunHold.Expired || hold == RunHold.Disconnected || hold == RunHold.Batch
     val color = when {
         needsReview -> c.warnLabel
-        hold != null || live.hasPendingRequest -> c.amber
+        hold != null || live.hasPendingRequest || verify -> c.amber
         else -> c.labelPrimary
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(stringResource(title), Modifier.weight(1f), style = DshType.s14m, color = color)
-            if (local && hold == null) DButton(stringResource(R.string.watch_pause), { vm.pauseRun(id) }, size = BtnSize.Sm, variant = BtnVariant.Outline)
+            if (local && hold == null && (live.running || live.hasPendingRequest)) DButton(stringResource(R.string.watch_pause), { vm.pauseRun(id) }, size = BtnSize.Sm, variant = BtnVariant.Outline)
             if (hold?.resumable == true) DButton(stringResource(if (local) R.string.continue_ else R.string.watch_return_request), { vm.resumeRun(id) }, size = BtnSize.Sm)
             if (needsReview && !live.running) DButton(stringResource(R.string.watch_review), { vm.reviewRun(id) }, size = BtnSize.Sm)
             if (local && hold != RunHold.Cancelling && (live.running || hold?.resumable == true))
                 DButton(stringResource(R.string.cancel), { vm.cancelRun(id) }, size = BtnSize.Sm, variant = BtnVariant.Ghost)
         }
+        if (verify && !live.blocked)
+            Text(stringResource(R.string.watch_verify_read), style = DshType.xs13, color = c.labelSecondary)
         live.watch.blockedOn?.let { Text(stringResource(it.label()), style = DshType.xs13, color = c.amber) }
         live.watch.batch?.let { Text(it.summary(LocalContext.current), style = DshType.xs13, color = c.warnLabel) }
         if (needsReview || hold == RunHold.Manual || hold == RunHold.Cancelling)

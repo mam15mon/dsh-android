@@ -83,19 +83,29 @@ object Surface {
     /** Positions in [events] (log order) a later empty replacement removed. */
     fun removed(events: List<LoggedEvent>): Set<Int> {
         val out = HashSet<Int>()
+        if (events.none { it.isReplacement() }) return out
+        // A marker occupies the position of the range it replaced, not the tail of the log.
+        val surface = mutableListOf<Int>()
+        val covered = mutableMapOf<Int, List<Int>>()
         events.forEachIndexed { m, marker ->
-            val op = marker.data[SURFACE_OP_KEY] as? JsonObject ?: return@forEachIndexed
-            if (op.s("op") != "replace" || !marker.isEmptyMessage()) return@forEachIndexed
+            val op = marker.data[SURFACE_OP_KEY] as? JsonObject
+            if (op == null || op.s("op") != "replace") {
+                surface += m
+                return@forEachIndexed
+            }
             val start = op.l("startSeq") ?: return@forEachIndexed
             val end = op.l("endSeq") ?: return@forEachIndexed
-            var from = events.indexOfFirst { it.seq == start }
-            val to = events.indexOfFirst { it.seq == end }
-            if (from < 0 || to < from || to >= m) return@forEachIndexed
-            // The turn the first removed message opened goes with it (its start and the inbox entry before it).
-            while (from > 0 && events[from - 1].type in TURN_OPENERS) from--
-            for (i in from..to) out += i
-            // Remove a matching turn closer, never events from the next turn.
-            if (events[from].type in TURN_OPENERS && events.getOrNull(to + 1)?.type == "turn/end") out += to + 1
+            var from = surface.indexOfFirst { events[it].seq == start }
+            var to = surface.indexOfFirst { events[it].seq == end }
+            if (from < 0 || to < from) return@forEachIndexed
+            while (from > 0 && events[surface[from - 1]].type in TURN_OPENERS) from--
+            if (to < surface.lastIndex && events[surface[to + 1]].type == "turn/end" &&
+                (events[surface[from]].type in TURN_OPENERS || surface.subList(from, to + 1).any { events[it].type == "turn/start" })) to++
+            val range = surface.subList(from, to + 1)
+            val positions = range.flatMap { covered.remove(it) ?: listOf(it) }
+            if (marker.isEmptyMessage()) out.addAll(positions) else covered[m] = positions + m
+            range.clear()
+            surface.add(from, m)
         }
         return out
     }

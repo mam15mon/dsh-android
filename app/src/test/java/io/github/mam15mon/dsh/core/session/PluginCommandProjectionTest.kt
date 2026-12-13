@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.session
 
 import io.github.mam15mon.dsh.core.engine.RpcJson
+import io.github.mam15mon.dsh.core.engine.nextEngineGeneration
 import io.github.mam15mon.dsh.core.extensions.PluginCommand
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -9,6 +10,40 @@ import org.junit.Test
 
 /** #100: a plugin's "/" commands in the conversation, and what a rewind takes back from it. */
 class PluginCommandProjectionTest {
+    @Test fun firstFailedStartupDoesNotRetireTheSuccessfulRetry() {
+        val failed = nextEngineGeneration(current = 0, retired = 0)
+        val ready = nextEngineGeneration(current = 0, retired = failed)
+        assertEquals(1, failed)
+        assertEquals(2, ready)
+        assertEquals(3, nextEngineGeneration(current = ready, retired = failed))
+        val live = SessionLive("s").withLogged(run(1, "c", "echo", ""))
+        assertEquals(setOf("c"), live.activeCommandIds)
+        assertEquals(emptySet<String>(), live.withLogged(done(2, "c", "success", "ok")).activeCommandIds)
+    }
+
+    @Test fun consecutiveRewindsResolveBothEndpointsInTheReplacedSurface() {
+        fun rewind(seq: Long, from: Long, to: Long) = ev(seq, "user/message",
+            """{"content":[],"$SURFACE_OP_KEY":{"op":"replace","startSeq":$from,"endSeq":$to}}""")
+        val events = turn(0, 1, "first") + turn(5, 2, "second") + turn(10, 3, "third") + rewind(15, 7, 8)
+        for ((marker, kept) in listOf(rewind(16, 2, 15) to "third", rewind(16, 15, 13) to "first")) {
+            val c = Projector.conversation(events + marker, false)
+            assertEquals(kept, c.turns.single().user?.text)
+            assertEquals(330L, c.usage.total)
+        }
+    }
+
+    @Test fun selectedCommandRemovedBeforeSendCannotDispatchItsDraftOrAttachments() {
+        val picked = PluginCommand("once")
+        val text = "/once private"
+        assertEquals(true, PluginQuery.stillListed(picked.name, text, listOf(picked)))
+        assertEquals(false, PluginQuery.stillListed(picked.name, text, emptyList()))
+        assertEquals(false, PluginQuery.stillListed(picked.name, "/other private", listOf(picked)))
+        val query = PluginQuery(text)
+        assertEquals("/once", query.label)
+        assertEquals("""{"line":"/once"}""", query.failure().toString())
+        assertNull(query.failure().s("retryText"))
+    }
+
     private fun ev(seq: Long, type: String, json: String, time: Long = seq * 1000) =
         LoggedEvent(seq, type, time, RpcJson.parseToJsonElement(json) as JsonObject)
 

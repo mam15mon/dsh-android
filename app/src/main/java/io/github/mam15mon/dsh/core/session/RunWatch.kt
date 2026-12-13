@@ -30,6 +30,7 @@ data class RunWatch(
     val hold: RunHold? = null,
     val blockedOn: WaitKind? = null,
     val batch: ScreenProgress? = null,
+    val unverified: Boolean = false,
 ) {
     fun paused(key: String, since: Long, now: Long): RunWatch {
         val wait = waits[key] ?: return this
@@ -38,13 +39,14 @@ data class RunWatch(
     }
 
     fun resumed(now: Long): RunWatch = if (hold?.resumable != true) this else
-        RunWatch(waits.mapValues { (_, wait) -> wait.copy(since = now) })
+        copy(waits = waits.mapValues { (_, wait) -> wait.copy(since = now) }, hold = null, blockedOn = null)
 
     /** Persist no answer, prompt, arguments, page text or raw error. The log already has the tool events. */
     fun checkpoint(): JsonObject = buildJsonObject {
         hold?.let { put("hold", it.name) }
         (blockedOn ?: waits.values.firstOrNull()?.kind)?.let { put("waiting", it.name) }
         waits.keys.firstOrNull()?.let { put("request", it) }
+        if (unverified) put("unverified", true)
         batch?.let { progress ->
             progress.completed?.let { put("completed", it) }
             progress.total?.let { put("total", it) }
@@ -70,7 +72,7 @@ data class RunWatch(
                 hold == RunHold.Disconnected -> RunWatch(hold = hold, blockedOn = kind)
                 kind != null || hold != null -> RunWatch(hold = RunHold.Expired, blockedOn = kind)
                 else -> RunWatch()
-            }
+            }.copy(unverified = d.b("unverified") == true)
         }
     }
 }
@@ -130,7 +132,7 @@ data class ScreenProgress(
 
 /** Bridge checks never wait or restart a call. A dismissed interruption still belongs to the old turn. */
 internal val SessionLive.localRunAllowed: Boolean
-    get() = hostId == null && !blocked && !waitingForNetwork && !startingEngine && !reviewOnly
+    get() = hostId == null && !blocked && !waitingForNetwork && !startingEngine && !interruptedTurn
 
 internal fun SessionLive.blockedByBatch(failure: ScreenProgress): SessionLive {
     if (hostId != null || failure.stop == null || (blocked && watch.hold?.resumable != true)) return this
@@ -144,9 +146,11 @@ internal suspend fun StateFlow<SessionLive>.awaitRun(started: Long? = value.runS
 
 /** The SDK cannot certify what took effect across a disconnect. Never restart a turn with tool activity. */
 internal val SessionLive.needsReview: Boolean
-    get() = blocked || hasPendingRequest || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any { it.type == "tool/call" }
+    get() = blocked || hasPendingRequest || watch.unverified || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any { it.type == "tool/call" }
 
-val SessionLive.reviewOnly: Boolean
+val SessionLive.reviewOnly: Boolean get() = watch.unverified || interruptedTurn
+
+private val SessionLive.interruptedTurn: Boolean
     get() = watch.hold?.resumable == false || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any {
         it.type == RunWatch.EVENT && it.data.s("hold") in listOf("Batch", "Disconnected", "Expired", "Cancelling")
     }
@@ -154,7 +158,9 @@ val SessionLive.reviewOnly: Boolean
 val SessionLive.reconnecting: Boolean
     get() = startingEngine && events.lastOrNull { it.type != RunWatch.EVENT && it.type !in Surface.COMMAND_RECORDS }?.data?.s("kind") == ENGINE_RECOVERING
 
-internal fun LoggedEvent.batchFailure(events: List<LoggedEvent>): ScreenProgress? {
+/** A single unverified write prevents generic retries, but must not prevent screen_read.
+ * The bridge checks the exact action, arguments and display before allowing a repeat. */
+internal fun LoggedEvent.screenFailure(events: List<LoggedEvent>): ScreenProgress? {
     if (type != "tool/result" || isReplacement()) return null
     val msg = data.o("message") ?: return null
     val id = msg.s("toolCallId") ?: return null
@@ -164,8 +170,8 @@ internal fun LoggedEvent.batchFailure(events: List<LoggedEvent>): ScreenProgress
                 (e.type == "tool/result" && e.seq != seq && !e.isReplacement() && e.data.o("message")?.s("toolCallId") == id)
         }?.takeIf { it.type == "tool/call" } ?: return null
     val name = call.data.s("name") ?: return null
-    if (!name.startsWith("screen_")) return null
-    return ScreenProgress.parse(name, textOf(msg["content"]).ifBlank { data.o("error")?.s("reason").orEmpty() },
-        msg.b("isError") == true || data.o("error") != null)
-        ?.takeIf { it.stop != null }
+    if (name !in ScreenProgress.actions && name !in ScreenProgress.batches) return null
+    val failed = msg.b("isError") == true || data.o("error") != null
+    return ScreenProgress.parse(name, textOf(msg["content"]).ifBlank { data.o("error")?.s("reason").orEmpty() }, failed)
+        ?.takeIf { it.stop != null || name in ScreenProgress.actions && it.sent != false && (failed || it.achieved != true) }
 }

@@ -32,4 +32,5 @@
     <string name="watch_record_paused">已挂起</string>
     <string name="watch_record_interrupted">已中断</string>
     <string name="watch_record_failed">失败</string>
+    <string name="watch_verify_read">本轮有屏幕操作尚未核验，请检查结果后再发送新指令。</string>
 </resources>

@@ -135,9 +135,18 @@ data class EditTarget(val messageId: String, val attachments: List<kotlinx.seria
 class ComposerState {
     // Keep text, selection and IME composition in the same editor state across composer surfaces.
     internal val editor = TextFieldState()
+    internal var pickedCommand by mutableStateOf<String?>(null)
+        private set
+    internal val savedText get() = if (pickedCommand == null) text else ""
+
+    internal fun checkCommand(value: String) {
+        if (pickedCommand != null && io.github.mam15mon.dsh.core.extensions.PluginCommand.nameOf(value) != pickedCommand)
+            pickedCommand = null
+    }
     var text: String
         get() = editor.text.toString()
         set(value) {
+            checkCommand(value)
             if (value == text) return
             editor.edit {
                 val previousSelection = selection
@@ -154,14 +163,16 @@ class ComposerState {
     /** Bumped to put the cursor in the editor with the keyboard up (编辑). */
     var focusRequest by mutableStateOf(0)
     val isEmpty get() = text.isBlank() && images.isEmpty() && files.isEmpty() && editing?.attachments.isNullOrEmpty()
-    fun clear() { text = ""; images.clear(); files.clear(); editing = null }
+    fun clear() { text = ""; pickedCommand = null; images.clear(); files.clear(); editing = null }
 
     fun pickCommand(command: io.github.mam15mon.dsh.core.extensions.PluginCommand) {
+        pickedCommand = command.name
         editor.setTextAndPlaceCursorAtEnd("/${command.name}" + if (command.hint != null) " " else "")
     }
 
     /** 编辑 on a sent message: its text in the editor, its attachments kept. */
     fun edit(target: EditTarget, text: String) {
+        pickedCommand = null
         this.text = text
         editing = target
         focusRequest++
@@ -184,10 +195,10 @@ private object Drafts {
 @Composable
 fun rememberComposerState(key: String): ComposerState {
     val state = remember(key) { Drafts.of(key) }
-    var saved by androidx.compose.runtime.saveable.rememberSaveable(key) { mutableStateOf(state.text) }
+    var saved by androidx.compose.runtime.saveable.rememberSaveable(key) { mutableStateOf(state.savedText) }
     androidx.compose.runtime.LaunchedEffect(state) {
         if (state.text.isEmpty() && saved.isNotEmpty()) state.text = saved
-        androidx.compose.runtime.snapshotFlow { state.text }.collect { saved = it }
+        androidx.compose.runtime.snapshotFlow { state.savedText }.collect { saved = it }
     }
     return state
 }
@@ -490,6 +501,7 @@ fun Composer(
                     // Apply UI effects after Compose commits the user's edit. Programmatic drafts
                     // (including partial voice transcripts) do not run this transformation.
                     scope.launch {
+                        state.checkCommand(state.text)
                         if (voice?.active == true) voice.onUserEdit()
                         if (state.text.trim().equals("/camera", ignoreCase = true)) {
                             plusOpen = false

@@ -146,6 +146,18 @@ class SessionModelTest {
         assertFalse(SessionModels.resolve(bridgeModel, st.copy(engineCatalog = bridge), EngineCatalog.Empty).fellBack)
     }
 
+    @Test fun deletingAnAppProviderBeforeFirstDiscoveryOnlyRetiresThatRoute() {
+        val deleted = st.copy(providers = emptyList(), deletedProviderIds = setOf(kimi.id))
+        val saved = SessionModel(kimi.id, "kimi-k3")
+        val resolved = SessionModels.resolve(saved, deleted, EngineCatalog.Empty)
+        assertTrue(resolved.fellBack)
+        assertEquals(SessionModels.default(deleted), resolved.selection)
+        assertFalse(SessionModels.resolve(bridgeModel, deleted, EngineCatalog.Empty).fellBack)
+        assertTrue(SessionModels.available(saved, st, EngineCatalog.Empty))
+        val discovered = EngineCatalog(listOf(EngineCatalog.EngineProvider(kimi.id, models = listOf(EngineCatalog.EngineModel(saved.model)))))
+        assertTrue(SessionModels.available(saved, deleted, discovered))
+    }
+
     @Test fun deletingAnAppProviderCannotResurrectItFromTheLiveOrStoredDirectory() {
         val own = EngineCatalog.EngineProvider(kimi.id, kimi.name, listOf(EngineCatalog.EngineModel("kimi-k3")))
         val deleted = st.copy(providers = emptyList())

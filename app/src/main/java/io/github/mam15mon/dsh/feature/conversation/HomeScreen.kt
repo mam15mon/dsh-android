@@ -278,14 +278,20 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         }
     }
     awaitingAccess?.let { WorkdirAccessDialog(it, onGrant = requestAccess, onDismiss = { awaitingAccess = null }) }
-    val send = {
-        val text = prepare(composer.outgoingText(context))
+    val send: () -> Unit = send@{
+        val picked = composer.pickedCommand
+        if (picked != null && (live.hostId != null || pluginCommands.none { it.name == picked })) {
+            toast(R.string.command_unavailable)
+            return@send
+        }
+        val draft = composer.outgoingText(context)
+        val text = if (picked != null) draft else prepare(draft)
         val images = composer.images.map { it.mime to it.base64 }
         val editing = composer.editing
         composer.clear()
         // 编辑 (#2): the edited message goes to a new version of the conversation.
         if (editing != null) vm.resend(editing.messageId, io.github.mam15mon.dsh.core.session.ForkKind.Edit, text, images, editing.attachments)
-        else vm.send(text, images, now = settings.busySend == io.github.mam15mon.dsh.core.data.BusySend.Steer)
+        else vm.send(text, images, now = settings.busySend == io.github.mam15mon.dsh.core.data.BusySend.Steer, pickedCommand = picked)
     }
     val voice = io.github.mam15mon.dsh.feature.voice.rememberVoiceInput(composer) {
         // Attachments still loading: leave the spoken text in the draft for a manual send.
@@ -306,7 +312,9 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         if ((listenRequest > handled || replay) && !cardShown) { if (!replay) handledAt = now; handled = listenRequest; voice.start() }
     }
     // Queued messages the run never sent (stopped / failed) come back into the composer.
-    LaunchedEffect(live.sessionId, live.restoredDraft) {
+    LaunchedEffect(live.sessionId, live.restoredDraft, composer.pickedCommand) {
+        // Never merge a queued prompt with a command's private arguments.
+        if (composer.pickedCommand != null) return@LaunchedEffect
         val draft = live.restoredDraft ?: return@LaunchedEffect
         composer.text = listOf(draft, composer.text).filter { it.isNotBlank() }.joinToString("\n\n")
         vm.consumeRestoredDraft()
