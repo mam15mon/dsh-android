@@ -67,6 +67,45 @@ class RunWatchTest {
         assertEquals(RunWatch(), RunWatch.restore(listOf(checkpoint(-2, RunWatch()), paused)))
     }
 
+    @Test fun restoredRequestsRemainReviewOnlyAfterDismissalAndReload() {
+        for (original in listOf(watch, RunWatch(hold = RunHold.Manual), watch.copy(hold = RunHold.Timeout))) {
+            val pending = checkpoint(-1, original)
+            val restored = RunWatch.restore(listOf(pending))
+            assertEquals(RunHold.Expired, restored.hold)
+            assertTrue(SessionLive("a", watch = restored).reviewOnly)
+            val history = listOf(checkpoint(-3, RunWatch()), checkpoint(-2, restored), pending)
+            val after = SessionLive("a", events = history, watch = RunWatch.restore(history))
+            assertFalse(after.blocked)
+            assertTrue(after.reviewOnly)
+            assertFalse(after.localRunAllowed)
+            val next = after.copy(events = history + LoggedEvent(5, "turn/start", 120, JsonObject(emptyMap())))
+            assertFalse(next.reviewOnly)
+            assertTrue(next.localRunAllowed)
+        }
+        assertFalse(SessionLive("a", events = listOf(checkpoint(-1, watch), checkpoint(-2, RunWatch()))).reviewOnly)
+    }
+
+    @Test fun bridgeRejectsHeldWorkWithoutWaitingForTheSdkLog() {
+        val a = SessionLive("a", running = true)
+        val b = SessionLive("b", running = true)
+        assertTrue(a.localRunAllowed)
+        for (hold in RunHold.entries) assertFalse(a.copy(watch = RunWatch(hold = hold)).localRunAllowed)
+        assertFalse(a.copy(hostId = "remote").localRunAllowed)
+        val receipt = ScreenProgress.parse("screen_batch", """{"completed":1,"total":4,"stopReason":"timeout"}""", true)!!
+        val blocked = a.blockedByBatch(receipt)
+        assertTrue(blocked.events.isEmpty())
+        assertFalse(blocked.localRunAllowed)
+        assertEquals(RunHold.Batch, blocked.watch.hold)
+        assertEquals(receipt, blocked.watch.batch)
+        assertEquals(blocked, blocked.blockedByBatch(ScreenProgress(stop = BatchStop.Failed)))
+        assertEquals(a, a.blockedByBatch(ScreenProgress(4, 4)))
+        assertTrue(b.localRunAllowed)
+        for (hold in listOf(RunHold.Expired, RunHold.Cancelling, RunHold.Disconnected)) {
+            val stopped = a.copy(watch = RunWatch(hold = hold))
+            assertEquals(stopped, stopped.blockedByBatch(receipt))
+        }
+    }
+
     @Test fun capturedProgressDoesNotIncludePageTextOrErrorPayload() {
         val p = ScreenProgress.parse("screen_batch",
             """{"completed":2,"total":5,"stopReason":"secret 1234","package":"org.example","activity":"Main","steps":["secret"]}""")!!
@@ -100,6 +139,21 @@ class RunWatchTest {
         val answer = async(start = CoroutineStart.UNDISPATCHED) { flow.awaitRun() }
         flow.value = SessionLive("a", running = true, runStartedAt = 2)
         assertFalse(answer.await())
+    }
+
+    @Test fun preparedRetryWaitsForExplicitResumeAndRejectsReplacedOrCancelledRuns() = runBlocking {
+        val retry = SessionLive("a", running = true, startingEngine = true, runStartedAt = 42)
+        val flow = MutableStateFlow(retry.copy(watch = RunWatch(hold = RunHold.Manual)))
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { flow.awaitRun(42) }
+        assertFalse(pending.isCompleted)
+        flow.value = retry
+        assertTrue(pending.await())
+        flow.value = retry.copy(watch = RunWatch(hold = RunHold.Cancelling))
+        assertFalse(flow.awaitRun(42))
+        flow.value = retry.idle()
+        assertFalse(flow.awaitRun(42))
+        flow.value = retry.copy(runStartedAt = 43)
+        assertFalse(flow.awaitRun(42))
     }
 
     @Test fun quantitiesAndScreenOutcomesRequireEvidence() {

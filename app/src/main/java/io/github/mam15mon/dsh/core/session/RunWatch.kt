@@ -55,10 +55,12 @@ data class RunWatch(
     companion object {
         const val EVENT = "app/run-watch"
 
+        // The DAO orders equal timestamps by ascending seq. Local sequences decrease.
+        internal fun latest(events: List<LoggedEvent>) = events.asSequence().filter { it.type == EVENT }.minByOrNull { it.seq }
+
         /** A logged request can never recreate an engine callback. Only the history is available. */
         fun restore(events: List<LoggedEvent>): RunWatch {
-            // The DAO orders equal timestamps by ascending seq. Local sequences decrease.
-            val d = events.asSequence().filter { it.type == EVENT }.minByOrNull { it.seq }?.data ?: return RunWatch()
+            val d = latest(events)?.data ?: return RunWatch()
             val kind = WaitKind.entries.find { it.name == d.s("waiting") }
             val hold = RunHold.entries.find { it.name == d.s("hold") }
             return when {
@@ -125,8 +127,16 @@ data class ScreenProgress(
     }
 }
 
-internal suspend fun StateFlow<SessionLive>.awaitRun(): Boolean {
-    val started = value.runStartedAt
+/** Bridge checks never wait or restart a call. A dismissed interruption still belongs to the old turn. */
+internal val SessionLive.localRunAllowed: Boolean
+    get() = hostId == null && !blocked && !waitingForNetwork && !startingEngine && !reviewOnly
+
+internal fun SessionLive.blockedByBatch(failure: ScreenProgress): SessionLive {
+    if (hostId != null || failure.stop == null || (blocked && watch.hold?.resumable != true)) return this
+    return copy(watch = watch.copy(hold = RunHold.Batch, batch = failure))
+}
+
+internal suspend fun StateFlow<SessionLive>.awaitRun(started: Long? = value.runStartedAt): Boolean {
     val live = first { it.watch.hold?.resumable != true || it.runStartedAt != started }
     return !live.blocked && live.runStartedAt == started
 }
@@ -136,7 +146,7 @@ internal val SessionLive.needsReview: Boolean
     get() = blocked || hasPendingRequest || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any { it.type == "tool/call" }
 
 val SessionLive.reviewOnly: Boolean
-    get() = events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any {
+    get() = watch.hold?.resumable == false || events.asReversed().asSequence().takeWhile { it.type != "turn/start" }.any {
         it.type == RunWatch.EVENT && it.data.s("hold") in listOf("Batch", "Disconnected", "Expired", "Cancelling")
     }
 
