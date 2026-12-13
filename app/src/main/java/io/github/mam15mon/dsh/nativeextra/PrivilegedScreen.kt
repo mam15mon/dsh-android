@@ -14,7 +14,10 @@ import io.github.mam15mon.dsh.service.FloatingBallService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import org.json.JSONObject
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,6 +26,8 @@ internal data class PrivilegedResult(val toolResult: ToolResult, val packageName
 
 @Singleton
 class PrivilegedScreen @Inject constructor(@ApplicationContext private val context: Context, private val shell: PhoneShell, private val ocr: ScreenOcr) {
+    private val states = ConcurrentHashMap<String, ScreenState>()
+
     suspend fun capture(display: Int) = capture(display, maxWidth = 1280)
 
     private suspend fun capture(display: Int, maxWidth: Int): Bitmap =
@@ -54,15 +59,59 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
             } finally { bitmap.recycle() }
             return PrivilegedResult(toolResult, null)
         }
-        val result = JSONObject(withContext(Dispatchers.IO) { shell.service().screen(name, args.toString(), call.sessionId, display) })
-        val packageName = result.optString("packageName").takeIf { it.isNotBlank() }
-        if (!result.getBoolean("ok")) return PrivilegedResult(ToolResult.error("device_screen_failed", result.getString("text")), packageName)
-        val tree = "${shell.label} · ${result.getString("text")}"
-        val text = tree + ocrSection(name, args, result, capture = { maxWidth -> capture(display, maxWidth) }, recognize = ocr::read)
-        return PrivilegedResult(ToolResult.text(text).withOutcome(
-            if (name == "screen_read") ActionOutcome.ReadChanged else if (name == "screen_wait") null
-            else if (result.optBoolean("unchanged")) ActionOutcome.NoEffect else ActionOutcome.Effective,
-            result.optInt("fingerprint")), packageName)
+        val request = ScreenRequest(name, args)
+        val session = call.sessionId.substringBefore('/')
+        val state = states.getOrPut("$session|$display") { ScreenState() }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        context.getSystemService(DisplayManager::class.java).getDisplay(display)?.getRealMetrics(metrics)
+        val info = ScreenInfo(display, metrics.widthPixels.takeIf { it > 0 }, metrics.heightPixels.takeIf { it > 0 })
+
+        suspend fun rpc(method: String, params: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+            JSONObject(shell.service().screen(method, params.put("_frame", true).toString(), session, display))
+        }
+        suspend fun read(): Frame {
+            val data = rpc("screen_read", JSONObject())
+            check(data.getBoolean("ok")) { data.optString("text") }
+            val compressed = Base64.decode(data.getString("frame"), Base64.NO_WRAP)
+            return GZIPInputStream(compressed.inputStream()).bufferedReader().use { Json.decodeFromString<Frame>(it.readText()) }
+        }
+        suspend fun recognize(f: Frame) = ocr.observe(args, f) { capture(display, 0) }
+        if (request.read || request.wait) {
+            var pkg: String? = null
+            val result = state.observe(request, info, { read().also { pkg = it.packageName } }, ::recognize)
+            return PrivilegedResult(result, pkg)
+        }
+
+        val before = read()
+        val params = JSONObject(args.toString()).put("_seq", before.seq).put("_page", before.pageVersion)
+            .put("_fingerprint", before.fingerprint).put("_layout", before.elements.hashCode())
+        if (name == "screen_tap") {
+            val id = args.optStr("node")?.let(StableIds::normalize)
+            val text = args.optStr("text")
+            if (id?.startsWith("t") == true || id == null && text != null && before.textIndex(text) == null) {
+                val line = state.freshLine(before, id, text, recognize(before).lines)
+                params.remove("node")
+                params.remove("text")
+                params.put("x", line.x).put("y", line.y)
+            }
+        }
+        val sent = rpc(name, params)
+        if (!sent.getBoolean("ok")) {
+            val acknowledged = if (sent.isNull("action_sent")) null else sent.getBoolean("action_sent")
+            val meta = info.action(before, acknowledged, null, null)
+            return PrivilegedResult(ToolResult.error("device_screen_failed", "$meta\n${sent.getString("text")}"), before.packageName)
+        }
+        return try {
+            val (after, stable) = settledFrame(name, ::read)
+            val result = state.result(request, info, after, recognize(after), before, sent.getString("text"), stable)
+            PrivilegedResult(result, after.packageName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            val meta = info.action(null, true, null, null)
+            PrivilegedResult(ToolResult.error("verification_failed", "$meta\nAction sent; read screen before continuing"), null)
+        }
     }
 
     companion object {

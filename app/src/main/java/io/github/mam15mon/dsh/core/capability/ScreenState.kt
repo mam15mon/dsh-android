@@ -202,3 +202,17 @@ internal class ScreenState {
         return ToolResult.text(text).withOutcome(outcome, frame.fingerprint)
     }
 }
+
+/** Only observe after dispatch. Continuous motion leaves verification unknown. */
+internal suspend fun settledFrame(name: String, read: suspend () -> Frame): Pair<Frame, Boolean> {
+    delay(400)
+    var frame = read()
+    if (name != "screen_scroll" && name != "screen_swipe") return frame to true
+    repeat(6) {
+        delay(150)
+        val next = read()
+        if (next.packageName != null && next.sameLayout(frame)) return next to true
+        frame = next
+    }
+    return frame to false
+}
