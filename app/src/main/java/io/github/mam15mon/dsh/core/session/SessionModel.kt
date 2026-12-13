@@ -67,7 +67,8 @@ object SessionModels {
     fun available(m: SessionModel, st: Settings, engine: EngineCatalog? = null): Boolean =
         if (m.isDeepSeek) DEEPSEEK_MODELS.any { it.first == m.model }
         else st.providers.firstOrNull { it.id == m.provider }?.let { it.enabled && m.model in it.models }
-            ?: (engine != null && engine.known(m.provider, m.model) != false)
+            ?: (engine != null && (m.provider !in st.deletedProviderIds || engine.provider(m.provider) != null) &&
+                engine.known(m.provider, m.model) != false)
 
     /**
      * What a conversation with [saved] (null = none of its own) runs as with [st]; [engine] is its model
