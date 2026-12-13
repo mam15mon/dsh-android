@@ -75,10 +75,9 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         ): String {
             if (name != "screen_read") return ""
             val forceOcr = args.bool("ocr") == true
-            if (!forceOcr && result.optInt("readable", Int.MAX_VALUE) >= ScreenOcr.SPARSE) return ""
+            if (!ScreenOcr.enabled(args, result.optInt("readable", Int.MAX_VALUE))) return ""
             val lines = try {
-                val bitmap = capture(0) // Use screen pixels on virtual displays, too.
-                try { recognize(bitmap) } finally { bitmap.recycle() }
+                ScreenOcr.recognize(capture(0), args, recognize)
             } catch (e: Exception) {
                 if (forceOcr || e is CancellationException) throw e
                 return ""

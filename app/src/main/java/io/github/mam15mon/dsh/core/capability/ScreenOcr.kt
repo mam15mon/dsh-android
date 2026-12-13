@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.JsonObject
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -35,7 +37,44 @@ class ScreenOcr @Inject constructor() {
         }.sortedWith(compareBy({ it.y / ROW_PX }, { it.x }))
     }
 
+    internal suspend fun observe(args: JsonObject, frame: Frame, capture: suspend () -> Bitmap?): Recognition {
+        if (!enabled(args, frame.readableCount)) return Recognition()
+        if (!frame.safeForOcr) return Recognition(error = "Recognition skipped on a sensitive screen")
+        return try {
+            val bitmap = capture() ?: return Recognition(error = "No screenshot available")
+            Recognition(recognize(bitmap, args, ::read))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InvalidArgsException) {
+            throw e
+        } catch (_: Exception) {
+            Recognition(error = "Text recognition unavailable")
+        }
+    }
+
     companion object {
+        internal fun enabled(args: JsonObject, readable: Int) = args.bool("ocr") ?: (readable < SPARSE)
+
+        internal fun region(args: JsonObject): List<Int>? {
+            if (args.bool("ocr") == false) return null
+            val raw = args["ocr_region"] ?: return null
+            val r = raw as? JsonObject ?: throw InvalidArgsException("ocr_region must be a rectangle")
+            val box = listOf("left", "top", "right", "bottom").map { r.int(it) ?: throw InvalidArgsException("Invalid ocr_region") }
+            if (box[0] < 0 || box[1] < 0 || box[2] <= box[0] || box[3] <= box[1])
+                throw InvalidArgsException("Invalid ocr_region")
+            return box
+        }
+
+        internal suspend fun recognize(bitmap: Bitmap, args: JsonObject, read: suspend (Bitmap) -> List<OcrLine>): List<OcrLine> {
+            try {
+                val (l, t, r, b) = region(args) ?: return read(bitmap)
+                if (r > bitmap.width || b > bitmap.height) throw InvalidArgsException("ocr_region outside screen")
+                val crop = Bitmap.createBitmap(bitmap, l, t, r - l, b - t)
+                return try { read(crop).map { it.copy(x = it.x + l, y = it.y + t) } }
+                finally { if (crop !== bitmap) crop.recycle() }
+            } finally { bitmap.recycle() }
+        }
+
         /** Lines whose centres are this close vertically count as one row when sorting. */
         private const val ROW_PX = 24
 
@@ -45,3 +84,5 @@ class ScreenOcr @Inject constructor() {
         fun render(lines: List<OcrLine>): String = lines.withIndex().joinToString("") { (i, l) -> "[t${i + 1}] \"${l.text}\" @${l.x},${l.y}\n" }
     }
 }
+
+internal data class Recognition(val lines: List<OcrLine> = emptyList(), val error: String? = null)
