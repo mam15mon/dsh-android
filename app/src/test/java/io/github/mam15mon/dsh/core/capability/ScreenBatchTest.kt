@@ -18,6 +18,8 @@ class ScreenBatchTest {
 
     private var display: Int? = 7
     private var takeover = false
+    private var version = 1L
+    private var focus: String? = null
     private var nodes = listOf(node("e1", "加入"), node("e2", "1", "item_quantity", true))
     private var writes = mutableListOf<String>()
     private val calls = mutableListOf<String>()
@@ -56,6 +58,8 @@ class ScreenBatchTest {
                     put("display_id", display)
                     put("package", "shop")
                     put("activity", "Cart")
+                    put("page_version", version)
+                    put("focused", focus)
                     put("nodes", JsonArray(nodes))
                 }.toString())
             }

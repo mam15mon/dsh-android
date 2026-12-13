@@ -45,12 +45,13 @@ private class Journal(directory: File, session: String, private val key: String)
     fun unresolved(target: String) = records.values.any { it.jsonObject.str("pending") == target }
 }
 
-private fun ToolResult.json(): JsonObject {
-    if (!ok) throw BatchStop(errorCode ?: "step_failed")
+private fun ToolResult.json(allowFailure: Boolean = false): JsonObject {
+    val failure = if (ok) "invalid_result" else errorCode ?: "step_failed"
+    if (!ok && !allowFailure) throw BatchStop(failure)
     val first = content.filterIsInstance<Content.Text>().firstOrNull()?.text?.substringBefore('\n')
-        ?: throw BatchStop("invalid_result")
-    return try { Json.parseToJsonElement(first).jsonObject }
-    catch (_: IllegalArgumentException) { throw BatchStop("invalid_result") }
+        ?: throw BatchStop(failure)
+    return try { Json.parseToJsonElement(first) as? JsonObject ?: throw BatchStop(failure) }
+    catch (_: IllegalArgumentException) { throw BatchStop(failure) }
 }
 
 private fun JsonObject.exactTarget(condition: JsonObject) = condition.all { (key, value) ->
@@ -60,17 +61,29 @@ private fun JsonObject.exactTarget(condition: JsonObject) = condition.all { (key
 
 private val userDecision = Regex("支付|付款|授权|允许|确认下单|提交订单|(?:^|[^a-z])(pay|payment|authorize|allow|place order)(?![a-z])", RegexOption.IGNORE_CASE)
 
+// The privileged service can outlive the client process.
+private val processId = java.util.UUID.randomUUID().toString()
+
 private class Page(val tree: JsonObject) {
     val nodes = (tree["nodes"] as? JsonArray)?.map { it as? JsonObject ?: throw BatchStop("invalid_tree") }
         ?: throw BatchStop("invalid_tree")
     val pkg = tree.optStr("package") ?: throw BatchStop("unknown_package")
-    val fingerprint by lazy {
+    val context by lazy {
+        requireBatch(tree.long("page_version") != null && "focused" in tree, "unknown_page")
         digest(buildJsonArray {
+            add(processId)
+            add(tree.getValue("page_version"))
+            add(tree.getValue("focused"))
             add(pkg)
             add(tree["activity"] ?: JsonNull)
             add(tree["width"] ?: JsonNull)
             add(tree["height"] ?: JsonNull)
-            nodes.forEach { add(JsonObject(it - "node")) }
+        })
+    }
+    val fingerprint by lazy {
+        digest(buildJsonArray {
+            add(context)
+            add(JsonArray(nodes))
         })
     }
 
@@ -223,7 +236,7 @@ internal class ScreenBatch(
                 before()
                 checkScreen()
             }
-            checkScreen()
+            if (action == "screen_read" || action == "screen_wait") checkScreen()
             return result
         }
 
@@ -267,7 +280,8 @@ internal class ScreenBatch(
             checkScreen()
             boundCall = CallContext(sid, call.callId, call.unattended, call.deadlineMs, call.viaEngine, p.display)
             val signature = digest(buildJsonArray { add(name); add(JsonObject(input - "operation_id" - "screen")) })
-            val key = digest(buildJsonArray { add(input.str("screen") ?: "default"); add(input.str("operation_id") ?: signature) })
+            // One operation pins its resolved screen and display in the record, even if the default later changes.
+            val key = digest(JsonPrimitive(input.str("operation_id") ?: signature))
             val journal = if (steps.any { it.writes }) Journal(directory, sid, key) else null
             val saved = journal?.saved
             val taps = saved?.get("taps").asList().toMutableSet()
@@ -285,6 +299,7 @@ internal class ScreenBatch(
                     put("screen", screen)
                     put("display_id", p.display)
                     put("completed", p.verified.size)
+                    put("context", page.context)
                     put("page", page.fingerprint)
                     put("app", digest(JsonPrimitive(page.pkg)))
                     put("pending", pending)
@@ -301,33 +316,40 @@ internal class ScreenBatch(
                 return p.result("already_satisfied")
             }
 
-            var previous = saved?.str("page")
             var app = saved?.str("app")
             for (step in steps.drop(p.verified.size)) {
-                p.sent = false
+                val previous = journal?.saved
+                val pending = previous?.str("pending")
+                p.sent = if (pending == null) false else null
                 p.expected = null
                 if (!step.writes) {
                     val page = observe(step)
                     requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
+                    if (journal != null) {
+                        requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
+                        requireBatch(previous == null || previous.str("page") == page.fingerprint, "state_changed")
+                    }
                     app = digest(JsonPrimitive(page.pkg))
                     p.verified.add("observed")
                     checkpoint(page)
-                    previous = page.fingerprint
                     continue
                 }
                 val page = read()
                 requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
                 app = digest(JsonPrimitive(page.pkg))
                 requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
-                val pending = journal!!.saved?.str("pending")
+                checkNotNull(journal)
+                page.context // Reject an unknown page before approval.
+                val satisfied = page.satisfied(step)
                 if (pending != null) {
-                    p.sent = null
-                    requireBatch(page.satisfied(step), "unresolved_write")
+                    requireBatch(satisfied, "unresolved_write")
+                    if (p.verified.size + 1 < steps.size)
+                        requireBatch(previous?.str("context") == page.context, "state_changed")
                 } else {
-                    requireBatch(previous == null || previous == page.fingerprint, "state_changed")
+                    requireBatch(previous == null || previous.str("page") == page.fingerprint, "state_changed")
                 }
-                val after = if (page.satisfied(step)) {
-                    p.verified.add("already_satisfied")
+                val after = if (satisfied) {
+                    p.verified.add(if (pending == null) "already_satisfied" else "verified_after_read")
                     page
                 } else {
                     val target = when (step.action) {
@@ -357,23 +379,32 @@ internal class ScreenBatch(
                     })
                     requireBatch(!journal.unresolved(write), "unresolved_write")
                     if (step.action == "screen_tap") requireBatch(taps.add(JsonPrimitive(write)), "duplicate_tap")
-                    val report = send(step.action, args) {
+                    val response = send(step.action, args) {
                         val fresh = read()
-                        requireBatch(fresh.tree.bool("truncated") != true && fresh.tree["page_version"] == page.tree["page_version"] &&
-                            fresh.fingerprint == page.fingerprint && (target == null || target in fresh.nodes), "state_changed")
+                        requireBatch(fresh.tree.bool("truncated") != true && fresh.fingerprint == page.fingerprint, "state_changed")
+                        requireBatch(!fresh.satisfied(step), "condition_changed")
                         checkpoint(fresh, write)
                         p.sent = null
-                    }.json()
+                    }
+                    val report = response.json(allowFailure = true)
                     bound(report)
                     p.sent = (report["action_sent"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+                    if (p.sent == false) {
+                        if (step.action == "screen_tap") taps.remove(JsonPrimitive(write))
+                        checkpoint(page)
+                    }
+                    if (report["expected_result"] == JsonPrimitive(false)) p.expected = false
+                    checkScreen()
+                    if (!response.ok) throw BatchStop(response.errorCode ?: "step_failed")
                     requireBatch(p.sent == true, "action_unconfirmed")
                     requireBatch(report.str("package") == page.pkg, "package_changed")
-                    if (step.expect != null && report["expected_result"] != JsonPrimitive(true)) {
-                        if (report["expected_result"] == JsonPrimitive(false)) p.expected = false
-                        throw BatchStop("expect_unconfirmed")
-                    }
+                    if (step.expect != null) requireBatch(report["expected_result"] == JsonPrimitive(true), "expect_unconfirmed")
                     val result = read()
                     requireBatch(result.pkg == page.pkg, "package_changed")
+                    requireBatch(result.tree.bool("truncated") != true, "incomplete_tree")
+                    if (step.action == "screen_type") {
+                        requireBatch(result.context == page.context && result.field(step)["node"] == target?.get("node"), "state_changed")
+                    }
                     if (step.action == "screen_scroll" && step.expect == null) {
                         requireBatch(report["ui_changed"] == JsonPrimitive(true) &&
                             page.movedTo(result, step.args.reqStr("direction")), "scroll_unconfirmed")
@@ -385,9 +416,8 @@ internal class ScreenBatch(
                     result
                 }
                 checkpoint(after)
-                previous = after.fingerprint
             }
-            return p.result(if (p.verified.all { it == "already_satisfied" }) "already_satisfied" else "completed")
+            return p.result(if (p.verified.all { it == "already_satisfied" || it == "verified_after_read" }) "already_satisfied" else "completed")
         }
     }
 }

@@ -28,7 +28,10 @@ internal class BatchProgress {
                     addJsonObject {
                         put("index", i)
                         put("status", status)
-                        put("action_sent", if (status == "previously_verified") null else status == "verified")
+                        put("action_sent", when (status) {
+                            "previously_verified", "verified_after_read" -> null
+                            else -> status == "verified"
+                        })
                         put("expected_result", true)
                     }
                 }
