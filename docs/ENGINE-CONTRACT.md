@@ -511,7 +511,7 @@ the registry instead of sending it to the model; the phone does the same.
   text?, sourceEventSeq? }` (no turn; the model never sees them) and notifies `session.query.completed { sessionId,
   commandId, finishReason, finalResponse }` (ignored by the app). The conversation shows each command as its own entry
   after the turn it was sent during, with 正在执行 / 已执行 / 执行失败 and the plugin's text. Only `command/run.args`
-  supplies the displayed arguments. Titles and pre-execution failure records (`app/command { line, error }`) use
+  supplies the displayed arguments. Titles and pre-execution failure records (`app/command { line }`) use
   only `/name`, including when a plugin sets `recordInput: false`.
 - **What a command changes** arrives as ordinary events. A rewind (dsh-rewind-plugin, dsh-purge-community, …)
   appends an **empty** `user/message` or `assistant/message` whose `surfaceOp` is `{ op: 'replace', startSeq, endSeq }`:
