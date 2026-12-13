@@ -547,7 +547,7 @@ fun Composer(
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
             if (showChips && remoteLabel != null) Text(remoteLabel, Modifier.weight(1f, fill = false).padding(horizontal = 6.dp), style = DshType.xs13m,
                 color = c.labelSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (showChips && remoteLabel == null && contextTokens > 0) ContextRing(contextTokens, model.contextWindow, model.contextSource)
+            if (showChips && remoteLabel == null && model.engine == null && contextTokens > 0) ContextRing(contextTokens, model.contextWindow, model.contextSource)
             if (showChips && remoteLabel == null) Box(Modifier.weight(1f, fill = false)) {
                 // Third-party models: the levels the engine reports for them (#46); the chip names the level in effect.
                 val defaultLabel = stringResource(R.string.effort_default)

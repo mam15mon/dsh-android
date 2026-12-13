@@ -296,7 +296,7 @@ class SessionStore @Inject constructor(
         // setPreset changes it): a caller's copy can belong to the previously shown session.
         val session = flowOf(sessionId)
         // Resolving an unknown slash word may start the engine. Re-read running/steerable afterwards.
-        if (session.value.hostId == null && PluginCommand.nameOf(text)?.let { pluginCommand(it) } != null) {
+        if (session.value.hostId == null && PluginCommand.nameOf(text)?.let { extensions.get().store.hasCommand(it) } == true) {
             command(sessionId, text.trim(), images)
             return
         }
@@ -316,10 +316,6 @@ class SessionStore @Inject constructor(
     fun refreshPluginCommands() {
         if (engine.state.value == EngineState.Ready) scope.launch { extensions.get().store.refreshCommands() }
     }
-
-    /** The plugin command [name], asking the engine (started if needed) when the last list does not have it. */
-    private suspend fun pluginCommand(name: String): PluginCommand? =
-        pluginCommands.value.firstOrNull { it.name == name } ?: extensions.get().store.refreshCommands()?.firstOrNull { it.name == name }
 
     /**
      * Runs a plugin's command [line] through `session/query` (js patch 31, ENGINE-CONTRACT §2.8): dsh's registry
@@ -1047,7 +1043,9 @@ class SessionStore @Inject constructor(
     /** A notification of [source]'s generation [gen] (the embedded engine, or a computer's dsh, #51). */
     suspend fun onNotification(method: String, params: JsonObject, gen: Int, source: SdkEngine = engine) {
         if (method.startsWith("android.ext.")) {
-            if (source.androidExtensions && gen == engine.generation && gen > source.retiredGeneration) extensions.get().onNotification(method, params)
+            // Boot notifications can arrive before initialize publishes the new generation.
+            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation)) return
+            extensions.get().onNotification(method, params)
             return
         }
         if (method == "subagent.started") {

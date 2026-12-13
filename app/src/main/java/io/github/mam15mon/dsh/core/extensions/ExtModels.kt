@@ -249,7 +249,8 @@ data class ExtList(
 data class PluginCommand(val name: String, val description: String = "", val hint: String? = null, val plugin: String = "") {
     companion object {
         /** The command name of a `/name` line (dsh's parseCommand: lowercase name, then the end or whitespace), else null. */
-        fun nameOf(line: String): String? = Regex("""^/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])""").find(line.trim())?.groupValues?.get(1)
+        fun nameOf(line: String): String? = commandName.find(line.trim())?.groupValues?.get(1)
+        private val commandName = Regex("""^/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])""")
     }
 }
 

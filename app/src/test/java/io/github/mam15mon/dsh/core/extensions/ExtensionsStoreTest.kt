@@ -74,6 +74,19 @@ class ExtensionsStoreTest {
         assertTrue(s.commands.value.isEmpty())
     }
 
+    @Test fun `known slash commands run directly and unknown names are checked once`() = runBlocking {
+        val s = store()
+        engine.on(ExtMethods.COMMANDS, """{"commands":[{"name":"rewind","plugin":"dsh-rewind"}]}""")
+        assertTrue(s.hasCommand("rewind"))
+        assertTrue(s.hasCommand("rewind"))
+        assertEquals(1, engine.count(ExtMethods.COMMANDS))
+        assertFalse(s.hasCommand("unknown"))
+        assertEquals(2, engine.count(ExtMethods.COMMANDS))
+        engine.on(ExtMethods.COMMANDS, """{"commands":[{"name":"new-command","plugin":"example"}]}""")
+        assertTrue(s.hasCommand("new-command"))
+        assertEquals(listOf("new-command"), s.commands.value.map { it.name })
+    }
+
     @Test fun `an engine without plugin support is reported, not crashed on`() = runBlocking {
         val s = store()
         assertNull(s.refresh())

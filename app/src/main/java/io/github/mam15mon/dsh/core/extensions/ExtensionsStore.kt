@@ -176,6 +176,10 @@ class ExtensionsStore(
         }
     }
 
+    /** Unknown names are checked with the engine once before sending them as ordinary messages. */
+    suspend fun hasCommand(name: String): Boolean =
+        commands.value.any { it.name == name } || refreshCommands()?.any { it.name == name } == true
+
     /** Asks the engine (starting it if needed) for the plugins' commands; null when it cannot say (an older engine). */
     suspend fun refreshCommands(): List<PluginCommand>? {
         _commandLoad.value = DirectoryLoad.Loading
