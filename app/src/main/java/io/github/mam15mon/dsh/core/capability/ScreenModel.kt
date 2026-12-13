@@ -1,9 +1,11 @@
 package io.github.mam15mon.dsh.core.capability
 
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.hypot
 
 /** One element of a screen read, detached from AccessibilityNodeInfo so ids, diffs and effects stay pure. */
+@Serializable
 data class UiElement(
     val cls: String,
     val text: String?,
@@ -16,11 +18,17 @@ data class UiElement(
     val editable: Boolean = false,
     /** Status bar / notification shade (listed under its own header, ignored by diffs and fingerprints). */
     val system: Boolean = false,
+    val bounds: List<Int>? = null,
+    val sensitive: Boolean = false,
+    val windowId: Int? = null,
 ) {
     /** What makes two reads' elements "the same": an edit field keeps its identity while its text changes. */
-    val identity: String get() = if (editable) "$cls\u0000\u0000$desc\u0000$resId" else "$cls\u0000$text\u0000$desc\u0000$resId"
+    val identity: String get() = listOf(windowId, system, cls, editable, if (editable) null else text, desc, resId, sensitive)
+        .joinToString("\u0000")
     val label: String? get() = text?.takeIf { it.isNotBlank() } ?: desc?.takeIf { it.isNotBlank() }
     val readable: Boolean get() = !text.isNullOrBlank() || !desc.isNullOrBlank()
+
+    fun containsText(value: String) = text?.contains(value, true) == true || desc?.contains(value, true) == true
 
     /** `[e3] Button "OK" desc="…" #res {flags} @x,y`, without indentation. */
     fun line(id: String): String = buildString {
@@ -37,7 +45,21 @@ data class UiElement(
 }
 
 /** A screen read with stable ids ([ids] parallel to [elements]). */
-class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement>, val ids: List<String>) {
+@Serializable
+class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement>, val ids: List<String>, val pageVersion: Long = 1) {
+    val focused: String? get() = elements.indices.singleOrNull { !elements[it].system && "focused" in elements[it].flags }?.let(ids::get)
+    val safeForOcr: Boolean get() = elements.none { it.sensitive }
+
+    fun sameLayout(other: Frame): Boolean = pageVersion == other.pageVersion && packageName == other.packageName &&
+        elements.filterNot { it.system } == other.elements.filterNot { it.system } && !systemUiChanged(other)
+
+    fun textIndex(text: String): Int? {
+        val exact = elements.indices.filter { elements[it].text == text || elements[it].desc == text }
+        val candidates = exact.ifEmpty { elements.indices.filter { elements[it].containsText(text) } }
+        if (candidates.size > 1) throw InvalidArgsException("Ambiguous text; use a current node id")
+        return candidates.singleOrNull()
+    }
+
     private val index by lazy { ids.withIndex().associate { it.value to it.index } }
     fun indexOf(id: String): Int? = index[id]
 
@@ -45,7 +67,8 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
     val fingerprint: Int by lazy { elements.filterNot { it.system }.map { it.content() }.hashCode() * 31 + (packageName?.hashCode() ?: 0) }
 
     /** Elements that carry readable text (few of them = custom-drawn UI, try text recognition). */
-    val readableCount: Int get() = elements.count { !it.system && it.readable }
+    val readableCount: Int get() = elements.asSequence().filterNot { it.system || it.sensitive }
+        .mapNotNull { it.label?.trim() }.distinct().count()
 
     private val systemCount: Int get() = elements.count { it.system }
 
@@ -71,33 +94,59 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
  * `e` number, so the ids the model holds are not all invalidated by one refresh. Numbers only go
  * up within one tracker; retired ids remember their element (in the same app) for [resolve].
  */
-class StableIds(private val maxShift: Int = 48, private val maxRelocate: Int = 500, private val prefix: String = "e") {
+class StableIds(
+    private val maxShift: Int = 48, private val maxRelocate: Int = 500, private val prefix: String = "e",
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
     private var next = 1
     private var seq = 0
     var latest: Frame? = null
         private set
-    private val retired = object : LinkedHashMap<String, UiElement>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, UiElement>) = size > 600
+    private var version = 0L
+    private var lastRead = 0L
+    private class Retired(val element: UiElement, val version: Long, val seen: Long)
+    private val retired = object : LinkedHashMap<String, Retired>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Retired>) = size > 600
+    }
+
+    private fun samePage(old: Frame, elements: List<UiElement>): Boolean {
+        val a = old.elements.filterNot { it.system }
+        val b = elements.filterNot { it.system }
+        if (a.firstOrNull()?.windowId != b.firstOrNull()?.windowId) return false
+        val present = b.mapTo(hashSetOf()) { it.identity }
+        return a.count { it.identity !in present } * 2 <= a.size
     }
 
     /** An empty read during a transition (no app, no elements) does not become the base of the next one. */
     @Synchronized
     fun assign(packageName: String?, elements: List<UiElement>): Frame {
-        if (packageName == null && elements.isEmpty()) return Frame(++seq, null, elements, emptyList())
-        val prev = latest?.takeIf { it.packageName == packageName }
-        val free = prev?.elements?.indices?.groupBy { prev.elements[it].identity }?.mapValues { it.value.toMutableList() }.orEmpty()
+        val time = now()
+        if (packageName == null && elements.isEmpty()) return Frame(++seq, null, elements, emptyList(), version)
+        val prev = latest?.takeIf { it.packageName == packageName && time - lastRead <= TTL && samePage(it, elements) }
+        if (prev == null) { version++; retired.clear() }
+        val groups = prev?.elements?.indices?.groupBy { prev.elements[it].identity }.orEmpty()
+        val counts = elements.groupingBy { it.identity }.eachCount()
         val ids = elements.map { e ->
-            val candidates = free[e.identity]
-            val best = candidates?.minByOrNull { j -> dist(prev!!.elements[j], e) }?.takeIf { j -> dist(prev!!.elements[j], e) <= maxShift }
-            if (best != null) { candidates.remove(best); prev!!.ids[best] } else "$prefix${next++}"
+            val old = groups[e.identity].orEmpty()
+            // Never hand an old id to one of several new or equally plausible rows.
+            val match = old.takeIf { it.size == counts[e.identity] }?.singleOrNull { i ->
+                dist(prev!!.elements[i], e) <= maxShift
+            }?.takeIf { i ->
+                old.size == 1 || elements.count { it.identity == e.identity && dist(prev!!.elements[i], it) <= maxShift } == 1
+            }
+            if (match == null) "$prefix${next++}" else prev!!.ids[match]
         }
-        if (prev == null) retired.clear()
         prev?.let { old ->
             val kept = ids.toSet()
-            old.ids.forEachIndexed { i, id -> if (id !in kept) retired[id] = old.elements[i] }
+            old.ids.forEachIndexed { i, id ->
+                val e = old.elements[i]
+                if (id !in kept && groups[e.identity]?.size == 1 && counts[e.identity] == 1 &&
+                    !e.sensitive && (!e.resId.isNullOrBlank() || !e.desc.isNullOrBlank() || (!e.editable && e.readable)))
+                    retired[id] = Retired(e, version, lastRead)
+            }
         }
-        ids.forEach { retired.remove(it) }
-        return Frame(++seq, packageName, elements, ids).also { latest = it }
+        lastRead = time
+        return Frame(++seq, packageName, elements, ids, version).also { latest = it }
     }
 
     sealed interface Lookup {
@@ -116,9 +165,11 @@ class StableIds(private val maxShift: Int = 48, private val maxRelocate: Int = 5
     @Synchronized
     fun resolve(id: String, frame: Frame? = latest): Lookup {
         frame ?: return Lookup.Unknown
+        if (frame !== latest || frame.seq != seq || now() - lastRead > TTL) return Lookup.Gone
         frame.indexOf(id)?.let { return Lookup.Found(it) }
-        val was = retired[id] ?: return if (issued(id)) Lookup.Gone else Lookup.Unknown
-        if (frame.packageName != latest?.packageName) return Lookup.Gone
+        val record = retired[id] ?: return if (issued(id)) Lookup.Gone else Lookup.Unknown
+        if (frame.packageName == null || frame.pageVersion != record.version || now() - record.seen > TTL) return Lookup.Gone
+        val was = record.element
         val i = frame.elements.indices.singleOrNull { frame.elements[it].identity == was.identity }
             ?.takeIf { dist(frame.elements[it], was) <= maxRelocate } ?: return Lookup.Gone
         return Lookup.Relocated(i, frame.ids[i])
@@ -129,6 +180,7 @@ class StableIds(private val maxShift: Int = 48, private val maxRelocate: Int = 5
     private fun dist(a: UiElement, b: UiElement) = hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble())
 
     companion object {
+        const val TTL = 30_000L
         /** "e12", "12" or 12 → "e12"; OCR ids ("t3") stay as they are. */
         fun normalize(raw: String): String = raw.trim().removePrefix("[").removeSuffix("]").let { if (it.toIntOrNull() != null) "e$it" else it.lowercase() }
     }
@@ -149,16 +201,16 @@ class ScreenDiff(val added: List<Int>, val removed: List<Int>, val changed: List
         /** More than this share of the elements came or went: a new page, sent in full. */
         const val PAGE_SHARE = 0.5
 
-        fun of(old: Frame, new: Frame): ScreenDiff {
-            val oldApp = old.elements.indices.filterNot { old.elements[it].system }
-            val newApp = new.elements.indices.filterNot { new.elements[it].system }
+        fun of(old: Frame, new: Frame, includeSystem: Boolean = false): ScreenDiff {
+            val oldApp = old.elements.indices.filterNot { !includeSystem && old.elements[it].system }
+            val newApp = new.elements.indices.filterNot { !includeSystem && new.elements[it].system }
             val oldIds = oldApp.associateBy { old.ids[it] }
             val newIds = newApp.map { new.ids[it] }.toSet()
             val added = newApp.filter { new.ids[it] !in oldIds }
             val removed = oldApp.filter { old.ids[it] !in newIds }
-            val changed = newApp.filter { i -> oldIds[new.ids[i]]?.let { old.elements[it].content() != new.elements[i].content() } == true }
+            val changed = newApp.filter { i -> oldIds[new.ids[i]]?.let { old.elements[it] != new.elements[i] } == true }
             val total = maxOf(oldApp.size, newApp.size, 1)
-            val page = old.packageName != new.packageName || (added.size + removed.size).toDouble() / (2 * total) > PAGE_SHARE ||
+            val page = old.pageVersion != new.pageVersion || old.packageName != new.packageName || (added.size + removed.size).toDouble() / (2 * total) > PAGE_SHARE ||
                 (oldApp.isNotEmpty() && removed.size.toDouble() / oldApp.size > PAGE_SHARE)
             return ScreenDiff(added, removed, changed, page)
         }
