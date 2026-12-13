@@ -196,6 +196,49 @@ class ScreenBatchTest {
         assertTrue(writes.isEmpty())
     }
 
+    @Test fun approvalReleasesScreenButKeepsRootJournalExclusive() = runBlocking {
+        val waiting = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val tool = ScreenBatch(folder.root, { 7 }, { false }) { _, _, call, dispatch ->
+            if (call.sessionId == "a/child") call.waitFor("approval") {
+                waiting.complete(Unit)
+                answer.await()
+            }
+            dispatch()
+            ToolResult.text("""{"screen":"agent","display_id":7,"package":"shop","nodes":[]}""")
+        }.tools.single { it.name == "screen_batch" }
+        val input = Json.parseToJsonElement("""{"steps":[{"action":"screen_read","args":{}}]}""").jsonObject
+        suspend fun runBatch(sid: String) = tool.invoke(input, CallContext(sid, "outer", false))
+        withTimeout(5_000) {
+            val first = async { runBatch("a/child") }
+            waiting.await()
+            assertEquals("batch_busy", runBatch("a").errorCode)
+            assertTrue(runBatch("b").ok)
+            answer.complete(Unit)
+            assertTrue(first.await().ok)
+        }
+    }
+
+    @Test fun blockedWhileWaitingDoesNotDispatchAndReleasesReservation() = runBlocking {
+        var allowed = true
+        var sent = false
+        val tool = ScreenBatch(folder.root, { 7 }, { false }) { _, _, call, dispatch ->
+            call.waitFor("unlock") { allowed = false }
+            dispatch()
+            sent = true
+            ToolResult.text("""{"screen":"agent","display_id":7,"package":"shop","nodes":[]}""")
+        }.tools.single { it.name == "screen_batch" }
+        val input = Json.parseToJsonElement("""{"steps":[{"action":"screen_read","args":{}}]}""").jsonObject
+        val context = CallContext("a", "one", false).apply { runAllowed = { allowed } }
+        try {
+            tool.invoke(input, context)
+            fail("Blocked session must stop")
+        } catch (_: RunBlocked) {
+            assertFalse(sent)
+        }
+        assertTrue(withTimeout(5_000) { tool.invoke(input, CallContext("a", "two", false)) }.ok)
+    }
+
     @Test fun paymentAndPermissionRequireUserEvenByNode() = runBlocking {
         for (label in listOf("立即付款", "确认授权", "Pay now", "Allow")) {
             nodes = listOf(node("e1", label))
