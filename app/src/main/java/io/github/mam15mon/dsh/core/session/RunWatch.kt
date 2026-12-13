@@ -110,6 +110,18 @@ data class ScreenProgress(
     }
 }
 
+/** The SDK cannot certify what took effect across a disconnect. Never restart a turn with tool activity. */
+internal val SessionLive.needsReview: Boolean
+    get() = blocked || hasPendingRequest || events.asReversed().takeWhile { it.type != "turn/start" }.any { it.type == "tool/call" }
+
+val SessionLive.reviewOnly: Boolean
+    get() = events.asReversed().takeWhile { it.type != "turn/start" }.any {
+        it.type == RunWatch.EVENT && it.data.s("hold") in listOf("Batch", "Disconnected", "Expired", "Cancelling")
+    }
+
+val SessionLive.reconnecting: Boolean
+    get() = startingEngine && events.lastOrNull { it.type != RunWatch.EVENT }?.data?.s("kind") == ENGINE_RECOVERING
+
 internal fun LoggedEvent.batchFailure(events: List<LoggedEvent>): ScreenProgress? {
     if (type != "tool/result" || isReplacement()) return null
     val msg = data.o("message") ?: return null
