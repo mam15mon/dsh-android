@@ -120,7 +120,7 @@ internal class ScreenWriteGuard {
         try {
             val result = dispatch()
             val line = (result.content.firstOrNull() as? Content.Text)?.text?.substringBefore('\n')
-            val receipt = line?.takeIf { it.startsWith("{\"action_sent\":") }?.let { Json.parseToJsonElement(it).jsonObject }
+            val receipt = line?.takeIf { it.startsWith('{') }?.let { Json.parseToJsonElement(it) as? JsonObject }
             attempt.needsRead = receipt?.get("action_sent") != JsonPrimitive(false) && receipt?.get("expected_result") != JsonPrimitive(true)
             return result
         } catch (e: CancellationException) {
