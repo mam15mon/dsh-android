@@ -20,6 +20,13 @@ internal class ScreenCondition(expect: JsonObject) {
     fun ocr(text: String?) = textOnly && label != null && text?.contains(label, true) == true
 }
 
+/** A changed layout alone is not evidence that an explicit goal was reached. */
+internal fun String.confirmedExpectation(): Boolean {
+    val receipt = try { Json.parseToJsonElement(substringBefore('\n')) as? JsonObject }
+    catch (_: IllegalArgumentException) { null }
+    return receipt?.get("expected_result") == JsonPrimitive(true)
+}
+
 /** Parsed before dispatch. A malformed expectation must never turn into an unconditional write. */
 internal class ScreenRequest(val name: String, val args: JsonObject) {
     val read = name == "screen_read"

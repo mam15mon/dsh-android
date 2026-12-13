@@ -57,6 +57,26 @@ class AgentStepCacheTest {
         assertNull(r.finish("chat", true, true))
     }
 
+    @Test fun inputAndUnverifiedExpectationsInvalidateTheWholeRecording() {
+        val args = buildJsonObject {
+            put("text", "打卡")
+            put("screen", "agent")
+            put("expect", buildJsonObject { put("text", "成功") })
+        }
+        for (expected in listOf("false", "null", "true")) {
+            val r = Recorder()
+            r.observe(sid, "screen_tap", empty, effective)
+            val result = ToolResult.text("""{"expected_result":$expected}""" + "\nTapped [打卡]").withOutcome(ActionOutcome.Effective)
+            r.observe(sid, "screen_tap", args, result)
+            val steps = r.finish(sid, true, true)
+            if (expected == "true") assertEquals(args, steps!!.last().args) else assertNull(steps)
+        }
+        val r = Recorder()
+        r.observe(sid, "screen_tap", empty, effective)
+        r.observe(sid, "screen_type", buildJsonObject { put("text", "120"); put("node", "e2") }, ToolResult.text("Input sent"))
+        assertNull(r.finish(sid, true, true))
+    }
+
     @Test fun oldRuleDefaultsToDisabled() {
         val spec = RpcJson.decodeFromString(RuleSpec.serializer(), """{"name":"n","trigger":{"type":"time","everyMinutes":30},"action":{"type":"agent","prompt":"p"}}""")
         assertFalse(spec.replaySteps)
