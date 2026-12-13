@@ -13,6 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -94,6 +95,42 @@ class ToolResult(
 open class PermissionMissingException(val what: String) : Exception(what)
 class InvalidArgsException(message: String) : Exception(message)
 internal class RunBlocked : CancellationException("Session is no longer allowed to act")
+
+/** A single screen action with no confirmed outcome needs a fresh read before the same write. */
+internal class ScreenWriteGuard {
+    private data class Key(val root: String, val display: Int, val action: String)
+    private class Attempt { @Volatile var needsRead = false }
+    private val pending = java.util.concurrent.ConcurrentHashMap<Key, Attempt>()
+    private val options = setOf("screen", "expect", "return_mode", "max_nodes", "include_system_ui", "include_unchanged", "ocr", "ocr_region")
+
+    suspend fun invoke(sid: String, display: Int, name: String, args: JsonObject, dispatch: suspend () -> ToolResult): ToolResult {
+        val root = sid.substringBefore('/')
+        if (name == "screen_read") {
+            // A read started before the write finished cannot clear it.
+            val prior = pending.filter { (k, v) -> k.root == root && k.display == display && v.needsRead }
+            return dispatch().also { result ->
+                if (result.ok && result.outcome in listOf(ActionOutcome.ReadChanged, ActionOutcome.ReadUnchanged))
+                    prior.forEach { (k, v) -> pending.remove(k, v) }
+            }
+        }
+        val key = Key(root, display, name + digest(JsonObject(args - options)))
+        val attempt = Attempt()
+        if (pending.putIfAbsent(key, attempt) != null)
+            return ToolResult.error("unresolved_write", "Do not repeat this action. Use screen_read on the same display to verify its effect first.")
+        try {
+            val result = dispatch()
+            val line = (result.content.firstOrNull() as? Content.Text)?.text?.substringBefore('\n')
+            val receipt = line?.takeIf { it.startsWith("{\"action_sent\":") }?.let { Json.parseToJsonElement(it).jsonObject }
+            attempt.needsRead = receipt?.get("action_sent") != JsonPrimitive(false) && receipt?.get("expected_result") != JsonPrimitive(true)
+            return result
+        } catch (e: CancellationException) {
+            attempt.needsRead = e !is RunBlocked
+            throw e
+        } finally {
+            if (!attempt.needsRead) pending.remove(key, attempt)
+        }
+    }
+}
 
 /** One cancellable timer across retries and batch steps. Only explicit user waits stop the clock. */
 internal class ExecutionBudget(private val scope: CoroutineScope, private var remainingMs: Long) {

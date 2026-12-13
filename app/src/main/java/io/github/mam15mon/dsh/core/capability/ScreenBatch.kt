@@ -12,7 +12,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /** Only hashes and progress are persisted. A torn/invalid journal must never look like a new operation. */
-private fun digest(value: JsonElement): String {
+internal fun digest(value: JsonElement): String {
     fun sorted(e: JsonElement): JsonElement = when (e) {
         is JsonObject -> JsonObject(e.toSortedMap().mapValues { sorted(it.value) })
         is JsonArray -> JsonArray(e.map { sorted(it) })
