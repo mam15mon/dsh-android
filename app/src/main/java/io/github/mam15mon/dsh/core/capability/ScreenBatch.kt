@@ -279,6 +279,7 @@ internal class ScreenBatch(
             p.display = if (screen == "main") 0 else agent ?: throw BatchStop("agent_display_off")
             checkScreen()
             boundCall = CallContext(sid, call.callId, call.unattended, call.deadlineMs, call.viaEngine, p.display)
+            boundCall.runAllowed = call.runAllowed
             val signature = digest(buildJsonArray { add(name); add(JsonObject(input - "operation_id" - "screen")) })
             // One operation pins its resolved screen and display in the record, even if the default later changes.
             val key = digest(JsonPrimitive(input.str("operation_id") ?: signature))

@@ -177,7 +177,7 @@ class CapabilityHub @Inject constructor(
         val progress = batchProgress(params)
         val job = scope.async(currentCoroutineContext()[io.github.mam15mon.dsh.core.engine.EngineCalls.Call] ?: kotlin.coroutines.EmptyCoroutineContext) { dispatch(params, true, progress) }
         inFlight.put(key, job)?.cancel(CancellationException("superseded by a new call with the same id"))
-        return try {
+        val result = try {
             job.await()
         } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive) { job.cancel(); throw e }
@@ -185,6 +185,11 @@ class CapabilityHub @Inject constructor(
         } finally {
             inFlight.remove(key, job)
         }
+        if (progress != null && !result.ok && sessionId.isNotBlank()) {
+            // SDK tool/result events arrive independently. Close this session's gate before replying.
+            sessions.get().blockBatch(sessionId, (result.content.first() as Content.Text).text)
+        }
+        return result
     }
 
     /**
@@ -231,6 +236,7 @@ class CapabilityHub @Inject constructor(
         // Answer a little before the engine gives up, so the model gets a clear result instead of a bare timeout.
         val budgetMs = (budget - ANSWER_MARGIN_MS).coerceAtLeast(budget / 2)
         val call = CallContext(sessionId, callId, unattended, SystemClock.elapsedRealtime() + budgetMs, viaEngine)
+        call.runAllowed = { sessions.get().runAllowed(it) }
         call.batchProgress = progress
         val liveKey = liveSeq.incrementAndGet()
         // A screen call without an agent screen to act on works on the user's own screen (AgentScreen.target).
@@ -238,12 +244,15 @@ class CapabilityHub @Inject constructor(
         _live.update { it + (liveKey to LiveCall(sessionId, name, mainScreen, acts = tool.descriptor.risk != Risk.read)) }
         val result = try {
             withTimeoutOrNull(budgetMs) {
+                call.checkRun()
                 // The individual steps own the lock/permission gates and guard accounting.
                 if (progress == null) run(tool, name, args, call) else tool.invoke(args, call)
             }?.also {
                 experience.observe(sessionId, name, args, it)
                 agentStepCache.observe(sessionId, name, args, it)
             }
+        } catch (_: RunBlocked) {
+            progress?.result("run_blocked") ?: ToolResult.error("run_blocked", "Session blocked. Stop and do not retry.")
         } finally {
             _live.update { it - liveKey }
         }
@@ -271,6 +280,7 @@ class CapabilityHub @Inject constructor(
         val tool = allTools.getValue(name)
         val sid = call.sessionId
         denied(tool, sid)?.let { return it }
+        call.checkRun()
         if (tool.risk != Risk.read && !call.unattended) {
             val decision = call.waitFor("approve $name") {
                 sessions.get().onServerRequest("approval/request", buildJsonObject {
@@ -304,7 +314,9 @@ class CapabilityHub @Inject constructor(
         val sessionId = call.sessionId
         autoUnlock.onBusy()
         if (tool.needsUnlock && lock.isLocked && autoUnlock.isReady) {
+            call.checkRun()
             autoUnlock.tryUnlock()
+            call.checkRun()
         }
         if (tool.needsUnlock && lock.isLocked && !agentScreen.canRunWhileLocked(sessionId, args.optStr("screen"), name in CREATE_AGENT_SCREEN_TOOLS)) {
             // The conversation's own unlock slot (only for the user's sessions); a step without a session gets a plain one.
@@ -328,9 +340,9 @@ class CapabilityHub @Inject constructor(
             var result: ToolResult? = null
             while (result == null) {
                 // Re-check right before acting: a call cancelled while it waited must never run late.
-                io.github.mam15mon.dsh.core.engine.EngineCalls.ensureCallActive()
+                call.checkRun()
                 before?.invoke()
-                currentCoroutineContext().ensureActive()
+                if (before != null) call.checkRun()
                 try {
                     result = tool.invoke(args, call)
                 } catch (e: io.github.mam15mon.dsh.core.platform.ShellUnavailableException) {
@@ -349,6 +361,8 @@ class CapabilityHub @Inject constructor(
                 }
             }
             result.also { r -> ShotStore.save(context, sessionId, call.callId, r.content.filterIsInstance<Content.Image>()) }
+        } catch (e: RunBlocked) {
+            throw e
         } catch (e: CancellationException) {
             // Our own cancellation (cancel / stop / deadline) propagates; a timeout inside the tool is a failure.
             currentCoroutineContext().ensureActive()

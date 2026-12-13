@@ -2,6 +2,9 @@ package io.github.mam15mon.dsh.core.capability
 
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.ToolGroup
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -86,6 +89,7 @@ class ToolResult(
 /** Thrown by tools when an Android permission or service is missing. */
 open class PermissionMissingException(val what: String) : Exception(what)
 class InvalidArgsException(message: String) : Exception(message)
+internal class RunBlocked : CancellationException("Session is no longer allowed to act")
 
 /**
  * One capability call. [deadlineMs] (SystemClock.elapsedRealtime) bounds every wait for the user;
@@ -105,8 +109,16 @@ class CallContext(
     @Volatile var waitingFor: String? = null
     internal var batchProgress: BatchProgress? = null
     internal var batchFrame: Frame? = null
+    internal var runAllowed: (suspend (String) -> Boolean)? = null
 
-    internal fun checkBatchFrame(frame: Frame) {
+    internal suspend fun checkRun() {
+        currentCoroutineContext().ensureActive()
+        if (sessionId.isNotEmpty() && runAllowed?.invoke(sessionId) == false) throw RunBlocked()
+        currentCoroutineContext().ensureActive()
+    }
+
+    internal suspend fun checkBatchFrame(frame: Frame) {
+        checkRun()
         if (boundDisplayId == null) return
         val previous = batchFrame
         if (previous == null || !previous.sameLayout(frame) || previous.ids != frame.ids)
@@ -115,8 +127,11 @@ class CallContext(
 
     /** Runs a user-facing wait, recording what it waits for (cleared when it ends or is cancelled). */
     suspend fun <T> waitFor(what: String, block: suspend () -> T): T {
+        checkRun()
         waitingFor = what
-        try { return block() } finally { waitingFor = null }
+        val result = try { block() } finally { waitingFor = null }
+        checkRun()
+        return result
     }
 }
 
