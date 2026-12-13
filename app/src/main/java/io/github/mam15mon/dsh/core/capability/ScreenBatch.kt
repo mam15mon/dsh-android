@@ -382,6 +382,7 @@ internal class ScreenBatch(
                 }
                 val after = if (satisfied) {
                     p.verified.add(if (pending == null) "already_satisfied" else "verified_after_read")
+                    if (pending != null) p.lastSuccessAt = System.currentTimeMillis()
                     page
                 } else {
                     val target = when (step.action) {
@@ -431,6 +432,7 @@ internal class ScreenBatch(
                     }
                     val report = response.json(allowFailure = true)
                     bound(report)
+                    if (report["focus_changed"] == JsonPrimitive(true)) p.focusChanged = true
                     p.sent = (report["action_sent"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
                     if (p.sent == false) notSent()
                     if (report["expected_result"] == JsonPrimitive(false)) p.expected = false
@@ -453,6 +455,7 @@ internal class ScreenBatch(
                         throw BatchStop("verification_failed")
                     }
                     p.verified.add("verified")
+                    p.lastSuccessAt = System.currentTimeMillis()
                     result
                 }
                 checkpoint(after)

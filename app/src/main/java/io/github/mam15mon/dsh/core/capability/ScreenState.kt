@@ -79,12 +79,16 @@ internal class ScreenRequest(val name: String, val args: JsonObject) {
     }
 }
 
-internal data class ScreenInfo(val display: Int, val width: Int?, val height: Int?) {
+internal data class ScreenInfo(
+    val display: Int, val width: Int?, val height: Int?, val tasks: List<TaskRow> = emptyList(),
+) {
     fun metadata(f: Frame?) = buildJsonObject {
         put("screen", if (display == 0) "main" else "agent")
         put("display_id", display)
         put("package", f?.packageName)
-        put("activity", JsonNull)
+        // TaskInfo supplies both fields from the top ComponentName. Never borrow another display's task.
+        val task = tasks.singleOrNull { it.displayId == display && it.visible != false && it.packageName == f?.packageName }
+        put("activity", task?.takeIf { it.visible == true && it.packageName.isNotBlank() }?.topActivity?.takeIf { it.isNotBlank() })
         put("width", width)
         put("height", height)
         put("focused", f?.focused)
@@ -126,16 +130,17 @@ internal class ScreenState {
 
     suspend fun observe(
         request: ScreenRequest, info: ScreenInfo, read: suspend () -> Frame, recognize: suspend (Frame) -> Recognition,
+        tasks: suspend () -> List<TaskRow> = { emptyList() },
     ): ToolResult {
         val timeout = (request.args.int("timeoutMs") ?: 10_000).coerceIn(500, 30_000)
         val end = System.nanoTime() + timeout * 1_000_000L
         while (true) {
             val f = read()
+            if (!request.wait) return result(request, info.copy(tasks = tasks()), f, recognize(f))
             val ocr = recognize(f)
-            if (!request.wait) return result(request, info, f, ocr)
             val remaining = (end - System.nanoTime()) / 1_000_000
             if (remaining >= 0 && request.matches(f, ocr) == true)
-                return result(request, info, f, ocr, done = "Condition met")
+                return result(request, info.copy(tasks = tasks()), f, ocr, done = "Condition met")
             if (remaining <= 0)
                 return ToolResult.error("wait_timeout", "${info.action(f, false, null, false)}\nTimed out waiting for screen condition")
             delay(minOf(250L, remaining))

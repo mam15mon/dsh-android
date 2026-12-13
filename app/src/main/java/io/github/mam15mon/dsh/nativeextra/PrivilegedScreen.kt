@@ -75,9 +75,16 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         context.getSystemService(DisplayManager::class.java).getDisplay(display)?.getRealMetrics(metrics)
         val info = ScreenInfo(display, metrics.widthPixels.takeIf { it > 0 }, metrics.heightPixels.takeIf { it > 0 })
 
+        // Reuse the binder that produced this frame. Metadata must never start a second service.
+        lateinit var source: io.github.mam15mon.dsh.core.platform.IShellService
+        suspend fun tasks() = withContext(Dispatchers.IO) {
+            runCatching { TaskRow.parse(source.tasks()) }.getOrDefault(emptyList())
+        }
+
         suspend fun read(): Frame {
             val data = withContext(Dispatchers.IO) {
-                JSONObject(shell.service().screen("screen_read", JSONObject().put("_frame", true).toString(), session, display))
+                source = shell.service()
+                JSONObject(source.screen("screen_read", JSONObject().put("_frame", true).toString(), session, display))
             }
             check(data.getBoolean("ok")) { data.optString("text") }
             val compressed = Base64.decode(data.getString("frame"), Base64.NO_WRAP)
@@ -91,7 +98,7 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
                     pkg = it.packageName
                     if (call.boundDisplayId != null && request.read) call.batchFrame = it
                 }
-            }, ::recognize)
+            }, ::recognize, ::tasks)
             return PrivilegedResult(result, pkg)
         }
 
@@ -126,7 +133,7 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
             val (after, stable) = settledFrame(name, ::read)
             val title = sent.getString("text") + if (after.packageName != null && after.packageName != before.packageName)
                 "\nEffect: switched to ${after.packageName} (${after.packageName})." else ""
-            val result = state.result(request, info, after, recognize(after), before, title, stable)
+            val result = state.result(request, info.copy(tasks = tasks()), after, recognize(after), before, title, stable)
             PrivilegedResult(result, after.packageName)
         } catch (e: CancellationException) {
             throw e

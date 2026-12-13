@@ -39,6 +39,18 @@ class ScreenStateTest {
         assertEquals("t1", tree.getValue("ocr").jsonArray.single().jsonObject.str("node"))
     }
 
+    @Test fun activityRequiresOneVisibleTaskForThisDisplayAndPackage() {
+        val row = TaskRow(10, 7, "app", "app.Cart", true, true)
+        val main = row.copy(displayId = 0, topActivity = "app.Other")
+        fun page(vararg rows: TaskRow) = info.copy(tasks = rows.toList()).metadata(frame)["activity"]
+        assertEquals(JsonPrimitive("app.Cart"), page(main, row))
+        assertEquals(JsonNull, page(main, row.copy(packageName = "other")))
+        assertEquals(JsonNull, page(row.copy(visible = null)))
+        assertEquals(JsonNull, page(row.copy(visible = false)))
+        assertEquals(JsonNull, page(row.copy(topActivity = "")))
+        assertEquals(JsonNull, page(row, row.copy(taskId = 11)))
+    }
+
     @Test fun hiddenInputCannotMatchOrReachTree() {
         val secret = ids.assign("app", listOf(a.copy(sensitive = true, text = "secret", desc = "hidden")))
         assertFalse(secret.safeForOcr)

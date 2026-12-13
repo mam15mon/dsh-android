@@ -14,6 +14,8 @@ internal class BatchProgress {
     var display: Int? = null
     var pkg: String? = null
     var activity: String? = null
+    var focusChanged = false
+    var lastSuccessAt: Long? = null
     val verified = mutableListOf<String>()
     var sent: Boolean? = null
     var expected: Boolean? = null
@@ -46,6 +48,8 @@ internal class BatchProgress {
             put("display_id", display)
             put("package", pkg)
             put("activity", activity)
+            if (focusChanged) put("focus_changed", true)
+            lastSuccessAt?.let { put("last_success_at", it) }
         }.toString()
         return if (reason == "completed" || reason == "already_satisfied") ToolResult.text(json)
         else ToolResult.error(reason, json)

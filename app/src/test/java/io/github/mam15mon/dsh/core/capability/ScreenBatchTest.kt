@@ -40,7 +40,7 @@ class ScreenBatchTest {
     }
 
     private fun report(sent: Boolean? = true, expected: Boolean? = true, id: Int = 7) =
-        ToolResult.text("""{"screen":"agent","display_id":$id,"package":"shop","action_sent":$sent,"ui_changed":true,"expected_result":$expected}""" + "\ndiff")
+        ToolResult.text("""{"screen":"agent","display_id":$id,"package":"shop","action_sent":$sent,"ui_changed":true,"focus_changed":true,"expected_result":$expected}""" + "\ndiff")
 
     // Reconstruct the executor on each call, sharing only its on-disk journal.
     private fun executor() = ScreenBatch(folder.root, { display }, { takeover }) { action, args, call, dispatch ->
@@ -123,6 +123,8 @@ class ScreenBatchTest {
         assertEquals(1, json.int("completed"))
         assertEquals("Cart", json.str("activity"))
         assertEquals(7, json.int("display_id"))
+        assertEquals(true, json.bool("focus_changed"))
+        assertTrue(json.long("last_success_at")!! > 0)
         invoke("screen_set_quantity", """{"quantity":3,"operation_id":"cart","resource_id":"item_quantity"}""", "already_satisfied")
         invoke("screen_set_quantity", quantity.replace("cart", "new"), "already_satisfied")
         invoke("screen_set_quantity", quantity.replace(":3", ":4"), "operation_conflict")
