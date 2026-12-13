@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.session
 
 import io.github.mam15mon.dsh.core.engine.RpcJson
+import io.github.mam15mon.dsh.core.engine.nextEngineGeneration
 import io.github.mam15mon.dsh.core.extensions.PluginCommand
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -9,6 +10,17 @@ import org.junit.Test
 
 /** #100: a plugin's "/" commands in the conversation, and what a rewind takes back from it. */
 class PluginCommandProjectionTest {
+    @Test fun firstFailedStartupDoesNotRetireTheSuccessfulRetry() {
+        val failed = nextEngineGeneration(current = 0, retired = 0)
+        val ready = nextEngineGeneration(current = 0, retired = failed)
+        assertEquals(1, failed)
+        assertEquals(2, ready)
+        assertEquals(3, nextEngineGeneration(current = ready, retired = failed))
+        val live = SessionLive("s").withLogged(run(1, "c", "echo", ""))
+        assertEquals(setOf("c"), live.activeCommandIds)
+        assertEquals(emptySet<String>(), live.withLogged(done(2, "c", "success", "ok")).activeCommandIds)
+    }
+
     @Test fun consecutiveRewindsResolveBothEndpointsInTheReplacedSurface() {
         fun rewind(seq: Long, from: Long, to: Long) = ev(seq, "user/message",
             """{"content":[],"$SURFACE_OP_KEY":{"op":"replace","startSeq":$from,"endSeq":$to}}""")

@@ -1097,7 +1097,7 @@ class SessionStore @Inject constructor(
     suspend fun onNotification(method: String, params: JsonObject, gen: Int, source: SdkEngine = engine) {
         if (method.startsWith("android.ext.")) {
             // Boot notifications can arrive before initialize publishes the new generation.
-            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation || gen == engine.generation && gen <= engine.retiredGeneration)) return
+            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation || gen <= engine.retiredGeneration)) return
             extensions.get().onNotification(method, params)
             return
         }
@@ -1141,7 +1141,7 @@ class SessionStore @Inject constructor(
                         if (type == "command/run" && (!source.androidExtensions || gen <= source.retiredGeneration)) next else next.withLogged(logged)
                     }
                 }
-                if (type == "command/run" && source.androidExtensions && gen == engine.generation) {
+                if (type == "command/run" && source.androidExtensions && gen == engine.generation && gen > source.retiredGeneration) {
                     val name = data.s("name")
                     val id = data.s("commandId")
                     if (name != null && id != null) pluginQueries.started(sessionId, name, id)
