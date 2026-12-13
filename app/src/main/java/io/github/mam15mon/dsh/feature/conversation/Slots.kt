@@ -133,8 +133,10 @@ fun ApprovalCard(a: PendingApproval, onAnswer: (ApprovalOutcome) -> Unit) {
 
 /** The composer slot's permission wait: the Shizuku guide for shell steps, else the Android permission card. */
 @Composable
-fun PermissionCard(p: PendingPermission, onAnswer: (Boolean) -> Unit) {
-    if (p.what == SHIZUKU_WHAT) ShizukuCard(p, onAnswer) else SystemPermissionCard(p, onAnswer)
+fun PermissionCard(p: PendingPermission, paused: Boolean = false, onAnswer: (Boolean) -> Unit) {
+    if (p.what == SHIZUKU_WHAT) {
+        if (!paused) ShizukuCard(p, onAnswer)
+    } else SystemPermissionCard(p, paused, onAnswer)
 }
 
 /**
@@ -159,7 +161,7 @@ private fun ShizukuCard(p: PendingPermission, onAnswer: (Boolean) -> Unit) {
  * user comes back from the system page (auto-continues when the permission is now granted).
  */
 @Composable
-private fun SystemPermissionCard(p: PendingPermission, onAnswer: (Boolean) -> Unit) {
+private fun SystemPermissionCard(p: PendingPermission, paused: Boolean, onAnswer: (Boolean) -> Unit) {
     val c = Dsh.colors
     val context = LocalContext.current
     val zh = isZh()
@@ -181,6 +183,7 @@ private fun SystemPermissionCard(p: PendingPermission, onAnswer: (Boolean) -> Un
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
+    if (paused) return // Keep the launcher registered for an Android result already in flight.
     AttentionCard(stringResource(R.string.perm_card_strip), answered, body = {
         Text(item?.title(zh) ?: p.what, style = DshType.s14m.copy(lineHeight = DshType.base16.lineHeight), color = c.labelPrimary)
         Text(stringResource(R.string.perm_card_body, stringResource(ToolPresentation.info(p.toolName).title)), style = DshType.xs13, color = c.labelSecondary)
@@ -242,13 +245,14 @@ private fun takeoverKind(kind: String) = when (kind) {
 
 /** dsh QuestionComposer — replaces the composer: options with index badges, custom answer, pager. */
 @Composable
-fun QuestionCard(q: PendingQuestion, onSubmit: (Map<String, Pair<List<String>, String?>>) -> Unit, onSkip: () -> Unit) {
+fun QuestionCard(q: PendingQuestion, paused: Boolean = false, onSubmit: (Map<String, Pair<List<String>, String?>>) -> Unit, onSkip: () -> Unit) {
     val c = Dsh.colors
     var page by remember(q.requestKey) { mutableStateOf(0) }
     val selected = remember(q.requestKey) { mutableStateMapOf<String, Set<String>>() }
     val custom = remember(q.requestKey) { mutableStateMapOf<String, String>() }
     var submitting by remember(q.requestKey) { mutableStateOf(false) }
     var invalid by remember(q.requestKey) { mutableStateOf(false) }
+    if (paused) return // Preserve the page, selections and draft until explicit resume.
     val question = q.questions.getOrNull(page) ?: return
     val settled = rememberSettled(400)
     LaunchedEffect(submitting) { if (submitting) { delay(15_000); submitting = false } }

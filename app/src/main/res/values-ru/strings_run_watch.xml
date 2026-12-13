@@ -1,0 +1,30 @@
+<resources>
+    <string name="watch_pause">Приостановить</string>
+    <string name="watch_paused">Приостановлено</string>
+    <string name="watch_timeout">Пауза после 15 минут ожидания</string>
+    <string name="watch_expired">Запрос истёк. Проверьте ход работы в этом чате.</string>
+    <string name="watch_lost">Связь потеряна. Проверьте результаты действий.</string>
+    <string name="watch_reconnecting">Повторное подключение…</string>
+    <string name="watch_review">Проверить ход работы</string>
+    <string name="watch_review_hint">Перед новой командой проверьте историю и текущий экран.</string>
+    <string name="watch_hold_hint">Пауза при следующем запросе. Отправленные действия нельзя отозвать.</string>
+    <string name="watch_cancel_pending">Следующие действия отменены. Ждём завершения запроса.</string>
+    <string name="watch_waiting">Ожидание %1$s</string>
+    <string name="watch_batch">Пакетная операция приостановлена</string>
+    <string name="watch_progress">Выполнено %1$d из %2$d</string>
+    <string name="watch_completed">Выполнено шагов · %1$d</string>
+    <string name="watch_sent">Действие отправлено</string>
+    <string name="watch_unsent">Действие не отправлено</string>
+    <string name="watch_unknown">Результат не проверен</string>
+    <string name="watch_achieved">Цель достигнута</string>
+    <string name="watch_unmet">Цель не достигнута</string>
+    <string name="watch_timed_out">Время ожидания истекло</string>
+    <string name="watch_denied">Нет разрешения</string>
+    <string name="watch_not_found">Не удалось однозначно определить цель</string>
+    <string name="watch_cancelled">Действие прервано</string>
+    <string name="watch_failed">Ошибка шага. Проверьте ход работы.</string>
+    <string name="watch_tool_group">История вызовов</string>
+    <string name="watch_tool_batch">Пакет действий на экране</string>
+    <string name="watch_tool_time">Время инструмента %1$s</string>
+    <string name="watch_task">Текущая задача</string>
+</resources>

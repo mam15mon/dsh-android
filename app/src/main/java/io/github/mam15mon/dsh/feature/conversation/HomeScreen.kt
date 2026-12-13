@@ -130,13 +130,13 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
     LaunchedEffect(prefill, live.sessionId) {
         if (live.sessionId == vm.id) prefill?.let { composer.text = it; vm.prefill.value = null }
     }
-    val empty = conv.isEmpty && !live.running
+    val empty = conv.isEmpty && !live.running && !live.blocked && !live.hasPendingRequest
     // …and 轨迹, a view of the same session (not a page): Back returns to 对话.
     BackHandler(view == SessionView.Trajectory) { vm.view.value = SessionView.Chat }
     // While the run waits on the user (approval / question / permission / takeover card) nothing is
     // happening, so stop the "working" animations: the UI settles to idle, which also lets
     // accessibility services and UI automation read the card's buttons.
-    val waitingOnUser = live.approval != null || live.question != null || live.permission != null || live.takeover != null
+    val waitingOnUser = live.hasPendingRequest || live.blocked
     val context = androidx.compose.ui.platform.LocalContext.current
     val rootVersion by NativeRoot.version.collectAsStateWithLifecycle()
     val linkBase = remember(live.workspace, conv.cwd, rootVersion) {
@@ -185,10 +185,7 @@ private fun ConversationPane(vm: HomeViewModel, onMenu: () -> Unit, onSettings: 
         if (!empty && view == SessionView.Chat) BottomDock(vm, composer, settings, live, conv, onAutomation, onSettings)
         else if (view == SessionView.Trajectory) {
             // Trajectory has no composer: keep the run stoppable from here.
-            if (live.running) Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), contentAlignment = Alignment.Center) {
-                io.github.mam15mon.dsh.core.designsystem.DButton(stringResource(R.string.stop_generating), { vm.stop() },
-                    variant = io.github.mam15mon.dsh.core.designsystem.BtnVariant.Outline, icon = R.drawable.dsw_stop_fill)
-            } else Spacer(Modifier.navigationBarsPadding())
+            Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp)) { RunDock(vm, live) }
         }
     }
     }
@@ -222,7 +219,7 @@ private fun EmptyHero(vm: HomeViewModel, composer: ComposerState, settings: Sett
 private fun BottomDock(vm: HomeViewModel, composer: ComposerState, settings: Settings, live: SessionLive, conv: Conversation, onAutomation: () -> Unit, onSettings: (String?) -> Unit) {
     Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (live.running) TodoDock(conv.todos, writtenThisTurn = conv.turns.lastOrNull()?.let { it.status == io.github.mam15mon.dsh.core.session.TurnStatus.Running && it.todos != null } == true)
-        QueueDock(live.queue, onEdit = { q -> vm.removeQueued(q.id); composer.text = q.text }, onDelete = { vm.removeQueued(it.id) }, onSendNow = { vm.sendQueuedNow(it.id) })
+        if (!live.blocked) QueueDock(live.queue, onEdit = { q -> vm.removeQueued(q.id); composer.text = q.text }, onDelete = { vm.removeQueued(it.id) }, onSendNow = { vm.sendQueuedNow(it.id) })
         Box(Modifier.padding(horizontal = 8.dp)) { ComposerSlot(vm, composer, settings, live, conv, hero = false, onAutomation = onAutomation, onManageModes = { onSettings("Modes") },
             onPrices = { onSettings("Model") }) }
     }
@@ -293,7 +290,7 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
     val usage by vm.usage.collectAsStateWithLifecycle()
     var usageOpen by remember { androidx.compose.runtime.mutableStateOf(false) }
     if (usageOpen) UsageSheet(usage, settings, remote = remote != null, onPrices = onPrices, onDismiss = { usageOpen = false })
-    val cardShown = live.takeover != null || live.permission != null || live.approval != null || live.question != null
+    val cardShown = live.hasPendingRequest || live.blocked
     // A summon can land just before the panel switches to its recent session (a new composer, so a new
     // VoiceInput): a request taken in the last moment is replayed on the new one.
     var handled by remember { mutableIntStateOf(0) }
@@ -309,15 +306,18 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
         composer.text = listOf(draft, composer.text).filter { it.isNotBlank() }.joinToString("\n\n")
         vm.consumeRestoredDraft()
     }
+    Column {
+    RunDock(vm, live)
     when {
-        live.takeover != null -> TakeoverCard(live.takeover) { vm.answerTakeover(live.takeover.requestKey, it) }
-        live.permission != null -> PermissionCard(live.permission) { vm.answerPermission(live.permission.requestKey, it) }
-        live.approval != null -> ApprovalCard(live.approval) { vm.approve(live.approval, it) }
-        live.question != null -> QuestionCard(live.question, onSubmit = { vm.answer(live.question, it) }, onSkip = { vm.skipQuestion(live.question) })
+        live.blocked && live.permission == null && live.question == null -> Unit
+        live.takeover != null && !live.blocked -> TakeoverCard(live.takeover) { vm.answerTakeover(live.takeover.requestKey, it) }
+        live.permission != null -> PermissionCard(live.permission, paused = live.blocked) { vm.answerPermission(live.permission.requestKey, it) }
+        live.approval != null && !live.blocked -> ApprovalCard(live.approval) { vm.approve(live.approval, it) }
+        live.question != null -> QuestionCard(live.question, paused = live.blocked, onSubmit = { vm.answer(live.question, it) }, onSkip = { vm.skipQuestion(live.question) })
         else -> Composer(
             composer, live.running, live.preset, vm::setPreset, model.choice, settings.providers, model.effort, vm::setModel, vm::setEffort, conv.contextTokens,
             onSend = { voice.cancel(); send() },
-            onStop = { vm.stop() },
+            onStop = { vm.cancelRun(live.sessionId) },
             reasoning = model.reasoning(settings.reasoningCatalog), reasoningChoice = model.reasoningChoice, onReasoning = vm::setReasoning,
             // #53: this conversation's own model is gone; the next message runs on the default.
             modelNotice = live.model?.takeIf { model.fellBack }?.let { stringResource(R.string.session_model_gone, modelLabel(it.model), modelLabel(model.choice.model)) },
@@ -353,5 +353,6 @@ fun ComposerSlot(vm: ConversationController, composer: ComposerState, settings: 
             voice = voice,
             remoteLabel = remote?.label,
         )
+    }
     }
 }

@@ -166,7 +166,11 @@ open class ConversationController(
     /** The composer took [SessionLive.restoredDraft] (queued messages handed back after a stop or failure). */
     fun consumeRestoredDraft() = store.consumeRestoredDraft(sessionId.value)
 
-    fun stop() = viewModelScope.launch { store.stop(sessionId.value) }
+    fun stop() = store.cancelRun(sessionId.value)
+    fun pauseRun(id: String) = store.pauseRun(id)
+    fun resumeRun(id: String) = store.resumeRun(id)
+    fun cancelRun(id: String) = store.cancelRun(id)
+    fun reviewRun(id: String) = store.reviewRun(id)
     /** Ends the link to this conversation's computer (its runs stop); the next message connects again. */
     fun disconnectRemote() = viewModelScope.launch { remote.value?.let { store.stop(sessionId.value); remotes.reset(it.hostId) } }
     /**

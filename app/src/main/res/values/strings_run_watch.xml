@@ -1,0 +1,30 @@
+<resources>
+    <string name="watch_pause">暂停</string>
+    <string name="watch_paused">已暂停</string>
+    <string name="watch_timeout">等待已满 15 分钟，已暂停</string>
+    <string name="watch_expired">原请求已失效，请在本会话核验进度</string>
+    <string name="watch_lost">连接中断，操作结果需核验</string>
+    <string name="watch_reconnecting">正在重新连接…</string>
+    <string name="watch_review">核验进度</string>
+    <string name="watch_review_hint">请先核对历史记录和当前页面，再发送新指令。</string>
+    <string name="watch_hold_hint">将在下一次请求时暂停，已发出的操作无法撤回。</string>
+    <string name="watch_cancel_pending">已取消后续操作，等待当前请求结束</string>
+    <string name="watch_waiting">已等待 %1$s</string>
+    <string name="watch_batch">批量操作已暂停</string>
+    <string name="watch_progress">已完成 %1$d/%2$d</string>
+    <string name="watch_completed">已完成 %1$d 步</string>
+    <string name="watch_sent">动作已发送</string>
+    <string name="watch_unsent">动作未发送</string>
+    <string name="watch_unknown">结果待核验</string>
+    <string name="watch_achieved">目标已达成</string>
+    <string name="watch_unmet">目标未达成</string>
+    <string name="watch_timed_out">等待超时</string>
+    <string name="watch_denied">未获授权</string>
+    <string name="watch_not_found">无法唯一确定目标</string>
+    <string name="watch_cancelled">操作已中止</string>
+    <string name="watch_failed">步骤失败，请核验进度</string>
+    <string name="watch_tool_group">工具调用记录</string>
+    <string name="watch_tool_batch">屏幕批量操作</string>
+    <string name="watch_tool_time">工具用时 %1$s</string>
+    <string name="watch_task">当前任务</string>
+</resources>
