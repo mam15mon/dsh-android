@@ -73,6 +73,21 @@ class AppExperienceTest {
             return r.route("s1") == null
         }
         assertTrue(broken { observe("s1", "screen_type", args("text" to "hello"), true, "Typed", ActionOutcome.Effective, null) })
+        fun batch(action: String) = buildJsonObject {
+            putJsonArray("steps") {
+                addJsonObject { put("action", "screen_read"); put("args", args()) }
+                addJsonObject {
+                    put("action", action)
+                    put("args", if (action == "screen_type") args("node" to "e2", "text" to "120") else args("text" to "隐私"))
+                    if (action == "screen_tap") put("expect", args("text" to "隐私设置"))
+                }
+            }
+        }
+        for (action in listOf("screen_tap", "screen_type")) {
+            assertTrue(broken { observe("s1", "screen_batch", batch(action), true, "completed", null, null) })
+        }
+        assertFalse(broken { observe("s1", "screen_batch", batch("screen_wait"), true, "completed", null, null) })
+        assertTrue(broken { observe("s1", "screen_set_quantity", args("resource_id" to "qty"), true, "completed", null, null) })
         assertTrue(broken {
             observe("s1", "screen_tap", args("node" to "e1", "expect" to "goal"), true,
                 """{"expected_result":false}""" + "\nTapped [订单]", ActionOutcome.Effective, null)

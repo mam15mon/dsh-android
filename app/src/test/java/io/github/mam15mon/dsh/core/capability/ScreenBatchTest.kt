@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.capability
 
 import io.github.mam15mon.dsh.core.model.Risk
+import io.github.mam15mon.dsh.core.model.ToolGroup
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -20,6 +21,7 @@ class ScreenBatchTest {
     private var takeover = false
     private var version = 1L
     private var focus: String? = null
+    private var ocr: OcrLine? = null
     private var nodes = listOf(node("e1", "加入"), node("e2", "1", "item_quantity", true))
     private var writes = mutableListOf<String>()
     private val calls = mutableListOf<String>()
@@ -61,6 +63,14 @@ class ScreenBatchTest {
                     put("page_version", version)
                     put("focused", focus)
                     put("nodes", JsonArray(nodes))
+                    putJsonArray("ocr") {
+                        ocr?.let { line -> addJsonObject {
+                            put("node", "t${calls.size}")
+                            put("text", line.text)
+                            put("x", line.x)
+                            put("y", line.y)
+                        } }
+                    }
                 }.toString())
             }
             "screen_wait" -> report(sent = false)
@@ -119,6 +129,23 @@ class ScreenBatchTest {
         assertEquals(1, writes.size)
         val saved = folder.root.listFiles()!!.single().readText()
         for (value in listOf("shop", "item_quantity", "加入", "session", "cart")) assertFalse(saved.contains(value))
+    }
+
+    @Test fun pendingQuantityCannotBeVerifiedByAnotherFieldWithTheSameResourceId() = runBlocking {
+        val input = quantity.replace(":3", ":120")
+        write = { _, _ ->
+            nodes = listOf(nodes.first(), node("e3", "120", "item_quantity", true))
+            report()
+        }
+        repeat(2) {
+            assertEquals(0, invoke("screen_set_quantity", input, "state_changed").int("completed"))
+        }
+        nodes = listOf(nodes.first(), node("e3", "1", "item_quantity", true))
+        invoke("screen_set_quantity", input.replace("cart", "another"), "unresolved_write")
+        nodes = listOf(nodes.first(), node("e2", "120", "item_quantity", true))
+        val late = invoke("screen_set_quantity", input, "already_satisfied")
+        assertEquals("verified_after_read", late.getValue("steps").jsonArray.single().jsonObject.str("status"))
+        assertEquals(listOf("screen_type"), writes)
     }
 
     @Test fun quantityNeedsOneEditableNumericQuantityField() = runBlocking {
@@ -194,6 +221,21 @@ class ScreenBatchTest {
         display = null
         invoke("screen_set_quantity", quantity.replaceFirst("{", """{"screen":"agent","""), "agent_display_off")
         assertTrue(writes.isEmpty())
+    }
+
+    @Test fun approvalBindsOcrTextAndPositionButNotTransientLineIds() = runBlocking {
+        val product = OcrLine("商品 A", 20, 40)
+        nodes = listOf(nodes.first())
+        for (changed in listOf(product.copy(text = "商品 B"), product.copy(x = 120))) {
+            ocr = product
+            gate = { if (it == "screen_tap") ocr = changed }
+            invoke("screen_find_and_tap", tap, "state_changed")
+            assertTrue(writes.isEmpty())
+        }
+        gate = {}
+        ocr = product
+        invoke("screen_find_and_tap", tap, "completed")
+        assertEquals(listOf("screen_tap"), writes)
     }
 
     @Test fun approvalReleasesScreenButKeepsRootJournalExclusive() = runBlocking {
@@ -309,6 +351,47 @@ class ScreenBatchTest {
         assertEquals(listOf("screen_tap", "screen_tap"), writes)
     }
 
+    @Test fun guardStoppingOnFinalReadLeavesNoPendingTapAfterReset() = runBlocking {
+        val guard = ActionGuard()
+        val state = ScreenState()
+        val info = ScreenInfo(7, 1080, 2400)
+        val ids = StableIds()
+        val call = CallContext("session", "outer", false)
+        var approvals = 0
+        val read = object : Tool("screen_read", ToolGroup.Screen, Risk.read, true, "", {}) {
+            override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+                val label = if (writes.isEmpty()) "加入" else "已加入"
+                val frame = ids.assign("shop", listOf(UiElement("Button", label, null, "status", 20, 30)))
+                return state.result(ScreenRequest(name, args), info, frame, Recognition())
+            }
+        }
+        val click = object : Tool("screen_tap", ToolGroup.Screen, Risk.write, true, "", {}) {
+            override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+                writes += name
+                return report()
+            }
+        }
+        val batch = ScreenBatch(folder.root, { 7 }, { false }) { action, args, context, before ->
+            val tool = if (action == "screen_read") read else click
+            if (tool === click) approvals++
+            guard.before("session", tool, args)?.let { throw BatchStop("loop_guard") }
+            before()
+            if (tool === click) guard.before("session", tool, args)?.let { throw BatchStop("loop_guard") }
+            guard.after("session", tool, args, tool.invoke(args, context))
+        }
+        val tool = batch.tools.single { it.name == "screen_find_and_tap" }
+        val input = Json.parseToJsonElement(tap).jsonObject
+        val args = buildJsonObject { put("return_mode", "tree") }
+        repeat(11) { guard.after("session", read, args, read.invoke(args, call)) }
+        val stopped = tool.invoke(input, call)
+        assertEquals("loop_guard", stopped.errorCode)
+        assertTrue(writes.isEmpty())
+        guard.reset("session")
+        assertTrue(tool.invoke(input, call).ok)
+        assertEquals(2, approvals)
+        assertEquals(listOf("screen_tap"), writes)
+    }
+
     @Test fun onlyConfirmedRejectionClearsPendingAndAllowsFreshApproval() = runBlocking {
         val normal = write
         var approvals = 0
@@ -334,6 +417,37 @@ class ScreenBatchTest {
         nodes = listOf(node("e1", "加入"))
         invoke("screen_find_and_tap", tap, "journal_error")
         assertEquals(1, writes.size)
+    }
+
+    private val waitThenTap = """{"steps":[
+        {"action":"screen_read","args":{}},
+        {"action":"screen_wait","args":{"text":"就绪"}},
+        {"action":"screen_tap","args":{"text":"加入"},"expect":{"text":"已加入"}}]}"""
+
+    @Test fun samePageWaitCanObserveANewNodeBeforeApproval() = runBlocking {
+        gate = { if (it == "screen_wait") nodes = nodes + node("e4", "就绪") }
+        assertEquals(3, invoke("screen_batch", waitThenTap, "completed").int("completed"))
+        assertEquals(listOf("screen_tap"), writes)
+        assertEquals(listOf("screen_tap", "screen_read", "screen_read"), calls.takeLast(3))
+    }
+
+    @Test fun waitCannotOverwriteAChangedCheckpointOrFollowANewWindow() = runBlocking {
+        ocr = OcrLine("商品 A", 20, 40)
+        gate = { if (it == "screen_wait") throw BatchStop("wait_timeout") }
+        assertEquals(1, invoke("screen_batch", waitThenTap, "wait_timeout").int("completed"))
+        ocr = ocr!!.copy(text = "商品 B")
+        gate = {}
+        invoke("screen_batch", waitThenTap, "state_changed")
+        assertEquals(1, calls.count { it == "screen_wait" })
+        ocr = ocr!!.copy(text = "商品 A")
+        gate = {
+            if (it == "screen_wait") {
+                version++
+                nodes = nodes + node("e4", "就绪")
+            }
+        }
+        assertEquals(1, invoke("screen_batch", waitThenTap, "state_changed").int("completed"))
+        assertTrue(writes.isEmpty())
     }
 
     @Test fun waitAndRepeatRequireObservedResults() = runBlocking {

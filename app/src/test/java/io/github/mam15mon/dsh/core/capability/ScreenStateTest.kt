@@ -108,6 +108,16 @@ class ScreenStateTest {
         assertEquals(false, met.meta().bool("action_sent"))
     }
 
+    @Test fun goneNeedsCompleteVisibleTextEvenWithOcrDisabled() = runBlocking {
+        val req = request("""{"text":"处理中","gone":true,"ocr":false,"timeoutMs":500}""", "screen_wait")
+        val clipped = b.copy(text = "处理中".padEnd(512, 'x'), truncated = true)
+        val partial = ids.assign("app", listOf(clipped))
+        assertNull(req.matches(partial, Recognition()))
+        assertNull(req.matches(ids.assign("app", listOf(clipped.copy(text = "x".repeat(512)))), Recognition()))
+        assertEquals("wait_timeout", state.observe(req, info, { partial }, { Recognition() }).errorCode)
+        assertEquals(true, req.matches(frame, Recognition()))
+    }
+
     @Test fun scrollingWaitsForMatchingPositions() = runBlocking {
         var reads = 0
         val (final, stable) = settledFrame("screen_scroll") {
