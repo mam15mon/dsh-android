@@ -190,6 +190,14 @@ class ScreenBatchTest {
         assertTrue(writes.isEmpty())
     }
 
+    @Test fun paymentAndPermissionRequireUserEvenByNode() = runBlocking {
+        for (label in listOf("立即付款", "确认授权", "Pay now", "Allow")) {
+            nodes = listOf(node("e1", label))
+            invoke("screen_batch", """{"steps":[{"action":"screen_tap","args":{"node":"e1"},"expect":{"text":"完成"}}]}""", "user_action_required")
+        }
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun alternateSelectorCannotTapSameButtonTwice() = runBlocking {
         write = { _, _ ->
             nodes = nodes + node("e4", "已加入")

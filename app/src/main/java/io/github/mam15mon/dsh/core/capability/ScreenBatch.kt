@@ -58,6 +58,8 @@ private fun JsonObject.matches(condition: JsonObject) = condition.all { (key, va
         key == "resource_id" && str(key) == condition.str(key)?.substringAfter(":id/")
 }
 
+private val userDecision = Regex("支付|付款|授权|允许|确认下单|提交订单|(?:^|[^a-z])(pay|payment|authorize|allow|place order)(?![a-z])", RegexOption.IGNORE_CASE)
+
 private class Page(val tree: JsonObject) {
     val nodes = (tree["nodes"] as? JsonArray)?.map { it as? JsonObject ?: throw BatchStop("invalid_tree") }
         ?: throw BatchStop("invalid_tree")
@@ -93,6 +95,13 @@ private class Page(val tree: JsonObject) {
         val matches = nodes.filter { it.matches(filter) }
         requireBatch(matches.isNotEmpty(), "target_missing")
         return matches.singleOrNull() ?: throw BatchStop("ambiguous_target")
+    }
+
+    fun tapTarget(filter: JsonObject): JsonObject {
+        val target = unique(filter)
+        val labels = listOfNotNull(target.optStr("text"), target.optStr("description"), target.optStr("resource_id"))
+        requireBatch(labels.isNotEmpty() && labels.none(userDecision::containsMatchIn), "user_action_required")
+        return target
     }
 
     fun field(step: BatchStep): JsonObject {
@@ -312,7 +321,7 @@ internal class ScreenBatch(
                         "screen_type" -> page.field(step).also {
                             requireBatch(it["text"] != step.args["text"], "condition_not_met")
                         }
-                        "screen_tap" -> page.unique(step.args)
+                        "screen_tap" -> page.tapTarget(step.args)
                         else -> step.args["node"]?.let { page.unique(JsonObject(step.args - "direction")) }
                     }
                     val args = buildJsonObject {

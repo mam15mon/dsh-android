@@ -288,8 +288,9 @@ class CapabilityHub @Inject constructor(
             val target = agentScreen.target(sid, args.str("screen"))
             requireBatch(target.off == null && target.displayId == call.batchProgress?.display, "screen_changed")
             requireBatch(!agentScreen.userTookOver(sid), "user_took_over")
-            if (tool.risk != Risk.read) guard.before(sid, tool, args)?.let { throw BatchStop("loop_guard") }
             before()
+            // The final tree read can itself trip the loop guard.
+            if (tool.risk != Risk.read) guard.before(sid, tool, args)?.let { throw BatchStop("loop_guard") }
         }
     }
 
