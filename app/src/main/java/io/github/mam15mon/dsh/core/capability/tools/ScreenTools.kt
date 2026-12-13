@@ -79,12 +79,7 @@ class ScreenTools @Inject constructor(
 
     private fun read(call: CallContext, d: Int): Read {
         val snap = svc().snapshot(d)
-        val elements = snap.elements.mapIndexed { i, e ->
-            val node = snap.nodes[i]
-            val b = Rect().also(node::getBoundsInScreen)
-            e.withNodeContent(node, b)
-        }
-        return Read(snap, view(call, d).ids.assign(snap.packageName, elements))
+        return Read(snap, view(call, d).ids.assign(snap.packageName, snap.elements))
     }
 
     private fun clickable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {

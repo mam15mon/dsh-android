@@ -68,9 +68,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, nodes: MutableList<AccessibilityNodeInfo>, elements: MutableList<UiElement>) {
         if (!n.isVisibleToUser || depth >= 40 || elements.size >= 1500) return
-        val text = if (n.isPassword) null else n.text?.toString()?.take(120)
-        val desc = if (n.isPassword) null else n.contentDescription?.toString()?.take(120)
-        val interesting = n.isPassword || !text.isNullOrBlank() || !desc.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
+        val interesting = n.isPassword || !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
         if (interesting) {
             val bounds = Rect().also(n::getBoundsInScreen)
             val flags = buildList {
@@ -82,7 +80,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 if (!n.isEnabled) add("disabled"); if (n.isFocused) add("focused")
             }
             nodes += n
-            elements += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", text, desc,
+            elements += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", null, null,
                 n.viewIdResourceName?.substringAfter(":id/"), bounds.centerX(), bounds.centerY(), depth, flags, n.isEditable, system).withNodeContent(n, bounds)
         }
         for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1, system, nodes, elements) }

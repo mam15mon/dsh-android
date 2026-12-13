@@ -19,6 +19,7 @@ import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.UiElement
 import io.github.mam15mon.dsh.core.capability.WheelItem
 import io.github.mam15mon.dsh.core.capability.WheelPlan
+import io.github.mam15mon.dsh.core.capability.withNodeContent
 import io.github.mam15mon.dsh.core.trigger.TriggerEvents
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -154,9 +155,7 @@ class DshAccessibilityService : AccessibilityService() {
 
     private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, out: MutableList<AccessibilityNodeInfo>, els: MutableList<UiElement>) {
         if (!n.isVisibleToUser) return
-        val text = n.text?.toString()?.take(120)
-        val desc = n.contentDescription?.toString()?.take(120)
-        val interesting = !text.isNullOrBlank() || !desc.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
+        val interesting = n.isPassword || !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
         var d = depth
         if (interesting && depth < 40) {
             out += n
@@ -170,8 +169,8 @@ class DshAccessibilityService : AccessibilityService() {
                 if (!n.isEnabled) add("disabled"); if (n.isFocused) add("focused")
                 if (isWheel(n)) add("wheel")
             }
-            els += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", text, desc, n.viewIdResourceName?.substringAfter(":id/"),
-                r.centerX(), r.centerY(), depth, flags, n.isEditable, system)
+            els += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", null, null, n.viewIdResourceName?.substringAfter(":id/"),
+                r.centerX(), r.centerY(), depth, flags, n.isEditable, system).withNodeContent(n, r)
             d = depth + 1
         }
         for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, d, system, out, els) }

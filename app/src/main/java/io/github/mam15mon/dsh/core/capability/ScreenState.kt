@@ -6,6 +6,20 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
+/** Conditions describe visibility. Target selection and input readback remain exact. */
+internal class ScreenCondition(expect: JsonObject) {
+    private val id = expect.str("resource_id")?.substringAfter(":id/")
+    private val editable = expect.bool("editable")
+    private val label = expect.str("text")
+    val textOnly = label != null && id == null && editable == null
+
+    fun node(text: String?, description: String?, resource: String?, edit: Boolean?) =
+        (id == null || resource == id) && (editable == null || editable == edit) &&
+            (label == null || text?.contains(label, true) == true || description?.contains(label, true) == true)
+
+    fun ocr(text: String?) = textOnly && label != null && text?.contains(label, true) == true
+}
+
 /** Parsed before dispatch. A malformed expectation must never turn into an unconditional write. */
 internal class ScreenRequest(val name: String, val args: JsonObject) {
     val read = name == "screen_read"
@@ -46,13 +60,10 @@ internal class ScreenRequest(val name: String, val args: JsonObject) {
             }
         }
         val e = expect ?: return if (wait) true else null
-        val id = e.str("resource_id")?.substringAfter(":id/")
-        val editable = e.bool("editable")
-        val label = e.str("text")
-        if (elements.any { !it.sensitive && (id == null || it.resId == id) &&
-                (editable == null || it.editable == editable) && (label == null || it.text == label || it.desc == label) }) return true
-        if (label != null && id == null && editable == null) {
-            if (ocr.lines.any { it.text == label }) return true
+        val condition = ScreenCondition(e)
+        if (elements.any { !it.sensitive && !it.truncated && condition.node(it.text, it.desc, it.resId, it.editable) }) return true
+        if (condition.textOnly) {
+            if (ocr.lines.any { condition.ocr(it.text) }) return true
             if (ocr.error != null) return null
         }
         return false
@@ -155,6 +166,8 @@ internal class ScreenState {
                         put("description", e.desc.takeUnless { e.sensitive })
                         put("resource_id", e.resId)
                         put("editable", e.editable)
+                        if (e.sensitive) put("sensitive", true)
+                        if (e.truncated) put("truncated", true)
                         put("bounds", e.bounds?.let { JsonArray(it.map(::JsonPrimitive)) } ?: JsonNull)
                     }
                 }

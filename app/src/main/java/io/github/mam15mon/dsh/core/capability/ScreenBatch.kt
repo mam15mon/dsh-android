@@ -53,7 +53,7 @@ private fun ToolResult.json(): JsonObject {
     catch (_: IllegalArgumentException) { throw BatchStop("invalid_result") }
 }
 
-private fun JsonObject.matches(condition: JsonObject) = condition.all { (key, value) ->
+private fun JsonObject.exactTarget(condition: JsonObject) = condition.all { (key, value) ->
     this[key] == value || key == "text" && this["description"] == value ||
         key == "resource_id" && str(key) == condition.str(key)?.substringAfter(":id/")
 }
@@ -92,9 +92,11 @@ private class Page(val tree: JsonObject) {
 
     fun unique(filter: JsonObject): JsonObject {
         requireBatch(tree.bool("truncated") != true && nodes.size <= 500, "tree_limit")
-        val matches = nodes.filter { it.matches(filter) }
+        val matches = nodes.filter { it.exactTarget(filter) }
         requireBatch(matches.isNotEmpty(), "target_missing")
-        return matches.singleOrNull() ?: throw BatchStop("ambiguous_target")
+        val match = matches.singleOrNull() ?: throw BatchStop("ambiguous_target")
+        requireBatch(match.bool("sensitive") != true && match.bool("truncated") != true, "invalid_target")
+        return match
     }
 
     fun tapTarget(filter: JsonObject): JsonObject {
@@ -111,14 +113,23 @@ private class Page(val tree: JsonObject) {
             val label = field.str("resource_id").orEmpty().substringAfterLast('/')
                 .replace(Regex("([a-z])([A-Z])"), "$1 $2") + " " + field.str("description").orEmpty()
             requireBatch(Regex("(?<![a-z])(quantity|qty|count)(?![a-z])|数量|件数", RegexOption.IGNORE_CASE).containsMatchIn(label) &&
-                field.str("text")?.toIntOrNull() != null, "not_quantity")
+                (field.str("text").isNullOrEmpty() || field.str("text")?.toIntOrNull() != null), "not_quantity")
         }
         return field
     }
 
+    fun matches(expect: JsonObject): Boolean {
+        requireBatch(tree.bool("truncated") != true, "incomplete_tree")
+        val condition = ScreenCondition(expect)
+        return nodes.any {
+            it.bool("sensitive") != true && it.bool("truncated") != true &&
+                condition.node(it.str("text"), it.str("description"), it.str("resource_id"), it.bool("editable"))
+        } || tree["ocr"].asList().any { condition.ocr(it.jsonObject.str("text")) }
+    }
+
     fun satisfied(step: BatchStep): Boolean {
         if (step.action == "screen_type" && field(step)["text"] != step.args["text"]) return false
-        return step.expect?.let { condition -> nodes.any { it.matches(condition) } } == true
+        return step.expect?.let(::matches) == true
     }
 }
 
@@ -184,7 +195,7 @@ internal class ScreenBatch(
             string("resource_id", "")
             obj("expect", "text or resource_id, optional editable", true)
         },
-        tool("screen_set_quantity", "Replace and verify a unique editable quantity field.") {
+        tool("screen_set_quantity", "Replace and verify the current value of one editable quantity field. Does not submit or save.") {
             string("resource_id", "", true)
             int("quantity", "Absolute 1-999", true)
         },
@@ -238,7 +249,7 @@ internal class ScreenBatch(
             val page = read()
             step.args.str("package")?.let { requireBatch(it == page.pkg, "condition_not_met") }
             step.args.str("text")?.let { text ->
-                requireBatch(page.nodes.any { it.str("text") == text || it.str("description") == text }, "condition_not_met")
+                requireBatch(page.matches(buildJsonObject { put("text", text) }), "condition_not_met")
             }
             if (step.expect != null) requireBatch(page.satisfied(step), "condition_not_met")
             return page

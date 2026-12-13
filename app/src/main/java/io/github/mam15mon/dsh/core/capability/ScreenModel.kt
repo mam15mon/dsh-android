@@ -30,7 +30,7 @@ data class UiElement(
     val label: String? get() = if (sensitive) null else text?.takeIf { it.isNotBlank() } ?: desc?.takeIf { it.isNotBlank() }
     val readable: Boolean get() = !text.isNullOrBlank() || !desc.isNullOrBlank()
 
-    fun containsText(value: String) = !sensitive && (text?.contains(value, true) == true || desc?.contains(value, true) == true)
+    fun containsText(value: String) = !sensitive && !truncated && (text?.contains(value, true) == true || desc?.contains(value, true) == true)
 
     /** `[e3] Button "OK" desc="…" #res {flags} @x,y`, without indentation. */
     fun line(id: String): String = buildString {
@@ -56,7 +56,7 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
         elements.filterNot { it.system } == other.elements.filterNot { it.system } && !systemUiChanged(other)
 
     fun textIndex(text: String): Int? {
-        val exact = elements.indices.filter { !elements[it].sensitive && (elements[it].text == text || elements[it].desc == text) }
+        val exact = elements.indices.filter { !elements[it].sensitive && !elements[it].truncated && (elements[it].text == text || elements[it].desc == text) }
         if (exact.size > 1) throw InvalidArgsException("Ambiguous text; use a current node id")
         return exact.singleOrNull()
     }

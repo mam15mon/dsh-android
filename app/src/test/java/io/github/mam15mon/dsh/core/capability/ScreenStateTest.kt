@@ -127,7 +127,7 @@ class ScreenStateTest {
     @Test fun textTargetCannotSelectAnOppositeActionOrAmbiguousLabel() {
         val other = ids.assign("app", listOf(b.copy(text = "取消关注")))
         assertNull(other.textIndex("关注"))
-        assertEquals(false, request("""{"expect":{"text":"关注"}}""").matches(other, Recognition()))
+        assertEquals(true, request("""{"expect":{"text":"关注"}}""").matches(other, Recognition()))
         assertThrows(InvalidArgsException::class.java) { ids.assign("app", listOf(b, b)).textIndex("Buy") }
         assertThrows(InvalidArgsException::class.java) {
             state.freshLine(other, null, "关注", listOf(OcrLine("取消关注", 30, 40)))
