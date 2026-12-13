@@ -91,7 +91,9 @@ data class ScreenProgress(
         fun parse(name: String, result: String?, error: Boolean = false): ScreenProgress? {
             if (!name.startsWith("screen_") || result == null) return null
             // plugin-device prefixes a failed bridge call with "[code] message" before the Text detail.
-            val payload = result.lineSequence().take(if (error) 2 else 1).map { it.trim() }.firstOrNull { it.startsWith('{') }
+            val payload = result.lineSequence().take(if (error) 2 else 1).map { line ->
+                if (error && line.startsWith('[')) line.substringAfter("] ").trim() else line.trim()
+            }.firstOrNull { it.startsWith('{') }
             val d = parseArgs(payload)
             val done = d?.i("completed")?.takeIf { it >= 0 }
             val total = d?.i("total")?.takeIf { it > 0 && done != null && done <= it }
@@ -100,21 +102,24 @@ data class ScreenProgress(
             val stop = if (name !in batches) null else when (reason) {
                 "timeout", "timed_out", "wait_timeout" -> BatchStop.Timeout
                 "denied", "not_authorized", "permission_missing", "rejected" -> BatchStop.Denied
-                "not_found", "target_not_found", "ambiguous" -> BatchStop.NotFound
-                "cancelled", "canceled", "takeover" -> BatchStop.Cancelled
-                "unverified", "unknown", "result_unknown", "expect_failed", "verification_failed" -> BatchStop.Unverified
-                null, "", "completed", "success", "ok", "already_satisfied", "satisfied", "matched", "done" ->
+                "target_missing", "invalid_target", "ambiguous_target", "not_found" -> BatchStop.NotFound
+                "cancelled", "user_took_over" -> BatchStop.Cancelled
+                "unresolved_write", "expect_unconfirmed", "action_unconfirmed", "verification_failed", "duplicate_tap",
+                "condition_not_met", "screen_changed", "package_changed", "state_changed" -> BatchStop.Unverified
+                null, "", "completed", "already_satisfied" ->
                     when {
                         error -> BatchStop.Failed
                         d == null || invalidCounts || d.b("expected_result") == false -> BatchStop.Unverified
-                        reason.isNullOrEmpty() && (total == null || done != total) -> BatchStop.Unverified
+                        reason != "already_satisfied" && (total == null || done != total) -> BatchStop.Unverified
                         else -> null
                     }
                 else -> BatchStop.Failed
             }
             if (d == null && stop == null) return null
+            // A batch reports the action and verification separately on each step.
+            val last = if (name in batches) d?.a("steps")?.lastOrNull() as? JsonObject else d
             return ScreenProgress(done?.takeUnless { invalidCounts }, total, stop,
-                d?.b("action_sent"), d?.b("expected_result"),
+                last?.b("action_sent"), last?.b("expected_result"),
                 d?.s("package")?.takeIf(component::matches), d?.s("activity")?.takeIf(component::matches))
         }
     }
@@ -142,7 +147,11 @@ internal fun LoggedEvent.batchFailure(events: List<LoggedEvent>): ScreenProgress
     if (type != "tool/result" || isReplacement()) return null
     val msg = data.o("message") ?: return null
     val id = msg.s("toolCallId") ?: return null
-    val call = events.lastOrNull { it.type == "tool/call" && it.data.s("callId") == id } ?: return null
+    val call = events.asReversed().asSequence().takeWhile { it.type != "turn/start" }
+        .firstOrNull { e ->
+            (e.type == "tool/call" && e.data.s("callId") == id) ||
+                (e.type == "tool/result" && e.seq != seq && !e.isReplacement() && e.data.o("message")?.s("toolCallId") == id)
+        }?.takeIf { it.type == "tool/call" } ?: return null
     val name = call.data.s("name") ?: return null
     if (!name.startsWith("screen_")) return null
     return ScreenProgress.parse(name, textOf(msg["content"]).ifBlank { data.o("error")?.s("reason").orEmpty() },

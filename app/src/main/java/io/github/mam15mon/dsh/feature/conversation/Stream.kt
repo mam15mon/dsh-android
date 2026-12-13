@@ -570,7 +570,8 @@ fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
             working = true
             when (phase) {
                 RunPhase.Thinking -> stringResource(R.string.run_thinking)
-                is RunPhase.NextStep -> stringResource(R.string.run_next_step, phase.done)
+                is RunPhase.NextStep -> if (lastTurn?.blocks?.any { it is Block.Tool && it.state != ToolState.Done } == true)
+                    stringResource(R.string.run_thinking) else stringResource(R.string.run_next_step, phase.done)
                 is RunPhase.Tool -> {
                     val activity = stringResource(ToolPresentation.info(phase.tool.name).activity.live)
                     ToolPresentation.summary(context, phase.tool)?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }

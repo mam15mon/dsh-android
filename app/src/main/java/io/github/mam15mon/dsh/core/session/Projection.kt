@@ -276,6 +276,7 @@ object Projector {
         var context = 0L
         var total = Usage()
         var cwd: String? = null
+        var interrupted = false
         fun open(): TurnB? = turns.lastOrNull()?.takeIf { it.end == null }
         fun close(t: TurnB, time: Long, status: TurnStatus) {
             t.end = time; t.status = status
@@ -296,7 +297,9 @@ object Projector {
         for (e in events) {
             val d = e.data
             when (e.type) {
+                RunWatch.EVENT -> if (d.s("hold") in listOf("Cancelling", "Batch", "Expired", "Disconnected")) interrupted = true
                 "turn/start" -> {
+                    interrupted = false
                     val into = resumeInto
                     resumeInto = null
                     if (into != null && turns.lastOrNull() === into) { resume(into, d.i("turn")); continue }
@@ -402,7 +405,8 @@ object Projector {
                     if (t.number != null && d.i("turn") != null && d.i("turn") != t.number) continue
                     val reason = d.o("reason")
                     when (reason?.s("kind")) {
-                        "completed" -> close(t, e.time, TurnStatus.Completed)
+                        "completed" -> close(t, e.time, if (interrupted || t.blocks.any { it is Block.Tool && it.state == ToolState.Running })
+                            TurnStatus.Stopped else TurnStatus.Completed)
                         "error" -> {
                             val err = reason.o("error")
                             t.error = TurnError("llm", err?.s("message") ?: err?.s("kind") ?: "error", err?.s("code") ?: err?.s("kind"), null)
