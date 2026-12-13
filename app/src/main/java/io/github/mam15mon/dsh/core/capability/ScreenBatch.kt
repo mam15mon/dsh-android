@@ -84,6 +84,8 @@ private class Page(val tree: JsonObject) {
         digest(buildJsonArray {
             add(context)
             add(JsonArray(nodes))
+            // OCR line ids are assigned anew on every read. Bind the visible text and position.
+            tree["ocr"].asList().forEach { add(JsonObject(it.jsonObject - "node")) }
         })
     }
 
@@ -304,7 +306,7 @@ internal class ScreenBatch(
                 repeat(done) { p.verified.add("previously_verified") }
             }
 
-            fun checkpoint(page: Page, pending: String? = null) {
+            fun checkpoint(page: Page, pending: String? = null, inputNode: JsonElement? = null) {
                 journal?.save(buildJsonObject {
                     put("signature", signature)
                     put("screen", screen)
@@ -314,6 +316,7 @@ internal class ScreenBatch(
                     put("page", page.fingerprint)
                     put("app", digest(JsonPrimitive(page.pkg)))
                     put("pending", pending)
+                    if (inputNode != null) put("pending_node", digest(inputNode))
                     put("taps", JsonArray(taps.toList()))
                 })
             }
@@ -354,7 +357,11 @@ internal class ScreenBatch(
                 val satisfied = page.satisfied(step)
                 if (pending != null) {
                     requireBatch(satisfied, "unresolved_write")
-                    requireBatch(previous?.str("context") == context, "state_changed")
+                    requireBatch(previous.str("context") == context, "state_changed")
+                    if (step.action == "screen_type") {
+                        val node = page.field(step)["node"]
+                        requireBatch(node != null && previous.str("pending_node") == digest(node), "state_changed")
+                    }
                 } else {
                     requireBatch(previous == null || previous.str("page") == page.fingerprint, "state_changed")
                 }
@@ -393,7 +400,7 @@ internal class ScreenBatch(
                         val fresh = read()
                         requireBatch(fresh.tree.bool("truncated") != true && fresh.fingerprint == page.fingerprint, "state_changed")
                         requireBatch(!fresh.satisfied(step), "condition_changed")
-                        checkpoint(fresh, write)
+                        checkpoint(fresh, write, if (step.action == "screen_type") args["node"] else null)
                         p.sent = null
                     }
                     val report = response.json(allowFailure = true)
