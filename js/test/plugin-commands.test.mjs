@@ -1,7 +1,7 @@
 // A third-party plugin's "/" commands on a built stage (#100, js patch 31, `android/ext/commands`): a plugin from a
 // fake registry registers commands; the app's list names them with their plugin, a `session/query` line runs the
 // command (dsh's own registry: `command/run` / `command/done` in the log, the handler's result in the answer), an
-// error result stays a command, and a "/word" no plugin registers is an ordinary prompt.
+// error result stays a command, and an unknown "/word" is a prompt unless commandOnly is set.
 //   DSH_STAGE_NM=<WORK_DIR>/stage/node_modules node --test js/test/plugin-commands.test.mjs
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -22,6 +22,9 @@ export function apply(ctx) {
     yield ctx.commands.register({ name: 'echo', description: 'Echo the input', input: { hint: 'some text' },
       handler: ({ rawInput }) => ({ kind: 'success', text: 'echo:' + rawInput.trim() }) })
     yield ctx.commands.register({ name: 'fail', description: 'Always fails', handler: () => ({ kind: 'error', text: 'nope' }) })
+    const remove = ctx.commands.register({ name: 'once', description: 'Unregister on first use', recordInput: false,
+      handler: () => { remove(); return { kind: 'success' } } })
+    yield remove
   })
 }
 `
@@ -61,6 +64,7 @@ test('the plugin\'s commands are listed with their plugin, and announced after b
   assert.deepEqual(commands, [
     { name: 'echo', description: 'Echo the input', hint: 'some text', plugin: 'dsh-cmds' },
     { name: 'fail', description: 'Always fails', plugin: 'dsh-cmds' },
+    { name: 'once', description: 'Unregister on first use', plugin: 'dsh-cmds' },
   ])
   assert.deepEqual(announced.params.commands, commands)
   // dsh's own commands (compact, plan, …) are not a plugin's.
@@ -92,11 +96,28 @@ test('an error result is the command\'s answer, not a prompt', async () => {
   assert.ok(!events().some(e => e.type === 'user/message'))
 })
 
+test('commandOnly refuses a stale command with text and an image before prompt admission', async () => {
+  const listed = async () => (await engine.call('android/ext/commands')).commands.some(c => c.name === 'once')
+  assert.ok(await listed())
+  const r = await engine.call('session/query', { ...text('/once private'), commandOnly: true })
+  assert.equal(r.kind, 'command')
+  assert.equal(await listed(), false)
+  const stale = { ...text('/once private'), commandOnly: true }
+  stale.contentBlocks.push({ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' })
+  await assert.rejects(engine.call('session/query', stale), /command is unavailable/)
+  await assert.rejects(engine.call('session/query', { ...stale, commandOnly: 'true' }), /commandOnly/)
+  await engine.call('session/wait', { sessionId })
+  const runs = events().filter(e => e.type === 'command/run' && e.data.name === 'once')
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].data.args, undefined)
+  assert.ok(!events().some(e => e.type === 'user/message' || e.type === 'turn/start'))
+})
+
 test('a "/word" no plugin registers is an ordinary prompt', async () => {
   const r = await engine.call('session/query', text('/nosuch thing'))
   assert.equal(r.kind, 'prompt', JSON.stringify(r))
   assert.equal(typeof r.messageId, 'string')
   // Queued as the user's message (the model behind it is unreachable here), no command record for it.
   await engine.waitFor(n => n.method === 'session.event' && n.params.sessionId === sessionId && JSON.stringify(n.params.event.data).includes('/nosuch thing'))
-  assert.equal(events().filter(e => e.type === 'command/run').length, 2)
+  assert.ok(!events().some(e => e.type === 'command/run' && e.data.name === 'nosuch'))
 })
