@@ -175,6 +175,7 @@ sealed interface Block {
         val meta: JsonElement?,
         val startTime: Long,
         val endTime: Long?,
+        val screen: ScreenProgress? = null,
     ) : Block
     data class Compaction(override val key: String, val live: Boolean, val count: Int, val tokens: Long, val summary: String, val failed: Boolean) : Block
     /** [kind]: a [CONTINUATION_NOTICES] kind or null; [resumed]: its continuation has started (shown in the past tense). */
@@ -248,6 +249,14 @@ data class Conversation(
     fun tool(callId: String): Block.Tool? = turns.asSequence().flatMap { it.blocks }.filterIsInstance<Block.Tool>().firstOrNull { it.callId == callId }
 }
 
+private fun LoggedEvent.failedTool(name: String?): Boolean {
+    val msg = data.o("message") ?: return false
+    if (msg.b("isError") == true || data.o("error") != null) return true
+    if (name == null || !name.startsWith("screen_")) return false
+    val screen = ScreenProgress.parse(name, textOf(msg["content"]))
+    return screen?.stop != null || screen?.achieved == false
+}
+
 object Projector {
     private class TurnB(val key: String, var number: Int?, var start: Long) {
         var user: UserMsg? = null
@@ -270,8 +279,8 @@ object Projector {
         fun open(): TurnB? = turns.lastOrNull()?.takeIf { it.end == null }
         fun close(t: TurnB, time: Long, status: TurnStatus) {
             t.end = time; t.status = status
-            if (status != TurnStatus.Completed && status != TurnStatus.Steered) t.blocks.replaceAll { b ->
-                if (b is Block.Tool && b.state == ToolState.Running) b.copy(state = ToolState.Stopped, endTime = time) else b
+            if (status != TurnStatus.Steered) t.blocks.replaceAll { b ->
+                if (b is Block.Tool && b.state == ToolState.Running) b.copy(state = ToolState.Stopped) else b
             }
         }
         fun current(time: Long, seq: Long): TurnB = open() ?: TurnB("t$seq", null, time).also { turns += it }
@@ -351,13 +360,20 @@ object Projector {
                     val rejected = listOf("REJECT", "DENIED", "NOT_AUTHORIZED").any { code.contains(it, ignoreCase = true) }
                     val text = textOf(msg["content"])
                     t.blocks.replaceAll { b ->
-                        if (b is Block.Tool && b.callId == callId) b.copy(
-                            state = when { rejected -> ToolState.Rejected; isError -> ToolState.Error; else -> ToolState.Done },
+                        if (b !is Block.Tool || b.callId != callId || b.endTime != null) return@replaceAll b
+                        val screen = ScreenProgress.parse(b.name, text, isError)
+                        b.copy(
+                            screen = screen,
+                            state = when {
+                                rejected -> ToolState.Rejected
+                                isError || screen?.stop != null || screen?.achieved == false -> ToolState.Error
+                                else -> ToolState.Done
+                            },
                             result = text,
                             error = if (isError) (err?.s("reason")?.takeIf { it.isNotBlank() } ?: text.lineSequence().firstOrNull { it.isNotBlank() }) else null,
                             meta = d["meta"],
                             endTime = e.time,
-                        ) else b
+                        )
                     }
                 }
                 "todo/write" -> {
@@ -476,7 +492,8 @@ object Projector {
                     val callId = msg?.s("toolCallId") ?: continue
                     val t = toolTurn[callId] ?: continue
                     val idx = toolIndex[callId] ?: continue
-                    val failed = msg.b("isError") == true || d.o("error") != null
+                    if (t.records[idx].end != null) continue
+                    val failed = e.failedTool(t.records[idx].toolName)
                     t.records[idx] = t.records[idx].copy(end = e.time, status = if (failed) RecordStatus.Failed else RecordStatus.Ok,
                         output = textOf(msg["content"]).ifBlank { d.o("error")?.s("reason") ?: "" }, resultRaw = d)
                 }
@@ -509,8 +526,9 @@ object Projector {
                 } else if (e.type == "tool/result" && !e.isReplacement()) {
                     val msg = d.o("message") ?: continue
                     val id = msg.s("toolCallId") ?: continue
-                    childCalls[id] = childCalls[id]?.copy(end = e.time, output = textOf(msg["content"]),
-                        status = if (msg.b("isError") == true) RecordStatus.Failed else RecordStatus.Ok, resultRaw = d) ?: continue
+                    val call = childCalls[id]?.takeIf { it.end == null } ?: continue
+                    childCalls[id] = call.copy(end = e.time, output = textOf(msg["content"]),
+                        status = if (e.failedTool(call.toolName)) RecordStatus.Failed else RecordStatus.Ok, resultRaw = d)
                 }
             }
             childCalls.values.forEach { r ->

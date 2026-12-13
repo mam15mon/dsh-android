@@ -48,6 +48,7 @@ import io.github.mam15mon.dsh.core.designsystem.StateDot
 import io.github.mam15mon.dsh.core.designsystem.DotKind
 import io.github.mam15mon.dsh.core.designsystem.pressable
 import io.github.mam15mon.dsh.core.designsystem.Chevron
+import io.github.mam15mon.dsh.core.designsystem.Fmt
 import io.github.mam15mon.dsh.core.session.Block
 import io.github.mam15mon.dsh.core.session.AUTO_CONTINUE
 import io.github.mam15mon.dsh.core.session.NETWORK_WAIT
@@ -88,20 +89,20 @@ fun ReasoningRow(b: Block.Reasoning, live: Boolean) {
  * turn the summary red (first error line), stopped / rejected turn it amber.
  */
 @Composable
-fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit) {
+fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit, active: Boolean = true) {
     val context = LocalContext.current
     val c = Dsh.colors
     val info = remember(t.name) { ToolPresentation.info(t.name) }
     var open by rememberSaveable(t.key) { mutableStateOf(false) }
-    val live = t.state == ToolState.Running
-    val summary = when (t.state) {
+    val live = active && t.state == ToolState.Running
+    val summary = t.screen?.summary(context)?.takeIf { it.isNotBlank() } ?: when (t.state) {
         ToolState.Error -> t.error ?: ToolPresentation.summary(context, t)
         ToolState.Rejected -> stringResource(R.string.tool_rejected)
         ToolState.Stopped -> stringResource(R.string.tool_stopped)
         else -> ToolPresentation.summary(context, t)
     }
     val color = when (t.state) {
-        ToolState.Error -> c.error
+        ToolState.Error -> c.warnLabel
         ToolState.Rejected, ToolState.Stopped -> c.amber
         else -> c.labelTertiary
     }
@@ -111,7 +112,10 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit) {
     }
     Column {
         DisclosureRow(info.icon, stringResource(info.title), summary, open, { open = !open }, live = live, summaryColor = color,
-            trailing = if (shots.isNotEmpty() && !open) ({ DIcon(R.drawable.dsw_fullscreen_outline, size = 12.dp, tint = c.labelCaption) }) else null)
+            trailing = {
+                t.endTime?.takeIf { it >= t.startTime }?.let { Text(Fmt.shortDuration(it - t.startTime), style = DshType.xxs12, color = c.labelSecondary) }
+                if (shots.isNotEmpty() && !open) DIcon(R.drawable.dsw_fullscreen_outline, size = 12.dp, tint = c.labelCaption)
+            })
         ExpandBody(open) {
             Column(Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ToolBody(t, info.body)
@@ -216,7 +220,9 @@ fun StepGroup(key: String, blocks: List<Block>, live: Boolean, sessionId: String
                 if (expanded) Chevron(open = false) else DIcon(first.icon, size = 14.dp, tint = c.labelTertiary)
             }
             Spacer(Modifier.width(6.dp))
-            ShimmerText(ToolPresentation.groupTitle(context, tools, groupLive && live), DshType.row13.copy(fontSize = DshType.s14.fontSize), c.labelTertiary, groupLive && live)
+            val title = if (!groupLive && tools.any { it.state != ToolState.Done }) stringResource(R.string.watch_tool_group)
+                else ToolPresentation.groupTitle(context, tools, groupLive)
+            ShimmerText(title, DshType.row13.copy(fontSize = DshType.s14.fontSize), c.labelTertiary, groupLive && live)
         }
         ExpandBody(expanded) {
             // No inner scroller: the chat list scrolls, so the newest (live) step stays in view while following.
@@ -231,7 +237,7 @@ fun StepGroup(key: String, blocks: List<Block>, live: Boolean, sessionId: String
 private fun StepBlock(b: Block, live: Boolean, sessionId: String, onInspect: (String) -> Unit) {
     when (b) {
         is Block.Reasoning -> ReasoningRow(b, live)
-        is Block.Tool -> ToolRow(b, sessionId, onInspect)
+        is Block.Tool -> ToolRow(b, sessionId, onInspect, live)
         else -> {}
     }
 }

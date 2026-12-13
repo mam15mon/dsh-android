@@ -83,6 +83,8 @@ import io.github.mam15mon.dsh.core.session.Block
 import io.github.mam15mon.dsh.core.session.Conversation
 import io.github.mam15mon.dsh.core.session.EndReason
 import io.github.mam15mon.dsh.core.session.SessionLive
+import io.github.mam15mon.dsh.core.session.reconnecting
+import io.github.mam15mon.dsh.core.session.reviewOnly
 import io.github.mam15mon.dsh.core.session.SteerMessage
 import io.github.mam15mon.dsh.core.session.ToolState
 import io.github.mam15mon.dsh.core.session.Turn
@@ -164,7 +166,7 @@ fun ChatStream(
             state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
             if (!lineage.isEmpty) item(key = "lineage") { LineageRow(lineage, onOpenSession) }
             // Forking needs the conversation at rest (no turn running, no fork being made).
-            val turnActions = actions?.takeIf { !live.running }
+            val turnActions = actions?.takeIf { !live.running && !live.blocked && !live.reviewOnly }
             items(conv.turns, key = { it.key }) { turn ->
                 val isLast = turn === conv.turns.last()
                 TurnView(turn, isLast, live, details, onInspect, onRetry, onOpenSettings, onContinue, compact,
@@ -174,7 +176,7 @@ fun ChatStream(
             items(live.steers, key = { "steer/${it.id}" }) { PendingSteer(it) }
             item(key = "tail") {
                 Box(Modifier.fillMaxWidth().heightIn(min = 8.dp)) {
-                    if (live.running) RunningIndicator(live, conv.turns.lastOrNull())
+                    if ((live.running || live.hasPendingRequest) && !live.blocked) RunningIndicator(live, conv.turns.lastOrNull())
                 }
             }
         }
@@ -212,7 +214,7 @@ private fun TurnView(
             if (!running) TurnHeader(turn, open) { open = !open }
             if (running || open) {
                 Spacer(Modifier.height(if (running) 0.dp else 12.dp))
-                ProcessBlocks(turn.key, process, running, live.sessionId, onInspect)
+                ProcessBlocks(turn.key, process, running && live.active, live.sessionId, onInspect)
             }
         }
         turn.reply?.let { reply ->
@@ -223,8 +225,9 @@ private fun TurnView(
         if (turn.status == TurnStatus.Stopped && turn.error == null && !running && end != EndReason.Budget) {
             Spacer(Modifier.height(8.dp)); Tag(stringResource(R.string.stopped), Tone.Neutral)
         }
-        if (end != null && end.continuable) EndCard(turn, end, canContinue = isLast && !live.running, onContinue, onOpenSettings)
-        turn.error?.let { ErrorRow(it, onRetry, onOpenSettings, retryable = isLast && !live.running) }
+        val canContinue = isLast && !live.running && !live.blocked && !live.reviewOnly
+        if (end != null && end.continuable) EndCard(turn, end, canContinue, onContinue, onOpenSettings)
+        turn.error?.let { ErrorRow(it, onRetry, onOpenSettings, retryable = canContinue) }
         if (turn.reply != null && !running) TailActions(turn, actions?.takeIf { it.enabled && turn.user?.messageId != null })
     }
 }
@@ -261,7 +264,8 @@ private fun TurnHeader(turn: Turn, open: Boolean, onToggle: () -> Unit) {
     val c = Dsh.colors
     val context = LocalContext.current
     val text = when (turn.status) {
-        TurnStatus.Completed, TurnStatus.MaxTokens -> turn.endTime?.let { stringResource(R.string.turn_done_in, Fmt.duration(context, it - (turn.user?.time ?: turn.startTime))) }
+        TurnStatus.Completed, TurnStatus.MaxTokens -> if (turn.blocks.any { it is Block.Tool && it.state != ToolState.Done })
+            stringResource(R.string.watch_tool_group) else turn.endTime?.let { stringResource(R.string.turn_done_in, Fmt.duration(context, it - (turn.user?.time ?: turn.startTime))) }
             ?: stringResource(R.string.turn_done)
         TurnStatus.Failed -> stringResource(R.string.turn_failed)
         TurnStatus.Stopped -> stringResource(R.string.turn_stopped)
@@ -546,11 +550,15 @@ sealed interface RunPhase {
 fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
     val c = Dsh.colors
     val context = LocalContext.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+    var now by remember(live.sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(live.sessionId) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val start = lastTurn?.takeIf { it.status == TurnStatus.Running }?.let { it.user?.time ?: it.startTime } ?: live.runStartedAt ?: now
+    val wait = live.waiting
+    val phase = RunPhase.of(lastTurn)
     var working = false
     val text = when {
+        wait != null -> stringResource(wait.kind.label())
+        live.reconnecting -> stringResource(R.string.watch_reconnecting)
         live.startingEngine -> stringResource(R.string.starting_engine)
         live.waitingForUnlock -> stringResource(R.string.waiting_unlock)
         live.waitingForNetwork -> stringResource(R.string.waiting_network)
@@ -559,7 +567,7 @@ fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
         live.question != null -> stringResource(R.string.waiting_answer_inline)
         else -> {
             working = true
-            when (val phase = RunPhase.of(lastTurn)) {
+            when (phase) {
                 RunPhase.Thinking -> stringResource(R.string.run_thinking)
                 is RunPhase.NextStep -> stringResource(R.string.run_next_step, phase.done)
                 is RunPhase.Tool -> {
@@ -573,9 +581,18 @@ fun RunningIndicator(live: SessionLive, lastTurn: Turn?) {
     Column(Modifier.padding(top = 4.dp)) {
         if (lastTurn?.blocks?.isNotEmpty() == true) HDivider(Modifier.padding(bottom = 4.dp))
         Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SwimmingWhale(14.dp, c.deepDiving)
-            ShimmerText(text, DshType.xxs12.copy(lineHeight = DshType.xxs12.lineHeight), c.deepDiving, true, Modifier.weight(1f, fill = false), highlight = c.deepDivingShimmer)
-            if (working) Text(stringResource(R.string.run_elapsed, Fmt.duration(context, now - start)), style = DshType.xxs12, color = c.labelTertiary, maxLines = 1)
+            if (working) {
+                SwimmingWhale(14.dp, c.deepDiving)
+                ShimmerText(text, DshType.xxs12, c.deepDiving, true, Modifier.weight(1f, fill = false), highlight = c.deepDivingShimmer)
+            } else Text(text, Modifier.weight(1f, fill = false), style = DshType.xxs12, color = if (live.startingEngine) c.labelPrimary else c.amber)
+            val elapsed = when {
+                wait != null -> stringResource(R.string.watch_waiting, Fmt.duration(context, wait.elapsed(android.os.SystemClock.elapsedRealtime())))
+                working && phase is RunPhase.Tool && now >= phase.tool.startTime ->
+                    stringResource(R.string.watch_tool_time, Fmt.duration(context, now - phase.tool.startTime))
+                now >= start -> stringResource(R.string.run_elapsed, Fmt.duration(context, now - start))
+                else -> null
+            }
+            if (elapsed != null) Text(elapsed, style = DshType.xxs12, color = c.labelSecondary, maxLines = 1)
         }
     }
 }
