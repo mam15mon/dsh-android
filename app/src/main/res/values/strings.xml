@@ -304,6 +304,8 @@
     <string name="tool_screen_tap">点击</string>
     <string name="tool_screen_swipe">滑动</string>
     <string name="tool_screen_set_wheel">设置滚轮</string>
+    <string name="tool_screen_set_list_value">设置列表值</string>
+    <string name="tool_screen_set_datetime">设置日期时间</string>
     <string name="tool_screen_scroll">滚动</string>
     <string name="tool_screen_type">输入</string>
     <string name="tool_screen_key">按键</string>

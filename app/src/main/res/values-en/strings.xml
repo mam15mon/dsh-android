@@ -304,6 +304,8 @@
     <string name="tool_screen_tap">Tap</string>
     <string name="tool_screen_swipe">Swipe</string>
     <string name="tool_screen_set_wheel">Set wheel</string>
+    <string name="tool_screen_set_list_value">Set list value</string>
+    <string name="tool_screen_set_datetime">Set date and time</string>
     <string name="tool_screen_scroll">Scroll</string>
     <string name="tool_screen_type">Type</string>
     <string name="tool_screen_key">Key</string>

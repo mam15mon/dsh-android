@@ -224,6 +224,7 @@ internal class ScreenState {
             appendLine(body.take(cap))
             if (rows.size > request.limit || body.length > cap) appendLine("(truncated; use screen_read)")
             ocr.error?.let { appendLine(it) }
+            ocr.timing?.let { appendLine("OCR ($it)") }
             labels.forEach { (id, l) -> appendLine("[$id] \"${l.text}\" @${l.x},${l.y}") }
         }.trimEnd()
         val outcome = when {

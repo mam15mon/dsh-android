@@ -26,6 +26,8 @@ function argsOf(name, a = {}) {
     case 'screen_key': return [a.key]
     case 'screen_scroll': case 'screen_swipe': return [a.direction]
     case 'screen_type': return ['(typed text)']
+    case 'screen_set_list_value': return [a.node, a.value]
+    case 'screen_set_datetime': return [a.datetime]
     case 'app_launch': case 'app_info': return [a.package]
     case 'app_open_link': return [typeof a.uri === 'string' ? `${a.uri.split(':')[0]}:…` : undefined]
     case 'app_note': return [a.action, a.text !== undefined ? `"${short(a.text, 80)}"` : a.id]

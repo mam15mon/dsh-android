@@ -8,9 +8,12 @@ import android.util.DisplayMetrics
 import dagger.hilt.android.qualifiers.ApplicationContext
 import android.util.Base64
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import io.github.mam15mon.dsh.core.capability.*
 import io.github.mam15mon.dsh.core.capability.tools.Images
 import io.github.mam15mon.dsh.core.platform.IShellService
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
+import io.github.mam15mon.dsh.core.diagnostics.screenTraceLabel
 import io.github.mam15mon.dsh.service.FloatingBallService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import org.json.JSONObject
+import io.github.mam15mon.dsh.core.capability.tools.ScreenNodeId
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,14 +36,29 @@ internal suspend fun dispatchPrivileged(call: CallContext, canWrite: () -> Boole
 }
 
 @Singleton
-class PrivilegedScreen @Inject constructor(@ApplicationContext private val context: Context, private val shell: PhoneShell, private val ocr: ScreenOcr) {
+class PrivilegedScreen @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val shell: PhoneShell,
+    private val ocr: ScreenOcr,
+    private val screenTrace: ScreenTraceLog,
+) {
+    private val lastPackageByDisplay = ConcurrentHashMap<Int, String>()
     private val states = ConcurrentHashMap<String, ScreenState>()
 
     suspend fun capture(display: Int) = capture(display, maxWidth = 1280)
 
-    private suspend fun capture(display: Int, maxWidth: Int): Bitmap =
-        if (display == 0) FloatingBallService.withoutOverlays { captureDisplay(display, maxWidth) }
-        else captureDisplay(display, maxWidth)
+    private suspend fun capture(display: Int, maxWidth: Int): Bitmap {
+        val started = SystemClock.elapsedRealtime()
+        var detail = "incomplete"
+        try {
+            val bitmap = if (display == 0) FloatingBallService.withoutOverlays { captureDisplay(display, maxWidth) }
+            else captureDisplay(display, maxWidth)
+            detail = "${bitmap.width}x${bitmap.height}"
+            return bitmap
+        } finally {
+            screenTrace.recordStep("screenshot", SystemClock.elapsedRealtime() - started, "${shell.label} display=$display · $detail")
+        }
+    }
 
     private suspend fun captureDisplay(display: Int, maxWidth: Int): Bitmap {
         val bytes = withContext(Dispatchers.IO) {
@@ -89,17 +108,32 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
             }
             check(data.getBoolean("ok")) { data.optString("text") }
             val compressed = Base64.decode(data.getString("frame"), Base64.NO_WRAP)
-            return GZIPInputStream(compressed.inputStream()).bufferedReader().use { Json.decodeFromString<Frame>(it.readText()) }
+            val frame = GZIPInputStream(compressed.inputStream()).bufferedReader().use { Json.decodeFromString<Frame>(it.readText()) }
+            val packageName = frame.packageName
+            if (packageName != null) {
+                lastPackageByDisplay.compute(display) { _, previous ->
+                    if (previous != packageName) {
+                        val pm = context.packageManager
+                        screenTrace.recordAppSwitch(previous, packageName, previous?.let(pm::screenTraceLabel),
+                            pm.screenTraceLabel(packageName), source = "screen_read")
+                    }
+                    packageName
+                }
+            }
+            return frame
         }
-        suspend fun recognize(f: Frame) = ocr.observe(args, f) { capture(display, 0) }
+        suspend fun recognize(f: Frame) = ocr.observe(args, f, screenTrace) { capture(display, 0) }
         if (request.read || request.wait) {
             var pkg: String? = null
+            val started = SystemClock.elapsedRealtime()
             val result = state.observe(request, info, {
                 read().also {
                     pkg = it.packageName
                     if (call.boundDisplayId != null && request.read) call.batchFrame = it
                 }
             }, ::recognize, ::tasks)
+            screenTrace.recordStep(if (request.wait) "page_load" else "read", SystemClock.elapsedRealtime() - started,
+                "$name ${shell.label} display=$display · ${result.errorCode ?: "ok"}")
             return PrivilegedResult(result, pkg)
         }
 
@@ -110,8 +144,8 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         if (name == "screen_tap") {
             val id = args.optStr("node")?.let(StableIds::normalize)
             val text = args.optStr("text")
-            if (id?.startsWith("t") == true || id == null && text != null && before.textIndex(text) == null) {
-                val fresh = ocr.observe(ScreenOcr.forTarget(args), before) { capture(display, 0) }
+            if (id != null && ScreenNodeId.isText(id) || id == null && text != null && before.textIndex(text) == null) {
+                val fresh = ocr.observe(ScreenOcr.forTarget(args), before, screenTrace) { capture(display, 0) }
                 val line = state.freshLine(before, id, text, fresh.lines)
                 params.remove("node")
                 params.remove("text")
@@ -121,17 +155,19 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
         val sent = withContext(Dispatchers.IO) {
             val service = shell.service()
             dispatchPrivileged(call, canWrite) {
-                service.screen(name, params.put("_frame", true).toString(), session, display)
+                service.screen(name, params.put("_frame", true).put("_batch", call.boundDisplayId != null).toString(), session, display)
             }?.let(::JSONObject)
         } ?: return PrivilegedResult(ToolResult.error("screen_changed", "Display unavailable or taken over")
             .prependText(info.action(before, false, null, null).toString()), before.packageName)
         if (!sent.getBoolean("ok")) {
             val acknowledged = if (sent.isNull("action_sent")) null else sent.getBoolean("action_sent")
             val meta = info.action(before, acknowledged, null, null)
-            return PrivilegedResult(ToolResult.error("device_screen_failed", "$meta\n${sent.getString("text")}"), before.packageName)
+            return PrivilegedResult(ToolResult.error(sent.optString("code").ifBlank { "device_screen_failed" }, "$meta\n${sent.getString("text")}"), before.packageName)
         }
         return try {
+            val started = SystemClock.elapsedRealtime()
             val (after, stable) = settledFrame(name, ::read)
+            screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after $name ${shell.label} display=$display")
             val title = sent.getString("text") + if (after.packageName != null && after.packageName != before.packageName)
                 "\nEffect: switched to ${after.packageName} (${after.packageName})." else ""
             val result = state.result(request, info.copy(tasks = tasks()), after, recognize(after), before, title, stable)

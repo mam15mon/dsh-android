@@ -17,16 +17,24 @@ import io.github.mam15mon.dsh.core.capability.tools.SystemTools
 import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.RuleEntity
+import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.core.model.Risk
+import io.github.mam15mon.dsh.core.platform.ShellAccess
 import io.github.mam15mon.dsh.core.trigger.TriggerHub
 import io.github.mam15mon.dsh.core.platform.ShizukuShell
 import io.github.mam15mon.dsh.nativeextra.NativeRoot
 import io.github.mam15mon.dsh.nativeextra.PhoneShell
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -81,6 +89,57 @@ class CapabilityListTest {
         checkBudget(root = true)
     }
 
+    @Test fun `list setter is registered with required arguments`() {
+        val tool = build(ScreenTools::class.java).tools.single { it.name == "screen_set_list_value" }
+        assertEquals(ToolGroup.Screen, tool.group)
+        assertEquals(Risk.write, tool.risk)
+        assertTrue(tool.needsUnlock)
+        val schema = tool.descriptor.inputSchema
+        val props = schema.getValue("properties").jsonObject
+        for (name in listOf("node", "value", "screen")) assertEquals("string", props.getValue(name).jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals(setOf("node", "value"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    }
+
+    @Test fun `datetime setter is registered with required arguments`() {
+        val tool = build(ScreenTools::class.java).tools.single { it.name == "screen_set_datetime" }
+        assertEquals(ToolGroup.Screen, tool.group)
+        assertEquals(Risk.write, tool.risk)
+        assertTrue(tool.needsUnlock)
+        val schema = tool.descriptor.inputSchema
+        val props = schema.getValue("properties").jsonObject
+        assertEquals("string", props.getValue("datetime").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("boolean", props.getValue("confirm").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals("string", props.getValue("screen").jsonObject.getValue("type").jsonPrimitive.content)
+        assertEquals(setOf("datetime"), schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet())
+    }
+
+    @Test fun `screen read exposes and validates optional OCR region arguments`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        NativeRoot.setEnabled(context, false)
+        val shell = PhoneShell(context, ShizukuShell(context, ShellAccess(context)))
+        val tool = build(ScreenTools::class.java, mapOf(PhoneShell::class.java to shell))
+            .tools.single { it.name == "screen_read" }
+        val schema = CapabilityHub.listed(tool).inputSchema
+        val fields = listOf("ocrX", "ocrY", "ocrWidth", "ocrHeight")
+        for (field in fields) {
+            assertEquals("integer", schema.getValue("properties").jsonObject.getValue(field).jsonObject.getValue("type").jsonPrimitive.content)
+            assertTrue(schema["required"]?.jsonArray.orEmpty().none { it.jsonPrimitive.content == field })
+        }
+        val call = CallContext("session", "call", false)
+        val partial = buildJsonObject { put("screen", "main"); put("ocrX", 10) }
+        val malformed = buildJsonObject {
+            put("screen", "main")
+            put("ocrX", 10)
+            put("ocrY", 20)
+            put("ocrWidth", 0.5)
+            put("ocrHeight", 40)
+        }
+        for ((args, message) in listOf(partial to "together", malformed to "ocrWidth must be an integer")) {
+            val error = assertThrows(InvalidArgsException::class.java) { runBlocking { tool.invoke(args, call) } }
+            assertTrue(error.message.orEmpty().contains(message))
+        }
+    }
+
     @Test fun `rule list exposes only the summary fields`() = runBlocking {
         val rule = RuleEntity(id = 7, specJson = """
             {"name":"Arrival","trigger":{"type":"geofence","lat":30.125,"lng":120.125},
@@ -116,6 +175,6 @@ class CapabilityListTest {
         /** rule_create (the RuleSpec reference) is the largest at ~2.1k characters. */
         const val PER_TOOL = 2_200
         /** All ~67 tools, as JSON (descriptions are most of it): ~40k characters ≈ 11k tokens. */
-        const val TOTAL = 42_300
+        const val TOTAL = 43_500
     }
 }

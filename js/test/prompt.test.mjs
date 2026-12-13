@@ -47,6 +47,18 @@ test('picker guidance only when screen_set_wheel is registered', () => {
   assert.ok(!screenSection([screen]).includes('screen_set_wheel'))
 })
 
+test('date and list picker guidance follows registered tools', () => {
+  const datetime = { name: 'screen_set_datetime', group: 'screen' }
+  const listValue = { name: 'screen_set_list_value', group: 'screen' }
+  const section = screenSection([screen, datetime, listValue])
+  for (const phrase of ['screen_set_datetime(datetime)', 'read back', 'do not submit', 'screen_set_list_value(node, value)', '#sw_wheel_view_hour', '#sw_wheel_view_minute', 'screen_scroll(direction, node)', 'only when it is unavailable', 'focus the input or pass its node'])
+    assert.ok(section.includes(phrase), phrase)
+  assert.ok(!screenSection([screen]).includes('screen_set_datetime'))
+  assert.ok(!screenSection([screen]).includes('screen_set_list_value'))
+  assert.ok(!screenSection([screen, datetime]).includes('screen_set_list_value'))
+  assert.ok(!screenSection([screen, listValue]).includes('screen_set_datetime'))
+})
+
 test('long tasks: no "next round" claims, progress kept with todo_write (#37)', () => {
   const text = systemPromptSection('zh-CN', [screen])
   for (const s of ['keep calling tools until the task is done', 'there is no automatic next round', 'todo_write', 'does not repeat actions', 'what remains'])

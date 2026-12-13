@@ -20,6 +20,7 @@ import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.mam15mon.dsh.core.capability.*
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.nativeextra.PhoneShell
@@ -35,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.hypot
+import kotlin.time.measureTimedValue
 
 /**
  * Reading and operating a screen through the accessibility service (Shizuku `input` as fallback):
@@ -53,6 +55,7 @@ class ScreenTools @Inject constructor(
     private val ocr: ScreenOcr,
     private val knowledge: AppKnowledge,
     private val guard: ActionGuard,
+    private val screenTrace: ScreenTraceLog,
 ) : ToolSet {
     /** What the model has seen of one screen of one conversation. */
     private class View {
@@ -110,15 +113,19 @@ class ScreenTools @Inject constructor(
 
     private suspend fun screenTasks() = if (shizuku.available) agent.tasks() else emptyList()
 
-    private suspend fun recognize(args: JsonObject, t: ScreenTarget, frame: Frame) = ocr.observe(args, frame) {
+    private suspend fun recognize(args: JsonObject, t: ScreenTarget, frame: Frame) = ocr.observe(args, frame, screenTrace) {
         screenshot(t)?.also { if (isBlank(it)) { it.recycle(); error("Protected screen") } }
     }
 
     private suspend fun observe(call: CallContext, t: ScreenTarget, request: ScreenRequest): ToolResult {
         if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, request.name)
         var last: Frame? = null
-        val result = view(call, t.displayId).state.observe(request, info(t),
-            { read(call, t.displayId).frame.also { last = it } }, { recognize(request.args, t, it) }, ::screenTasks)
+        val (result, duration) = measureTimedValue {
+            view(call, t.displayId).state.observe(request, info(t),
+                { read(call, t.displayId).frame.also { last = it } }, { recognize(request.args, t, it) }, ::screenTasks)
+        }
+        screenTrace.recordStep(if (request.wait) "page_load" else "read", duration.inWholeMilliseconds,
+            "${request.name} display=${t.displayId} · ${result.errorCode ?: "ok"}")
         if (call.boundDisplayId != null && request.read) call.batchFrame = last
         val notice = last?.let { visit(call, t, it) }.orEmpty()
         return if (notice.isBlank() || request.mode == "tree") result else result.appendText(notice)
@@ -128,23 +135,44 @@ class ScreenTools @Inject constructor(
     private suspend fun visit(call: CallContext, t: ScreenTarget, f: Frame): String {
         val v = view(call, t.displayId)
         val pkg = f.packageName ?: return ""
-        if (pkg == v.lastPackage) return ""
-        v.lastPackage = pkg
+        synchronized(v) {
+            val prev = v.lastPackage
+            if (pkg == prev) return ""
+            v.lastPackage = pkg
+            screenTrace.recordAppSwitch(prev, pkg, prev?.let(agent::label), agent.label(pkg), source = "screen_read")
+        }
         if (t.agent) agent.mute(call.sessionId, pkg)
         return knowledge.firstVisitNotice(call.sessionId, pkg)?.let { "\n\n$it" } ?: ""
     }
 
-    private suspend fun screenshot(t: ScreenTarget): Bitmap? =
-        if (t.agent) agent.frame(t.displayId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-        else if (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null)) privileged.capture(t.displayId)
-        else DshAccessibilityService.instance?.let { capture(it, t.displayId).bitmap }
+    private suspend fun screenshot(t: ScreenTarget): Bitmap? {
+        if (!t.agent) {
+            if (shizuku.rootMode || (shizuku.available && DshAccessibilityService.instance == null)) return privileged.capture(t.displayId)
+            DshAccessibilityService.instance?.let { return capture(it, t.displayId).bitmap }
+        }
+        val (bitmap, duration) = measureTimedValue {
+            if (t.agent) agent.frame(t.displayId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } else null
+        }
+        val detail = bitmap?.let { "${it.width}x${it.height}" } ?: "unavailable"
+        screenTrace.recordStep("screenshot", duration.inWholeMilliseconds, "display=${t.displayId} · $detail")
+        return bitmap
+    }
 
     /** Accessibility screenshot, retried once when the previous one was less than a second ago. */
     private suspend fun capture(a11y: DshAccessibilityService, d: Int): DshAccessibilityService.Capture {
-        val shot = a11y.capture(d)
-        if (shot.bitmap != null || shot.errorCode != ERROR_INTERVAL_TOO_SHORT) return shot
-        delay(1_100)
-        return a11y.capture(d)
+        val started = SystemClock.elapsedRealtime()
+        var detail = "incomplete"
+        try {
+            var shot = a11y.capture(d)
+            if (shot.bitmap == null && shot.errorCode == ERROR_INTERVAL_TOO_SHORT) {
+                delay(1_100)
+                shot = a11y.capture(d)
+            }
+            detail = shot.bitmap?.let { "${it.width}x${it.height}" } ?: "failed (${screenshotError(shot.errorCode)})"
+            return shot
+        } finally {
+            screenTrace.recordStep("screenshot", SystemClock.elapsedRealtime() - started, "accessibility display=$d · $detail")
+        }
     }
 
     private suspend fun after(
@@ -153,10 +181,12 @@ class ScreenTools @Inject constructor(
         return try {
             val info = info(t)
             var spill: String? = null
+            val started = SystemClock.elapsedRealtime()
             val (frame, stable) = settledFrame(name) {
                 if (watch != null) spill = agent.pullBack(call.sessionId, watch)
                 read(call, t.displayId).frame
             }
+            screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after $name display=${t.displayId}")
             if (t.agent && agent.showsProtected(t.displayId))
                 return protectedScreen(call, t, "screen").prependText(info.action(null, true, null, null).toString())
             val effects = buildList {
@@ -252,7 +282,8 @@ class ScreenTools @Inject constructor(
 
     /** Resolves `node` (e…, t…, or a bare number) / `text` against the fresh read [r]. Null when neither was given. */
     private suspend fun locate(call: CallContext, t: ScreenTarget, args: JsonObject, r: Read, refresh: Boolean = true): Hit? {
-        val id = args.optStr("node")?.let(StableIds::normalize)
+        val key = args.optStr("node")?.trim()
+        val id = key?.let(StableIds::normalize)
         val text = args.optStr("text")
         val v = view(call, t.displayId)
         suspend fun current(i: Int, note: String?): Hit {
@@ -267,6 +298,12 @@ class ScreenTools @Inject constructor(
                 }
             }
             throw InvalidArgsException("Target changed; call screen_read again")
+        }
+        if (key != null && id != null && !ScreenNodeId.isElement(id) && !ScreenNodeId.isText(id)) {
+            if (key.removePrefix("#").isEmpty()) throw InvalidArgsException("Resource id is empty")
+            val matches = r.snap.nodes.indices.filter { ScreenNodeId.matches(key, r.snap.nodes[it].viewIdResourceName) }
+            if (matches.size != 1) throw InvalidArgsException("Resource id $key matched ${matches.size} elements; use a unique id")
+            return current(matches.single(), null)
         }
         if (id != null && !id.startsWith("t")) {
             return when (val l = v.ids.resolve(id, r.frame)) {
@@ -316,7 +353,13 @@ class ScreenTools @Inject constructor(
                 int("max_nodes", "")
                 bool("include_system_ui", "")
                 bool("ocr", "")
-                if (read) obj("ocr_region", "left,top,right,bottom")
+                if (read) {
+                    obj("ocr_region", "left,top,right,bottom")
+                    int("ocrX", "All four in px")
+                    int("ocrY", "")
+                    int("ocrWidth", "")
+                    int("ocrHeight", "")
+                }
                 if (!read) {
                     bool("include_unchanged", "")
                     obj("expect", "text,editable,resource_id")
@@ -326,6 +369,7 @@ class ScreenTools @Inject constructor(
         abstract suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult
 
         override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
+            if (name == "screen_read") args.ocrRegion()
             val initial = agent.current(call.sessionId)
             val t = agent.target(call.sessionId, args.optStr("screen"))
             val action = risk == Risk.write || name == "screen_wait"
@@ -559,6 +603,19 @@ class ScreenTools @Inject constructor(
                     "No input field has focus on this screen and no keyboard is showing, so nothing was typed. " +
                         "Tap the field first (screen_tap), or pass its id as node, then call screen_type again.")
                 val target = hit?.node ?: focused
+                if (hit != null && call.boundDisplayId == null) {
+                    val node = hit.node ?: return ToolResult.error("focus_failed", "The target has no focusable node")
+                    if (!node.isFocused) {
+                        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        delay(150)
+                        if (!node.refresh()) return ToolResult.error("focus_failed", "Target expired")
+                        if (!node.isFocused) {
+                            clickable(node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            delay(150)
+                        }
+                        if (!node.refresh() || !node.isFocused) return ToolResult.error("focus_failed", "The target field did not receive focus")
+                    }
+                }
                 val before = target?.takeUnless { it.isPassword }?.let { TextInput.shownText(it) }
                 if (hit != null) {
                     val field = hit.node ?: throw InvalidArgsException("Missing editable field")
@@ -620,6 +677,55 @@ class ScreenTools @Inject constructor(
                 }
             }
         },
+        object : ScreenTool("screen_set_datetime", Risk.write, true,
+            "Set a date and time in the open picker; optionally confirm the picker.", {
+                string("datetime", "Target YYYY-MM-DD HH:mm or YYYY-MM-DDTHH:mm", required = true)
+                bool("confirm", "Confirm the picker after verification (default false)")
+            }) {
+            override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
+                val r = read(call, t.displayId)
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
+                val port = DatetimeNodePort({ read(call, t.displayId).snap.nodes })
+                val out = try {
+                    DatetimeSetter(port).set(args.reqStr("datetime"), args.bool("confirm") == true)
+                } catch (e: CancellationException) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        if (t.agent) agent.pullBack(call.sessionId, watch)
+                        if (t.agent) agent.showsProtected(t.displayId)
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    val spill = if (t.agent) agent.pullBack(call.sessionId, watch) else null
+                    if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
+                    return ToolResult.error("datetime_readback_failed", listOfNotNull(e.message, spill).joinToString("\n"))
+                }
+                if (out.code != null) {
+                    val spill = if (t.agent) agent.pullBack(call.sessionId, watch) else null
+                    if (t.agent && agent.showsProtected(t.displayId)) return protectedScreen(call, t, name)
+                    return ToolResult.error(out.code, listOfNotNull(out.reason, spill).joinToString("\n"))
+                }
+                return after(call, t, args, name, r.frame, "Datetime set: ${out.actual}", watch)
+            }
+        },
+        object : ScreenTool("screen_set_list_value", Risk.write, true,
+            "Select a visible or scrollable list value and verify the selected value.", {
+                string("node", "Element id or resource id of the list or an item", required = true)
+                string("value", "Target display text", required = true)
+            }) {
+            override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
+                val r = read(call, t.displayId)
+                val hit = try { locate(call, t, args.only("node", "ocr"), r) } catch (e: InvalidArgsException) {
+                    return ToolResult.error("list_not_found", e.message ?: "List not found")
+                }
+                val container = ListNodePort.container(hit?.node)
+                    ?: return ToolResult.error("list_not_found", "No scrollable list found for the given node")
+                val value = args.reqStr("value")
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
+                val out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ListValueSetter(ListNodePort(container), ListValueSetter.cycleHint(container.viewIdResourceName)).set(value) }
+                if (out.code != null) return ToolResult.error(out.code, "${out.reason}; actual selected value: ${out.actual ?: "unknown"}")
+                return after(call, t, args, name, r.frame, "List selected value: ${out.actual}", watch)
+            }
+        },
         object : ScreenTool("screen_swipe", Risk.write, true, "Swipe/drag from (x1,y1) to (x2,y2), in screen pixels.", {
             number("x1", "Start X (screen pixels)", required = true); number("y1", "Start Y (screen pixels)", required = true)
             number("x2", "End X (screen pixels)", required = true); number("y2", "End Y (screen pixels)", required = true)
@@ -643,27 +749,27 @@ class ScreenTools @Inject constructor(
                 val dir = args.reqStr("direction")
                 val r = read(call, d)
                 if (dir !in listOf("down", "up", "left", "right")) throw InvalidArgsException("Invalid direction")
-                val target = locate(call, t, args.only("node", "ocr", "ocr_region"), r)
-                val n = target?.node
-                if (target != null && n?.isScrollable != true) throw InvalidArgsException("Target is not scrollable")
+                val hit = locate(call, t, args.only("node", "ocr", "ocr_region"), r)
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
+                val n = if (hit != null) ListNodePort.container(hit.node) else r.snap.nodes.firstOrNull { it.isScrollable }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 call.checkBatchFrame(r.frame)
                 if (!canWrite(call, t)) return ToolResult.error("user_took_over", "User took over")
-                val sent = if (n != null) {
-                    n.performAction(if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-                } else {
+                val action = if (dir == "down" || dir == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                if (n == null || !n.performAction(action)) {
+                    if (hit != null) return ToolResult.error("scroll_failed", "The selected element cannot scroll in that direction")
                     val m = metrics(d)
                     val cx = m.widthPixels / 2f; val cy = m.heightPixels / 2f
                     val dy = m.heightPixels * 0.3f; val dx = m.widthPixels * 0.3f
-                    when (dir) {
+                    val ok = when (dir) {
                         "down" -> svc().swipe(cx, cy + dy, cx, cy - dy, 350, d)
                         "up" -> svc().swipe(cx, cy - dy, cx, cy + dy, 350, d)
                         "right" -> svc().swipe(cx + dx, cy, cx - dx, cy, 350, d)
                         else -> svc().swipe(cx - dx, cy, cx + dx, cy, 350, d)
                     }
+                    if (!ok) return ToolResult.error("scroll_failed", "Scroll action and swipe failed")
                 }
-                if (!sent) return ToolResult.error("scroll_failed", "Scroll not acknowledged")
-                return after(call, t, args, name, r.frame, "Scrolled $dir")
+                return after(call, t, args, name, r.frame, "Scrolled $dir", watch)
             }
         },
         object : ScreenTool("screen_key", Risk.write, true,

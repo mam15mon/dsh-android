@@ -26,6 +26,7 @@ import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.diagnostics.DiagnosticsInput
 import io.github.mam15mon.dsh.core.diagnostics.DiagnosticsReport
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
 import io.github.mam15mon.dsh.core.diagnostics.ProviderFacts
 import io.github.mam15mon.dsh.core.provider.HeaderRow
 import io.github.mam15mon.dsh.core.provider.ProviderConfig
@@ -72,6 +73,7 @@ class SettingsViewModel @Inject constructor(
     val updater: io.github.mam15mon.dsh.core.update.AppUpdater,
     /** WorkBuddy's sign-in, model list and connection test, through the engine (WorkBuddy.kt). */
     val workbuddy: io.github.mam15mon.dsh.core.provider.WorkBuddyService,
+    private val screenTrace: ScreenTraceLog,
 ) : ViewModel() {
     val settings: StateFlow<DshSettings> = repo.settings.stateIn(viewModelScope, SharingStarted.Eagerly, DshSettings())
     val usage: StateFlow<List<UsageEntity>> = usage.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -286,6 +288,7 @@ class SettingsViewModel @Inject constructor(
                 engineErrors = DiagnosticsReport.errorLines(io.github.mam15mon.dsh.core.engine.EngineDiagnostics.logTail(context, 20_000)),
                 lastEngineExit = io.github.mam15mon.dsh.core.engine.EngineDiagnostics.exitRecords(context).firstOrNull()?.summary,
                 generatedAt = System.currentTimeMillis(),
+                screenTraceLines = screenTrace.recentLines(),
             ))
         }
     }

@@ -20,6 +20,8 @@ import io.github.mam15mon.dsh.core.capability.UiElement
 import io.github.mam15mon.dsh.core.capability.WheelItem
 import io.github.mam15mon.dsh.core.capability.WheelPlan
 import io.github.mam15mon.dsh.core.capability.withNodeContent
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
+import io.github.mam15mon.dsh.core.diagnostics.screenTraceLabel
 import io.github.mam15mon.dsh.core.trigger.TriggerEvents
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +37,7 @@ import kotlin.coroutines.resume
 @AndroidEntryPoint
 class DshAccessibilityService : AccessibilityService() {
     @Inject lateinit var agentScreen: dagger.Lazy<AgentScreen>
+    @Inject lateinit var screenTrace: ScreenTraceLog
 
     private var cachedImePackages = emptySet<String>()
     private var imePackagesExpireAt = 0L
@@ -72,6 +75,10 @@ class DshAccessibilityService : AccessibilityService() {
         if (activePkg != null && activePkg != pkg) return
         val prev = _foreground.value
         _foreground.value = pkg
+        if (::screenTrace.isInitialized) {
+            val pm = packageManager
+            screenTrace.recordAppSwitch(prev, pkg, prev?.let(pm::screenTraceLabel), pm.screenTraceLabel(pkg), source = "accessibility")
+        }
         if (TriggerEvents.needsAppEvents) {
             if (prev != null) TriggerEvents.appClosed(prev)
             TriggerEvents.appOpened(pkg)

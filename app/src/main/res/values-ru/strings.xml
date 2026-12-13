@@ -301,6 +301,8 @@
     <string name="tool_screen_tap">Нажатие</string>
     <string name="tool_screen_swipe">Смахивание</string>
     <string name="tool_screen_set_wheel">Настройка колеса</string>
+    <string name="tool_screen_set_list_value">Установить значение списка</string>
+    <string name="tool_screen_set_datetime">Установить дату и время</string>
     <string name="tool_screen_scroll">Прокрутка</string>
     <string name="tool_screen_type">Ввод</string>
     <string name="tool_screen_key">Клавиша</string>

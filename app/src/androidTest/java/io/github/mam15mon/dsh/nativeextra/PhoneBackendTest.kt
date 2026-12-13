@@ -17,9 +17,12 @@ import org.json.JSONObject
 import io.github.mam15mon.dsh.core.platform.ShellAccess
 import io.github.mam15mon.dsh.core.platform.ShizukuShell
 import io.github.mam15mon.dsh.core.capability.CallContext
+import io.github.mam15mon.dsh.core.capability.OcrRegion
 import io.github.mam15mon.dsh.core.capability.ScreenOcr
 import io.github.mam15mon.dsh.core.capability.Content
+import io.github.mam15mon.dsh.core.diagnostics.ScreenTraceLog
 import kotlinx.serialization.json.JsonObject
+import kotlin.time.measureTime
 
 /** Separate test APK: exercises the real Root Binder service without calling a model. */
 class PhoneBackendTest : Instrumentation() {
@@ -186,12 +189,30 @@ class PhoneBackendTest : Instrumentation() {
                     val shell = PhoneShell(targetContext, ShizukuShell(targetContext, ShellAccess(targetContext)))
                     check(shell.available && shell.rootMode && shell.label == "Root")
                     check(shell.exec("id -u", 5000).output.trim() == "0")
-                    val screen = PrivilegedScreen(targetContext, shell, ScreenOcr())
+                    val ocr = ScreenOcr()
+                    val screen = PrivilegedScreen(targetContext, shell, ocr, ScreenTraceLog())
                     val call = CallContext("backend-route-test", "test", false)
                     val routed = screen.invoke("screen_read", JsonObject(emptyMap()), call, 0)
                     check(routed.ok && routed.content.filterIsInstance<Content.Text>().any { it.text.contains("EditText") })
                     check(screen.invoke("screen_capture", JsonObject(emptyMap()), call, 0).content.any { it is Content.Image })
                     result.putString("unified_tool_route", "PASS")
+                    val screenshot = screen.capture(0)
+                    try {
+                        val region = OcrRegion(screenshot.width / 4, screenshot.height / 4, screenshot.width / 2, screenshot.height / 2)
+                        withTimeout(60000) {
+                            ocr.read(screenshot)
+                            ocr.read(screenshot, region)
+                            val full = mutableListOf<Long>()
+                            val local = mutableListOf<Long>()
+                            repeat(3) {
+                                full += measureTime { ocr.read(screenshot) }.inWholeMilliseconds
+                                local += measureTime { ocr.read(screenshot, region) }.inWholeMilliseconds
+                            }
+                            result.putString("ocr_timing", "full ${screenshot.width}x${screenshot.height}: ${full.sorted()[1]} ms; ${region.label}: ${local.sorted()[1]} ms (median of 3)")
+                        }
+                    } finally {
+                        screenshot.recycle()
+                    }
                     val fieldId = Regex("\\[(e\\d+)\\] EditText").find(read.getString("text"))!!.groupValues[1]
                     val tap = JSONObject(service.screen("screen_tap", JSONObject().put("node", fieldId).toString(), "backend-test", 0))
                     check(tap.getBoolean("ok")) { tap.toString() }

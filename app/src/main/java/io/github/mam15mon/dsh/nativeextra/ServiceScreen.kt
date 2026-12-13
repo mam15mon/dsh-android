@@ -20,6 +20,12 @@ import io.github.mam15mon.dsh.core.capability.withNodeContent
 import io.github.mam15mon.dsh.core.capability.actualText
 import io.github.mam15mon.dsh.core.capability.setOnce
 import kotlinx.serialization.json.Json
+import io.github.mam15mon.dsh.core.capability.tools.DatetimeNodePort
+import io.github.mam15mon.dsh.core.capability.tools.DatetimeSetter
+import io.github.mam15mon.dsh.core.capability.tools.ListNodePort
+import io.github.mam15mon.dsh.core.capability.tools.ListValueSetter
+import io.github.mam15mon.dsh.core.capability.tools.ScreenNodeId
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.util.zip.GZIPOutputStream
 import android.util.Base64
@@ -87,7 +93,14 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
     }
 
     private fun index(session: String, display: Int, args: JSONObject, r: Read): Int? {
-        val id = args.optString("node").takeIf { it.isNotBlank() }
+        val id = args.optString("node").trim().takeIf { it.isNotBlank() }
+        if (id != null && ScreenNodeId.isText(StableIds.normalize(id))) error("Unknown text id $id; privileged screen has no text recognition ids")
+        if (id != null && !ScreenNodeId.isElement(StableIds.normalize(id))) {
+            require(id.removePrefix("#").isNotEmpty()) { "Resource id is empty" }
+            val matches = r.nodes.indices.filter { ScreenNodeId.matches(id, r.nodes[it].viewIdResourceName) }
+            require(matches.size == 1) { "Resource id $id matched ${matches.size} elements; use a unique id" }
+            return matches.single()
+        }
         if (id != null) return when (val found = views.getValue("$session|$display").resolve(StableIds.normalize(id), r.frame)) {
             is StableIds.Lookup.Found -> found.index
             is StableIds.Lookup.Relocated -> found.index
@@ -139,6 +152,31 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                             before.frame.seq == previous.seq + 1 && previous.sameLayout(before.frame)) { "Screen changed before dispatch; read again" }
                     }
                     check(views.getValue("$session|$display").latest === before.frame) { "Screen expired; read again" }
+                }
+                fun setterResult(title: String): String {
+                    if (client) return JSONObject().put("ok", true).put("text", title).put("action_sent", true).toString()
+                    val after = read(session, display)
+                    return result(after, title).put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
+                }
+                if (method == "screen_set_datetime") {
+                    val port = DatetimeNodePort({ read(session, display).nodes }, uiLock)
+                    val outcome = runBlocking { DatetimeSetter(port).set(args.getString("datetime"), args.optBoolean("confirm", false)) }
+                    if (outcome.code != null) return JSONObject().put("ok", false).put("code", outcome.code).put("text", outcome.reason).toString()
+                    return setterResult("Datetime set: ${outcome.actual}")
+                }
+                if (method == "screen_set_list_value") {
+                    val i = try { index(session, display, args, before) } catch (e: Exception) {
+                        return JSONObject().put("ok", false).put("code", "list_not_found").put("text", e.message).toString()
+                    }
+                    val container = i?.let { ListNodePort.container(before.nodes[it]) }
+                        ?: return JSONObject().put("ok", false).put("code", "list_not_found").put("text", "No scrollable list found for the given node").toString()
+                    val outcome = runBlocking { ListValueSetter(ListNodePort(container, uiLock), ListValueSetter.cycleHint(container.viewIdResourceName)).set(args.getString("value")) }
+                    if (outcome.code != null) return JSONObject().put("ok", false).put("code", outcome.code)
+                        .put("text", "${outcome.reason}; actual selected value: ${outcome.actual ?: "unknown"}").toString()
+                    return setterResult("List selected value: ${outcome.actual}")
+                }
+                synchronized(uiLock) {
+                    check(views.getValue("$session|$display").latest === before.frame) { "Screen expired; read again" }
                     when (method) {
                         "screen_tap" -> {
                             val i = index(session, display, args, before)
@@ -159,15 +197,16 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                         }
                         "screen_scroll" -> {
                             val i = index(session, display, args, before)
-                            val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isScrollable }
+                            if (i != null) check(before.nodes[i].matches(before.frame.elements[i])) { "Scroll target expired" }
+                            val node = if (i != null) ListNodePort.container(before.nodes[i]) else before.nodes.firstOrNull { it.isScrollable }
                             val direction = args.getString("direction")
                             require(direction in listOf("down", "up", "left", "right"))
-                            if (node != null) {
-                                check(node.matches(before.frame.elements[before.nodes.indexOf(node)]) && node.isScrollable) { "Scroll target expired" }
-                                sent = null
-                                check(node.performAction(if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                                    else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) { "Scroll was not acknowledged" }
-                            } else {
+                            val action = if (direction == "down" || direction == "right") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                            sent = null
+                            if (node == null || !node.performAction(action)) {
+                                if (i != null) return JSONObject().put("ok", false).put("code", "scroll_failed")
+                                    .put("text", "The selected element cannot scroll in that direction").toString()
                                 val b = before.bounds ?: error("No visible window bounds for scrolling")
                                 val x1 = if (direction == "left") b.left + b.width() / 4 else if (direction == "right") b.right - b.width() / 4 else b.centerX()
                                 val x2 = if (direction == "left") b.right - b.width() / 4 else if (direction == "right") b.left + b.width() / 4 else b.centerX()
@@ -181,6 +220,17 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                             val i = index(session, display, JSONObject().apply { if (args.has("node")) put("node", args.getString("node")) }, before)
                             val node = i?.let { before.nodes[it] } ?: before.nodes.firstOrNull { it.isEditable && it.isFocused }
                             check(node != null && node.isEditable && node.matches(before.frame.elements[before.nodes.indexOf(node)])) { "No editable field is focused; tap the field first" }
+                            if (i != null && !node.isFocused && !args.optBoolean("_batch")) {
+                                val element = before.frame.elements[i]
+                                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                                Thread.sleep(150)
+                                if (node.matches(element) && !node.isFocused) {
+                                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                                    Thread.sleep(150)
+                                }
+                                if (!node.matches(element) || !node.isFocused) return JSONObject().put("ok", false)
+                                    .put("code", "focus_failed").put("text", "The target field did not receive focus").toString()
+                            }
                             val text = args.getString("text")
                             require(!args.optBoolean("append") || !node.isPassword) { "Cannot append to a hidden value" }
                             require(!args.optBoolean("submit") || node.isFocused) { "Focus the field before submitting" }
@@ -218,7 +268,7 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
                 if (before.frame.packageName != null && after.frame.packageName != null && after.frame.packageName != before.frame.packageName) {
                     title += "\nEffect: switched to ${after.frame.packageName} (${after.frame.packageName})."
                 }
-                result(after, title).put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
+                result(after, title, fullTree = method == "screen_scroll").put("unchanged", before.frame.fingerprint == after.frame.fingerprint).toString()
             }
         } catch (e: Exception) {
             JSONObject().put("ok", false).put("action_sent", sent ?: JSONObject.NULL)
@@ -226,9 +276,9 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         }
     }
 
-    private fun result(r: Read, title: String) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
+    private fun result(r: Read, title: String, fullTree: Boolean = false) = JSONObject().put("ok", true).put("fingerprint", r.frame.fingerprint)
         .put("packageName", r.frame.packageName ?: "")
-        .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${r.frame.render().take(24000)}")
+        .put("readable", r.frame.readableCount).put("text", "$title · ${r.frame.packageName ?: "unknown app"}\n${if (fullTree) r.frame.render() else r.frame.render().take(24000)}")
 
     fun capture(): ByteArray = synchronized(uiLock) {
         val bitmap = automation.use { it.takeScreenshot() } ?: error("Screenshot unavailable or protected")
