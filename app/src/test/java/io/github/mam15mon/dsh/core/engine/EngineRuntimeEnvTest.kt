@@ -25,10 +25,15 @@ class EngineRuntimeEnvTest {
                 putString("NODE_OPTIONS", "--max-old-space-size=768")
                 putString(EngineRuntimeEnv.EXTRA_OPTIONS_ENV, extra)
             }
+            val child = EngineRuntimeEnv.childEnvironment(env)
+            assertEquals(identity, child["DSH_ENGINE_IDENTITY"])
+            assertEquals(false, EngineRuntimeEnv.EXTRA_OPTIONS_ENV in child)
+            assertEquals("--max-old-space-size=768 --network-family-autoselection-attempt-timeout=1500", child["NODE_OPTIONS"])
+            child.forEach { (key, value) -> env.putString(key, value) }
             val argv = EngineRuntimeEnv.nodeArgv(File("engine"), env)
             assertEquals(EngineRuntimeEnv.NODE_ARGV + "--max-old-space-size=1024" +
                 EngineRuntimeEnv.RUNTIME_NODE_OPTIONS + EngineRuntimeEnv.COMPAT_OPTIONS, argv)
-            assertEquals("--max-old-space-size=768", env.getString("NODE_OPTIONS"))
+            assertEquals(child["NODE_OPTIONS"], env.getString("NODE_OPTIONS"))
         }
     }
 }

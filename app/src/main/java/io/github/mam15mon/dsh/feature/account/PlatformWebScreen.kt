@@ -44,6 +44,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -106,20 +108,21 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
     val c = Dsh.colors
     val context = LocalContext.current
     var web by remember { mutableStateOf<WebView?>(null) }
-    var popup by remember { mutableStateOf<WebView?>(null) }
-    var pageHasUrl by remember { mutableStateOf(false) }
-    var popupHasUrl by remember { mutableStateOf(false) }
+    val windows = remember { PlatformWindows() }
+    val popup = windows.popups.lastOrNull()
+    val hasUrl = remember { mutableStateMapOf<WebView, Boolean>() }
     var progress by remember { mutableIntStateOf(0) }
     var pageTitle by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var blocked by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<Notice?>(null) }
     val initialUrl = remember(page) { SignInRouting.webUrl(page.url) }
-    var pending by remember { mutableStateOf<AppLink?>(null) }
     fun unavailable() {
         notice = Notice(if (page.signIn) R.string.web_app_unavailable_short else R.string.web_app_unavailable)
     }
-    val close: () -> Unit = { if (popup != null) { popup = null; failed = false; blocked = false } else account.closePage() }
+    val close: () -> Unit = {
+        if (popup != null) { windows.close(popup); failed = false; blocked = false } else account.closePage()
+    }
     // This screen is a destination (PlatformWebRoute): Back walks the popup's and then the page's
     // history here, and with none left the NavHost pops the destination (MainActivity then closes the page).
     var canGoBack by remember { mutableStateOf(false) }
@@ -130,7 +133,7 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
         when {
             p == null -> web?.goBack()
             p.canGoBack() -> p.goBack()
-            else -> popup = null
+            else -> windows.close(p)
         }
     }
 
@@ -145,26 +148,13 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
     }
     LaunchedEffect(notice) { if (notice != null) { delay(4000); notice = null } }
 
-    pending?.let { link ->
-        val store = link.intent.data?.takeIf { it.scheme == "market" && it.isHierarchical }?.getQueryParameter("id")
-        val dismiss: () -> Unit = {
-            pending = null
-            if (link.emptyPopup && popup === link.view) popup = null
-        }
+    windows.pending?.let { link ->
+        val store = link.storePackage
+        val dismiss: () -> Unit = { windows.dismiss(link) }
         DDialog(dismiss, stringResource(R.string.open_in_app), buttons = {
             DButton(stringResource(R.string.cancel), dismiss, variant = BtnVariant.Outline)
             DButton(stringResource(R.string.continue_), {
-                if (pending !== link || link.view !== (popup ?: web)) { dismiss(); return@DButton }
-                pending = null
-                val fallback = link.fallback
-                when {
-                    openOutside(context, link.intent) -> dismiss()
-                    fallback == null -> { unavailable(); dismiss() }
-                    fallback.startsWith("market:") -> {
-                        pending = link.copy(intent = Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).addCategory(Intent.CATEGORY_BROWSABLE), fallback = null)
-                    }
-                    else -> link.view.loadUrl(fallback)
-                }
+                if (!windows.confirm(link) { openOutside(context, it) }) unavailable()
             })
         }) {
             val message = if (store == null) stringResource(R.string.web_confirm_external, link.intent.scheme.orEmpty())
@@ -180,12 +170,12 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
             // Sign-in has its own way out (用浏览器登录, below the page); a plain page (a payment
             // cashier, …) opens as it is in the default browser.
             if (!page.signIn) IconBtn(R.drawable.dsw_globe_outline, {
-                val url = SignInRouting.webUrl((popup ?: web)?.url)
+                val url = SignInRouting.webUrl((windows.popups.lastOrNull() ?: web)?.url)
                 if (url == null || !runCatching { Browser.openExternal(context, url) }.getOrDefault(false)) {
                     notice = Notice(R.string.web_browser_unavailable)
                 }
             }, contentDescription = stringResource(R.string.web_open_in_browser), iconSize = 18.dp, tint = c.labelPrimary,
-                enabled = if (popup == null) pageHasUrl else popupHasUrl)
+                enabled = (popup ?: web)?.let { hasUrl[it] } == true)
             IconBtn(R.drawable.dsw_close_outline, close, contentDescription = stringResource(R.string.close), iconSize = 18.dp, tint = c.labelPrimary)
         }
         Box(Modifier.fillMaxWidth().height(2.dp)) {
@@ -198,13 +188,13 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
                     factory = { ctx ->
                         val hooks = WebHooks(
                             onProgress = { progress = it }, onTitle = { pageTitle = it }, onFailed = { failed = it }, onHistory = { canGoBack = it },
-                            onGone = { web = null; popup = null; close() }, onPopup = { popup = it; popupHasUrl = false; pending = null; failed = false },
-                            onUrl = { view, url ->
-                                val valid = SignInRouting.webUrl(url) != null
-                                if (view === web) pageHasUrl = valid else if (view === popup) popupHasUrl = valid
-                            },
+                            onGone = { web = null; account.closePage() },
+                            canOpenPopup = { windows.pending == null && it === (windows.popups.lastOrNull() ?: web) },
+                            onPopup = { windows.push(it); failed = false },
+                            onClose = { if (it === windows.popups.lastOrNull()) failed = false; windows.close(it) },
+                            onUrl = { view, url -> hasUrl[view] = SignInRouting.webUrl(url) != null },
                             onBlocked = { if (page.signIn) blocked = true },
-                            onExternal = { if (pending == null && it.view === (popup ?: web)) pending = it },
+                            onExternal = { if (it.view === (windows.popups.lastOrNull() ?: web)) windows.request(it) },
                             onUnavailable = ::unavailable,
                         )
                         WebView(ctx).also { setUp(it, page, c.bgBase.toArgb(), account, hooks, main = true); web = it; it.loadUrl(initialUrl) }
@@ -212,16 +202,15 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
                     modifier = Modifier.fillMaxSize(),
                     onRelease = { w ->
                         if (web === w) web = null
-                        popup = null
                         w.stopLoading()
                         CookieManager.getInstance().flush()
                         w.destroy()
                     },
                 )
             }
-            popup?.let { p ->
+            windows.popups.forEach { p ->
                 key(p) {
-                    AndroidView(factory = { p }, modifier = Modifier.fillMaxSize(), onRelease = { w -> w.stopLoading(); w.destroy() })
+                    AndroidView(factory = { p }, modifier = Modifier.fillMaxSize(), onRelease = { w -> hasUrl.remove(w); w.stopLoading(); w.destroy() })
                 }
             }
             if (failed || initialUrl == null) Column(Modifier.fillMaxSize().background(c.bgBase).padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
@@ -236,7 +225,7 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
                 DButton(stringResource(R.string.web_use_browser), { blocked = false; account.signInWithBrowser() })
                 DButton(stringResource(R.string.back), {
                     blocked = false
-                    when { popup != null -> popup = null; web?.canGoBack() == true -> web?.goBack() }
+                    when { popup != null -> windows.close(popup); web?.canGoBack() == true -> web?.goBack() }
                 }, variant = BtnVariant.Outline)
             }
             // The dsh toast (as AccountToastHost), over the bottom of the page.
@@ -264,7 +253,54 @@ fun PlatformWebScreen(page: PlatformPage, account: AccountRepository) = key(page
 /** A notice over the page; a new instance each time, so the same text shows (and times out) again. */
 private class Notice(@StringRes val text: Int)
 
-private data class AppLink(val view: WebView, val intent: Intent, val fallback: String?, val emptyPopup: Boolean)
+internal data class AppLink(
+    val view: WebView, val intent: Intent, val fallback: String?, val emptyPopup: Boolean, val storePackage: String? = null,
+)
+
+/** Keep the opener mounted when a cashier creates a second, app-only popup. */
+internal class PlatformWindows {
+    val popups = mutableStateListOf<WebView>()
+    var pending by mutableStateOf<AppLink?>(null)
+        private set
+
+    fun push(view: WebView) {
+        pending = null
+        popups.add(view)
+    }
+
+    fun close(view: WebView) {
+        if (pending?.view === view) pending = null
+        popups.remove(view)
+    }
+
+    fun request(link: AppLink) {
+        if (pending == null) pending = link
+    }
+
+    fun dismiss(link: AppLink) {
+        if (pending !== link) return
+        pending = null
+        if (link.emptyPopup) close(link.view)
+    }
+
+    /** Consume each confirmation once. False means that no application was available. */
+    fun confirm(link: AppLink, open: (Intent) -> Boolean): Boolean {
+        if (pending !== link) return true
+        pending = null
+        val opened = open(link.intent)
+        val fallback = link.fallback
+        if (!opened && fallback != null) {
+            if (fallback.startsWith("market:")) {
+                val uri = Uri.parse(fallback)
+                val store = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                pending = link.copy(intent = store, fallback = null, storePackage = uri.getQueryParameter("id"))
+            } else link.view.loadUrl(fallback)
+            return true
+        }
+        if (link.emptyPopup) close(link.view)
+        return opened
+    }
+}
 
 private const val TAG = "PlatformWeb"
 
@@ -275,7 +311,9 @@ private class WebHooks(
     val onFailed: (Boolean) -> Unit,
     val onHistory: (canGoBack: Boolean) -> Unit,
     val onGone: () -> Unit,
-    val onPopup: (WebView?) -> Unit,
+    val canOpenPopup: (WebView) -> Boolean,
+    val onPopup: (WebView) -> Unit,
+    val onClose: (WebView) -> Unit,
     val onUrl: (WebView, String?) -> Unit,
     val onBlocked: () -> Unit,
     val onExternal: (AppLink) -> Unit,
@@ -327,7 +365,7 @@ private fun setUp(web: WebView, page: PlatformPage, background: Int, account: Ac
             }
             WebNav.Drop -> Unit
         }
-        if (!main && !showedWeb && mainFrame) view.post { hooks.onPopup(null) }
+        if (!main && !showedWeb && mainFrame) view.post { hooks.onClose(view) }
         return true
     }
 
@@ -391,15 +429,16 @@ private fun setUp(web: WebView, page: PlatformPage, background: Int, account: Ac
          * launch an app (window.open('alipays://…')) closes again.
          */
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            if (!hooks.canOpenPopup(view)) return false
             val child = WebView(view.context)
             setUp(child, page, background, account, hooks, main = false)
             (resultMsg.obj as WebView.WebViewTransport).webView = child
-            resultMsg.sendToTarget()
             hooks.onPopup(child)
+            resultMsg.sendToTarget()
             return true
         }
 
-        override fun onCloseWindow(window: WebView) { if (!main) hooks.onPopup(null) }
+        override fun onCloseWindow(window: WebView) { if (!main) hooks.onClose(window) }
     }
 }
 

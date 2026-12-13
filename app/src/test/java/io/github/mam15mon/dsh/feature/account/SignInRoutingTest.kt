@@ -1,13 +1,17 @@
 package io.github.mam15mon.dsh.feature.account
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.webkit.WebView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
@@ -91,6 +95,82 @@ class SignInRoutingTest {
     @Test fun `browser action requires a current nonempty web URL`() {
         listOf(null, "", "about:blank", "alipays://pay", "https:").forEach { assertEquals(null, SignInRouting.webUrl(it)) }
         assertEquals("https://example.com", SignInRouting.webUrl("HTTPS://example.com"))
+    }
+
+    @Test fun `normalize app schemes without changing query data`() {
+        val expected = "alipays://platformapi/startApp?code=A%2Fb"
+        for (url in listOf("ALIPAYS://platformapi/startApp?code=A%2Fb",
+            "intent://platformapi/startApp?code=A%2Fb#Intent;scheme=ALIPAYS;end")) {
+            assertEquals(expected, SignInRouting.externalIntent(Uri.parse(url))?.dataString)
+        }
+    }
+
+    @Test fun `a package-targeted HTTPS intent needs confirmation and only its own main frame can fall back`() {
+        val url = "intent://pay.example/checkout#Intent;scheme=https;package=com.example.pay;" +
+            "S.browser_fallback_url=https%3A%2F%2Fpay.example%2Fweb;end"
+        val uri = Uri.parse(url)
+        assertEquals(WebNav.Drop, route(url))
+        assertEquals(WebNav.Drop, SignInRouting.route(Uri.parse("intent://pay.example/#Intent;scheme=https;end"), false, true))
+        for (main in listOf(true, false)) {
+            assertEquals(WebNav.IntentUrl, SignInRouting.route(uri, signIn = false, mainFrame = main))
+            val view = WebView(RuntimeEnvironment.getApplication())
+            val windows = PlatformWindows()
+            val link = AppLink(view, SignInRouting.externalIntent(uri)!!, SignInRouting.intentFallback(url, main), false)
+            assertEquals("com.example.pay", link.intent.`package`)
+            assertEquals("https://pay.example/checkout", link.intent.dataString)
+            val previous = shadowOf(view).lastLoadedUrl
+            windows.request(link)
+            assertEquals(previous, shadowOf(view).lastLoadedUrl)
+            assertEquals(main, windows.confirm(link) { false })
+            assertEquals(if (main) "https://pay.example/web" else previous, shadowOf(view).lastLoadedUrl)
+            view.destroy()
+        }
+    }
+
+    @Test fun `missing payment app never launches the store without separate confirmation`() {
+        val windows = PlatformWindows()
+        val view = WebView(RuntimeEnvironment.getApplication())
+        val url = "intent://wap/pay#Intent;scheme=weixin;package=com.example.pay;end"
+        val link = AppLink(view, SignInRouting.externalIntent(Uri.parse(url))!!, fallback(url), false)
+        val schemes = mutableListOf<String?>()
+        windows.request(link)
+        windows.confirm(link) { schemes.add(it.scheme); false }
+        assertEquals(listOf("weixin"), schemes)
+        val store = windows.pending!!
+        assertEquals("com.example.pay", store.storePackage)
+        windows.confirm(store) { schemes.add(it.scheme); true }
+        assertEquals(listOf("weixin", "market"), schemes)
+        assertEquals(null, windows.pending)
+        view.destroy()
+    }
+
+    @Test fun `cancel and confirm a nested payment popup without losing its cashier`() {
+        val windows = PlatformWindows()
+        val cashier = WebView(RuntimeEnvironment.getApplication())
+        val first = WebView(RuntimeEnvironment.getApplication())
+        val second = WebView(RuntimeEnvironment.getApplication())
+        windows.push(cashier)
+        var launches = 0
+        val open: (Intent) -> Boolean = { launches++; true }
+        val intent = SignInRouting.externalIntent(Uri.parse("alipays://platformapi/startApp"))!!
+        windows.push(first)
+        val cancelled = AppLink(first, intent, null, true)
+        windows.request(cancelled)
+        assertEquals(0, launches)
+        windows.dismiss(cancelled)
+        windows.confirm(cancelled, open)
+        assertEquals(0, launches)
+        assertEquals(cashier, windows.popups.last())
+        windows.push(second)
+        val accepted = AppLink(second, intent, null, true)
+        windows.request(accepted)
+        windows.close(first)
+        assertEquals(second, windows.popups.last())
+        windows.confirm(accepted, open)
+        windows.confirm(accepted, open)
+        assertEquals(1, launches)
+        assertEquals(cashier, windows.popups.single())
+        listOf(first, second, cashier).forEach { it.destroy() }
     }
 
     @Test fun `payment cashiers' app links leave the WebView (#98)`() {
