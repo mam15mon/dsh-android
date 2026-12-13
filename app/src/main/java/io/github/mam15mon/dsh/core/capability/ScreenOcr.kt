@@ -38,12 +38,14 @@ class ScreenOcr @Inject constructor() {
         }.sortedWith(compareBy({ it.y / ROW_PX }, { it.x }))
     }
 
-    internal suspend fun observe(args: JsonObject, frame: Frame, capture: suspend () -> Bitmap?): Recognition {
+    internal suspend fun observe(
+        args: JsonObject, frame: Frame, recognizeLines: suspend (Bitmap) -> List<OcrLine> = ::read, capture: suspend () -> Bitmap?,
+    ): Recognition {
         if (!enabled(args, frame.readableCount)) return Recognition()
         if (!frame.safeForOcr) return Recognition(error = "Recognition skipped on a sensitive screen")
         return try {
             val bitmap = capture() ?: return Recognition(error = "No screenshot available")
-            Recognition(recognize(bitmap, args, ::read))
+            Recognition(recognize(bitmap, args, recognizeLines))
         } catch (e: CancellationException) {
             throw e
         } catch (e: InvalidArgsException) {
@@ -84,8 +86,6 @@ class ScreenOcr @Inject constructor() {
 
         /** Fewer readable elements than this: the tree is not enough, recognize the screenshot too. */
         const val SPARSE = 4
-
-        fun render(lines: List<OcrLine>): String = lines.withIndex().joinToString("") { (i, l) -> "[t${i + 1}] \"${l.text}\" @${l.x},${l.y}\n" }
     }
 }
 

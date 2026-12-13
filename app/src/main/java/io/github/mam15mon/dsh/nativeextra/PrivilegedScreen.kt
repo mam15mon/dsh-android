@@ -114,26 +114,4 @@ class PrivilegedScreen @Inject constructor(@ApplicationContext private val conte
             PrivilegedResult(ToolResult.error("verification_failed", "$meta\nAction sent; read screen before continuing"), null)
         }
     }
-
-    companion object {
-        internal suspend fun ocrSection(
-            name: String,
-            args: JsonObject,
-            result: JSONObject,
-            capture: suspend (maxWidth: Int) -> Bitmap,
-            recognize: suspend (Bitmap) -> List<OcrLine>,
-        ): String {
-            if (name != "screen_read") return ""
-            val forceOcr = args.bool("ocr") == true
-            if (!ScreenOcr.enabled(args, result.optInt("readable", Int.MAX_VALUE))) return ""
-            val lines = try {
-                ScreenOcr.recognize(capture(0), args, recognize)
-            } catch (e: Exception) {
-                if (forceOcr || e is CancellationException) throw e
-                return ""
-            }
-            return "\nRecognized text (use screen-pixel coordinates to tap):\n" +
-                lines.joinToString("\n") { "${it.text} @${it.x},${it.y}" }
-        }
-    }
 }
