@@ -22,12 +22,11 @@ const RISKS = new Set(['read', 'write', 'sensitive', 'dangerous'])
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const LIST_TIMEOUT_MS = 30_000
-// Timeouts (docs/ENGINE-CONTRACT.md §3.1): the app's ToolDescriptor.timeoutMs is the single source of
-// truth. The app answers (or gives up waiting for the user) a few seconds before it; the plugin's own
-// limits sit slightly after it so the app's clearer result normally wins. On a timeout or an aborted
-// turn the plugin sends `capability/cancel` so the app cancels the call instead of acting later.
+// §3.1: keep the descriptor's execution budget on the wire. Both outer deadlines also cover
+// the user's decision and leave time for the app to answer before the bridge cancels the call.
 export const DEFAULT_TIMEOUT_MS = 300_000
 export const UNLOCK_TIMEOUT_MS = 900_000
+const USER_DECISION_MS = 900_000
 const BRIDGE_GRACE_MS = 10_000
 const TOOL_GRACE_MS = 15_000
 
@@ -181,7 +180,7 @@ export function apply(ctx, config = {}) {
     name: d.name,
     description: toolDescription(d),
     parameters: d.inputSchema,
-    timeoutMs: d.timeoutMs + TOOL_GRACE_MS,
+    timeoutMs: d.timeoutMs + USER_DECISION_MS + TOOL_GRACE_MS,
     isConcurrencySafe: () => d.risk === 'read',
     output: {
       schema: {},
@@ -198,7 +197,7 @@ export function apply(ctx, config = {}) {
           tool: d.name,
           args: args ?? {},
           timeoutMs: d.timeoutMs,
-        }, { signal: exec.signal, timeoutMs: d.timeoutMs + BRIDGE_GRACE_MS })
+        }, { signal: exec.signal, timeoutMs: d.timeoutMs + USER_DECISION_MS + BRIDGE_GRACE_MS })
       } catch (error) {
         // Timed out or aborted (turn stopped, tool deadline): the app must not act on it later.
         if (error?.code === 'BRIDGE_TIMEOUT' || exec.signal?.aborted) {
