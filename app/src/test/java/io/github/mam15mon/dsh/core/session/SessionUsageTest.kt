@@ -27,6 +27,11 @@ class SessionUsageTest {
     private fun attempt(turn: Int, step: Int, input: Int, output: Int) =
         ev("assistant/attempt", """{"turn":$turn,"step":$step,"usage":{"inputTokens":$input,"outputTokens":$output}}""")
 
+    @Test fun pluginRouteIsNotChargedAtDeepSeekPrices() {
+        val st = Settings(deepseekPrices = mapOf("deepseek-flash" to ModelPrice(2.0, 0.2, 3.0, "¥")))
+        assertNull(SessionCost.priceOf(ModelRef("deepseek-plugin", "deepseek-flash"), st, remote = false))
+    }
+
     @Test fun sumsEveryRequestOfTheConversation() {
         val u = UsageMeter.session(listOf(
             ev("turn/start", """{"turn":1}"""),

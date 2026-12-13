@@ -6,7 +6,7 @@ import io.github.mam15mon.dsh.core.provider.ModelPrice
 /** The route and model one request went to, as dsh logged it (`assistant/message` `message.source`). */
 data class ModelRef(val provider: String, val model: String) {
     /** `deepseek-official` / `deepseek-account`: priced by model id, whichever credential ran it. */
-    val isDeepSeek: Boolean get() = provider.startsWith("deepseek-")
+    val isDeepSeek: Boolean get() = provider in io.github.mam15mon.dsh.core.engine.EngineManager.DEEPSEEK_ROUTES
 }
 
 /** One model's share of a conversation: summed tokens over [requests] model requests. [ref] null = not known. */

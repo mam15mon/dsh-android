@@ -333,7 +333,7 @@ class SessionStore @Inject constructor(
     }
 
     /**
-     * Runs a plugin's command [line] through `session/query` (js patch 31, ENGINE-CONTRACT §2.8): dsh's registry
+     * Runs a plugin's command [line] through `session/query` (js patch 31, ENGINE-CONTRACT §2.9): dsh's registry
      * runs the handler without a model turn and logs `command/run` / `command/done`, which the conversation shows.
      * What the command does to the conversation arrives as ordinary events (a rewind's replacement marker, a turn
      * it starts). A failure before the engine ran it is logged as an `app/command` record.
