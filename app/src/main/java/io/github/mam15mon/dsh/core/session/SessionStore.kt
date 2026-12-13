@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.session
 
 import android.content.Context
+import android.os.SystemClock
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.capability.CapabilityHub
@@ -51,7 +52,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -193,7 +196,7 @@ class SessionStore @Inject constructor(
         val preset = entity?.preset?.let { PermissionPreset.of(it) } ?: settings.current().defaultPreset
         android.util.Log.i(TAG, "session $sessionId loaded: preset ${preset.id} (${if (entity?.preset != null) "session row" else "settings default"})")
         MutableStateFlow(SessionLive(sessionId, entity?.title ?: "", events, running = false, preset = preset, modeId = entity?.modeId,
-            model = SessionModels.of(entity), workspace = entity?.workspace, exists = entity != null, hostId = entity?.hostId))
+            model = SessionModels.of(entity), workspace = entity?.workspace, exists = entity != null, hostId = entity?.hostId, watch = RunWatch.restore(events)))
             .also { states[sessionId] = it }
     }
 
@@ -204,12 +207,13 @@ class SessionStore @Inject constructor(
         val st = when {
             s.approvals.isNotEmpty() || s.permissions.isNotEmpty() || s.takeovers.isNotEmpty() -> RowStatus.Approval
             s.questions.isNotEmpty() -> RowStatus.Question
+            s.blocked -> RowStatus.Idle
             s.running -> RowStatus.Running
             else -> RowStatus.Idle
         }
         if (sessionId.substringBefore('/') in ownedRoots) _status.update { if (it[sessionId] == st) it else it + (sessionId to st) }
         // CPU stays awake only while some turn is actively running (not while it waits for the user, an unlock or the network).
-        if (states.values.any { it.value.running && !it.value.hasPendingRequest && !it.value.waitingForUnlock && !it.value.waitingForNetwork }) wakeLock.hold() else wakeLock.release()
+        if (states.values.any { it.value.active && states[it.value.sessionId.substringBefore('/')]?.value?.blocked != true }) wakeLock.hold() else wakeLock.release()
         if (hasRunning()) autoUnlock.onBusy() else autoUnlock.scheduleRelock { !hasRunning() }
     }
 
@@ -645,12 +649,7 @@ class SessionStore @Inject constructor(
     private suspend fun cancelPending(hostId: String?) {
         // Only the cards of that runtime's conversations (#51: another runtime's runs go on).
         val own = states.values.map { it.value }.filter { it.hostId == hostId }
-        own.forEach { s ->
-            s.approvals.forEach { approvals[it.requestKey]?.complete(ApprovalOutcome.Reject) }
-            s.questions.forEach { questions[it.requestKey]?.completeExceptionally(JsonRpcException(-32000, "cancelled")) }
-            s.permissions.forEach { permissions[it.requestKey]?.complete(false) }
-            s.takeovers.forEach { takeovers[it.requestKey]?.complete(TakeoverAnswer.Abort) }
-        }
+        own.forEach(::cancelCards)
         own.filter { it.hasPendingRequest || it.waitingForUnlock }.forEach { s ->
             mutate(s.sessionId) { it.withoutAnyPending().copy(waitingForUnlock = false) }
         }
@@ -702,6 +701,7 @@ class SessionStore @Inject constructor(
      */
     suspend fun modeAllowsGroup(sessionId: String, group: io.github.mam15mon.dsh.core.model.ToolGroup): Boolean {
         if (sessionId.isEmpty()) return true
+        if (!mayProceed(rootOf(sessionId))) return false
         val modeId = flowOf(sessionId).value.modeId ?: return true
         return settings.current().mode(modeId).allowsGroup(group)
     }
@@ -975,7 +975,12 @@ class SessionStore @Inject constructor(
             }
             return
         }
-        if (method == "user-question.cancelled") { params.s("requestId")?.let(::cancelQuestion); return }
+        if (method == "user-question.cancelled") {
+            val id = params.s("sessionId") ?: return
+            val request = params.s("requestId") ?: return
+            if (gen > source.retiredGeneration) cancelQuestion(questionKey(rootOf(id), request))
+            return
+        }
         val sessionId = params.s("sessionId") ?: return
         when (method) {
             "session.event" -> {
@@ -1043,7 +1048,8 @@ class SessionStore @Inject constructor(
 
     private suspend fun approve(p: JsonObject): String {
         // Subagent requests carry the child session plus rootSessionId; approvals belong to the root conversation.
-        val sessionId = (p["rootSessionId"] ?: p["sessionId"])?.jsonPrimitive?.contentOrNull ?: return "rejected"
+        val sessionId = p.s("rootSessionId") ?: rootOf(p.s("sessionId") ?: return "rejected")
+        if (!mayProceed(sessionId)) return "cancelled"
         val tool = p.s("toolName") ?: return "rejected"
         val ruleId = ruleIdOfSession(sessionId)
         if (ruleId != null) {
@@ -1071,9 +1077,7 @@ class SessionStore @Inject constructor(
         val args = callArguments(sessionId, p.s("sessionId"), callId)
         val deferred = CompletableDeferred<ApprovalOutcome>()
         approvals[key] = deferred
-        val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title), context.getString(R.string.notif_approval_text, tool))
-        }
+        val outcome = awaitCard(sessionId, PendingApproval(key, sessionId, tool, callId, p.s("reason"), args, risk, risk != Risk.dangerous), key, approvals, deferred, ApprovalOutcome.Reject)
         android.util.Log.i(TAG, "approval $tool answered $outcome; preset now ${flowOf(sessionId).value.preset.id}")
         return when (outcome) {
             ApprovalOutcome.AllowOnce -> "allowed-once"
@@ -1083,30 +1087,147 @@ class SessionStore @Inject constructor(
     }
 
     suspend fun confirmAutomation(sessionId: String, callId: String, tool: String, spec: RuleSpec): Boolean {
-        if (sessionId.isBlank() || flowOf(sessionId).value.preset == PermissionPreset.ReadOnly) return false
+        if (sessionId.isBlank()) return false
+        val owner = rootOf(sessionId)
+        if (!mayProceed(owner) || flowOf(owner).value.preset == PermissionPreset.ReadOnly) return false
         val key = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<ApprovalOutcome>()
         approvals[key] = deferred
-        val card = PendingApproval(key, sessionId, tool, callId, null, null, Risk.write, false, automation = spec)
-        return awaitCard(sessionId, card, key, approvals, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(sessionId, context.getString(R.string.notif_approval_title), spec.name)
-        } == ApprovalOutcome.AllowOnce
+        val card = PendingApproval(key, owner, tool, callId, null, null, Risk.write, false, automation = spec)
+        return awaitCard(owner, card, key, approvals, deferred, ApprovalOutcome.Reject) == ApprovalOutcome.AllowOnce
     }
 
-    /**
-     * Shows [card] in [owner]'s composer slot (queued behind earlier cards of its kind) until
-     * [deferred] is answered, or the request is cancelled because its engine generation ended. The
-     * card always leaves the slot, even when the waiting coroutine is cancelled.
-     */
+    // Serialize checkpoint changes only within a conversation. No lock is held while waiting for a decision.
+    private val watchLocks = ConcurrentHashMap<String, Mutex>()
+    private val announced = ConcurrentHashMap<Pair<String, Int>, String>()
+
+    private suspend fun changeWatch(owner: String, change: (SessionLive) -> SessionLive) = withContext(NonCancellable) {
+        watchLocks.getOrPut(owner) { Mutex() }.withLock {
+            val flow = flowOf(owner)
+            val before = flow.value.watch
+            mutate(owner, change)
+            val after = flow.value.watch
+            if (after != before) appendLocal(owner, RunWatch.EVENT, after.checkpoint())
+        }
+    }
+
+    /** A paused call waits in its original coroutine. A lost callback must never be replayed. */
+    private suspend fun mayProceed(owner: String): Boolean =
+        !flowOf(owner).first { it.watch.hold?.resumable != true }.blocked
+
+    fun pauseRun(owner: String) = scope.launch {
+        changeWatch(owner) { s ->
+            if (s.blocked || (!s.running && !s.hasPendingRequest)) s
+            else s.copy(watch = s.watch.copy(hold = RunHold.Manual, blockedOn = s.waiting?.kind))
+        }
+    }
+
+    fun resumeRun(owner: String) = scope.launch {
+        changeWatch(owner) { s ->
+            if (s.watch.hold?.resumable == true && (s.running || s.hasPendingRequest))
+                s.copy(watch = s.watch.resumed(SystemClock.elapsedRealtime()))
+            else s
+        }
+    }
+
+    /** Acknowledge an expired request in history. Never prompt, grant or submit anything here. */
+    fun reviewRun(owner: String) = scope.launch {
+        changeWatch(owner) { s -> if (s.running || s.hasPendingRequest) s else s.copy(watch = RunWatch()) }
+    }
+
+    /** The SDK has no per-session abort. Reject further work while this turn drains. */
+    fun cancelRun(owner: String) = scope.launch {
+        val flow = flowOf(owner)
+        changeWatch(owner) { s ->
+            when {
+                s.waitingForNetwork -> s.idle().copy(watch = RunWatch())
+                s.running || s.hasPendingRequest -> s.copy(watch = s.watch.copy(hold = RunHold.Cancelling))
+                else -> s.copy(watch = RunWatch())
+            }
+        }
+        val live = flow.value
+        if (live.watch.hold == RunHold.Cancelling) {
+            capabilities.cancelSession(owner)
+            cancelCards(live)
+        } else if (!live.running) {
+            dao.setRunning(owner, false)
+            appendLocal(owner, "app/stopped", JsonObject(emptyMap()))
+        }
+    }
+
+    private fun cancelCards(s: SessionLive) {
+        s.approvals.forEach { approvals[it.requestKey]?.complete(ApprovalOutcome.Reject) }
+        s.questions.forEach { questions[it.requestKey]?.completeExceptionally(JsonRpcException(-32000, "cancelled")) }
+        s.permissions.forEach { permissions[it.requestKey]?.complete(false) }
+        s.takeovers.forEach { takeovers[it.requestKey]?.complete(TakeoverAnswer.Abort) }
+    }
+
+    private suspend fun monitorCard(owner: String, key: String, slot: Int, headline: Int) {
+        val flow = flowOf(owner)
+        flow.map { it.watch.waits[key]?.takeUnless { _ -> it.blocked } }.distinctUntilChanged().collectLatest { wait ->
+            wait ?: return@collectLatest
+            while (true) {
+                delay(wait.nextTick(SystemClock.elapsedRealtime()))
+                val now = SystemClock.elapsedRealtime()
+                if (wait.elapsed(now) >= UserWait.TIMEOUT) {
+                    changeWatch(owner) { s -> s.copy(watch = s.watch.paused(key, wait.since, now)) }
+                    return@collectLatest
+                }
+                notifyCard(owner, key, slot, headline)
+            }
+        }
+    }
+
+    private suspend fun notifyCard(owner: String, key: String, slot: Int, headline: Int) {
+        val row = dao.get(owner)
+        watchLocks.getOrPut(owner) { Mutex() }.withLock {
+            val s = flowOf(owner).value
+            if (s.blocked || key !in s.watch.waits) return
+            if (SessionNotices.waiting(context, owner, row, s.title, context.getString(headline), null, slot))
+                announced[owner to slot] = key
+        }
+    }
+
     private suspend fun <T> awaitCard(owner: String, card: Any, key: String, registry: MutableMap<String, CompletableDeferred<T>>,
-                                      deferred: CompletableDeferred<T>, announce: suspend () -> Unit): T {
+                                      deferred: CompletableDeferred<T>, cancelled: T): T {
+        val (kind, headline) = when (card) {
+            is PendingApproval -> WaitKind.Approval to R.string.notif_approval_title
+            is PendingQuestion -> WaitKind.Question to R.string.notif_question_title
+            is PendingPermission -> WaitKind.Permission to R.string.perm_card_strip
+            is PendingTakeover -> WaitKind.Takeover to R.string.takeover_title
+            else -> error("unknown card")
+        }
+        val slot = if (card is PendingTakeover) Notifications.ID_SESSION_TAKEOVER else Notifications.ID_SESSION
+        var answered = false
         try {
-            mutate(owner) { it.withPending(card) }
-            announce()
-            return deferred.await()
+            changeWatch(owner) { s ->
+                if (s.blocked && s.watch.hold?.resumable != true) s else {
+                    val wait = UserWait(kind, SystemClock.elapsedRealtime())
+                    s.withPending(card).copy(watch = s.watch.copy(waits = s.watch.waits + (key to wait)))
+                }
+            }
+            if (key !in flowOf(owner).value.watch.waits) return cancelled
+            val timer = scope.launch { monitorCard(owner, key, slot, headline) }
+            try {
+                if (card is PendingTakeover || !AppVisibility.isForeground) notifyCard(owner, key, slot, headline)
+                val answer = deferred.await()
+                // A permission result may arrive from Android while the session is paused.
+                val proceed = mayProceed(owner)
+                answered = true
+                return if (proceed) answer else cancelled
+            } finally {
+                timer.cancel()
+            }
         } finally {
-            registry.remove(key)
-            withContext(NonCancellable) { mutate(owner) { it.withoutPending(key) } }
+            registry.remove(key, deferred)
+            changeWatch(owner) { s ->
+                if (announced.remove(owner to slot, key)) runCatching { Notifications.cancelSession(context, owner, slot) }
+                val w = s.watch
+                val expired = !answered && key in w.waits && !stopping && (w.hold == null || w.hold.resumable) &&
+                    !(card is PendingPermission && card.what == io.github.mam15mon.dsh.core.platform.SHIZUKU_WHAT && !s.blocked)
+                val next = if (expired) w.copy(hold = RunHold.Expired, blockedOn = kind) else w
+                s.withoutPending(key).copy(watch = next.copy(waits = w.waits - key))
+            }
         }
     }
 
@@ -1125,7 +1246,7 @@ class SessionStore @Inject constructor(
         // A subagent's own id has no rule prefix; the conversation it belongs to (its root) decides.
         val owner = rootOf(sessionId)
         if (ruleIdOfSession(owner) != null) throw JsonRpcException(-32000, "PROVIDER_ERROR: unattended session cannot ask the user")
-        val key = p.s("requestId") ?: UUID.randomUUID().toString()
+        val key = questionKey(owner, p.s("requestId") ?: UUID.randomUUID().toString())
         val qs = p.a("questions")?.mapNotNull { el ->
             val o = el as? JsonObject ?: return@mapNotNull null
             PendingQuestion.Question(
@@ -1145,10 +1266,10 @@ class SessionStore @Inject constructor(
         } ?: emptyList()
         val deferred = CompletableDeferred<JsonElement>()
         questions[key] = deferred
-        return awaitCard(owner, PendingQuestion(key, owner, qs), key, questions, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(owner, context.getString(R.string.notif_question_title), qs.firstOrNull()?.text)
-        }
+        return awaitCard(owner, PendingQuestion(key, owner, qs), key, questions, deferred, buildJsonObject { put("cancelled", true) })
     }
+
+    private fun questionKey(owner: String, request: String) = "$owner/$request"
 
     private suspend fun rootOf(sessionId: String): String {
         var id = sessionId
@@ -1181,9 +1302,7 @@ class SessionStore @Inject constructor(
         val key = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Boolean>()
         permissions[key] = deferred
-        return awaitCard(owner, PendingPermission(key, owner, toolName, permissionIdFor(what), what), key, permissions, deferred) {
-            if (!AppVisibility.isForeground) announceWaiting(owner, context.getString(R.string.perm_card_strip), what)
-        }
+        return awaitCard(owner, PendingPermission(key, owner, toolName, permissionIdFor(what), what), key, permissions, deferred, false)
     }
 
     fun answerPermission(requestKey: String, granted: Boolean) { permissions[requestKey]?.complete(granted) }
@@ -1197,26 +1316,18 @@ class SessionStore @Inject constructor(
     suspend fun requestTakeover(sessionId: String, toolName: String, reason: String, kind: String, handOver: suspend () -> Boolean): TakeoverAnswer {
         val owner = rootOf(sessionId)
         val key = UUID.randomUUID().toString()
-        var card = PendingTakeover(key, owner, toolName, reason, kind)
-        try {
-            var deferred = CompletableDeferred<TakeoverAnswer>().also { takeovers[key] = it }
-            mutate(owner) { it.withPending(card) }
-            announceWaiting(owner, context.getString(R.string.takeover_title), reason, Notifications.ID_SESSION_TAKEOVER)
-            val first = deferred.await()
-            if (first != TakeoverAnswer.Start) return first
-            // Taps while the app moves still reach the first, answered card and are dropped.
-            val moved = handOver()
-            deferred = CompletableDeferred<TakeoverAnswer>().also { takeovers[key] = it }
-            card = card.copy(stage = PendingTakeover.Stage.HandedOver, moved = moved)
-            mutate(owner) { it.withTakeover(card) }
-            return deferred.await()
-        } finally {
-            takeovers.remove(key)
-            withContext(NonCancellable) {
-                runCatching { Notifications.cancelSession(context, owner, Notifications.ID_SESSION_TAKEOVER) }
-                mutate(owner) { it.withoutPending(key) }
-            }
+        val card = PendingTakeover(key, owner, toolName, reason, kind)
+        suspend fun awaitStage(stage: PendingTakeover): TakeoverAnswer {
+            val deferred = CompletableDeferred<TakeoverAnswer>()
+            takeovers[stage.requestKey] = deferred
+            return awaitCard(owner, stage, stage.requestKey, takeovers, deferred, TakeoverAnswer.Abort)
         }
+        val first = awaitStage(card)
+        if (first != TakeoverAnswer.Start) return first
+        if (!mayProceed(owner)) return TakeoverAnswer.Abort
+        val moved = handOver()
+        // A late tap on the first stage must not answer the confirmation stage.
+        return awaitStage(card.copy(requestKey = UUID.randomUUID().toString(), stage = PendingTakeover.Stage.HandedOver, moved = moved))
     }
 
     fun answerTakeover(requestKey: String, answer: TakeoverAnswer) { takeovers[requestKey]?.complete(answer) }
