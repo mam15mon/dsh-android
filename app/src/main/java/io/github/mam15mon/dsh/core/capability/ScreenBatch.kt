@@ -337,11 +337,19 @@ internal class ScreenBatch(
                 p.sent = if (pending == null) false else null
                 p.expected = null
                 if (!step.writes) {
+                    // Verify the checkpoint before waiting for a same-page change.
+                    val waiting = step.action == "screen_wait"
+                    if (waiting && previous != null) {
+                        val before = read()
+                        requireBatch(before.tree.bool("truncated") != true && before.fingerprint == previous.str("page"), "state_changed")
+                    }
                     val page = observe(step)
                     requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
                     if (journal != null) {
                         requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
-                        requireBatch(previous == null || previous.str("page") == page.fingerprint, "state_changed")
+                        if (previous != null) requireBatch(
+                            if (waiting) previous.str("context") == page.context else previous.str("page") == page.fingerprint,
+                            "state_changed")
                     }
                     app = digest(JsonPrimitive(page.pkg))
                     p.verified.add("observed")
@@ -396,20 +404,28 @@ internal class ScreenBatch(
                     })
                     requireBatch(!journal.unresolved(write), "unresolved_write")
                     if (step.action == "screen_tap") requireBatch(taps.add(JsonPrimitive(write)), "duplicate_tap")
-                    val response = send(step.action, args) {
-                        val fresh = read()
-                        requireBatch(fresh.tree.bool("truncated") != true && fresh.fingerprint == page.fingerprint, "state_changed")
-                        requireBatch(!fresh.satisfied(step), "condition_changed")
-                        checkpoint(fresh, write, if (step.action == "screen_type") args["node"] else null)
-                        p.sent = null
+                    fun notSent() {
+                        p.sent = false
+                        if (step.action == "screen_tap") taps.remove(JsonPrimitive(write))
+                        checkpoint(page)
+                    }
+                    val response = try {
+                        send(step.action, args) {
+                            val fresh = read()
+                            requireBatch(fresh.tree.bool("truncated") != true && fresh.fingerprint == page.fingerprint, "state_changed")
+                            requireBatch(!fresh.satisfied(step), "condition_changed")
+                            checkpoint(fresh, write, if (step.action == "screen_type") args["node"] else null)
+                            p.sent = null
+                        }
+                    } catch (e: BatchStop) {
+                        // The hub's final guard runs after the fresh read, before invoking the write tool.
+                        if (e.reason == "loop_guard" && p.sent == null) notSent()
+                        throw e
                     }
                     val report = response.json(allowFailure = true)
                     bound(report)
                     p.sent = (report["action_sent"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
-                    if (p.sent == false) {
-                        if (step.action == "screen_tap") taps.remove(JsonPrimitive(write))
-                        checkpoint(page)
-                    }
+                    if (p.sent == false) notSent()
                     if (report["expected_result"] == JsonPrimitive(false)) p.expected = false
                     checkScreen()
                     if (!response.ok) throw BatchStop(response.errorCode ?: "step_failed")
