@@ -456,11 +456,16 @@ class SessionStore @Inject constructor(
      * engine problems: a failure becomes an `app/error` record in the log (shown as a failed
      * turn with a retry affordance) and the session goes back to idle.
      */
-    suspend fun prompt(sessionId: String, text: String, ruleId: Long? = null, images: List<Pair<String, String>> = emptyList(), attachments: List<JsonObject> = emptyList()) {
+    suspend fun prompt(sessionId: String, text: String, ruleId: Long? = null, images: List<Pair<String, String>> = emptyList(),
+                       attachments: List<JsonObject> = emptyList(), preparedAt: Long? = null) {
         val now = System.currentTimeMillis()
         val existing = dao.get(sessionId)
-        val live = flowOf(sessionId).value
-        if (live.blocked) return
+        val flow = flowOf(sessionId)
+        if (preparedAt != null) {
+            if (!awaitPrompt(sessionId, preparedAt)) return
+        } else if (flow.value.blocked) return
+        val live = flow.value
+        val started = if (live.running) live.runStartedAt ?: now else now
         attempts.merge(sessionId, 1, Int::plus)
         val appPrompt = text.startsWith(APP_PROMPT_PREFIX)
         // Steering a running turn (also a queued message sent now) stays part of the same task.
@@ -494,7 +499,7 @@ class SessionStore @Inject constructor(
             if (effectiveRuleId != null) runCatching { rules.updateRunOutcome(sessionId, "started") }
         }
         // Steering a running session keeps it an engine run (no startingEngine): see hasEngineRuns.
-        mutate(sessionId) { it.copy(running = true, exists = true, runStartedAt = it.runStartedAt.takeIf { _ -> live.running } ?: now,
+        mutate(sessionId) { it.copy(running = true, exists = true, runStartedAt = started,
             startingEngine = it.startingEngine || !live.running, waitingForNetwork = false, model = it.model ?: ownModel, workspace = it.workspace ?: ownWorkspace) }
         val target = engineOf(live.hostId)
         target.cancelIdleShutdown()
@@ -536,7 +541,7 @@ class SessionStore @Inject constructor(
                     images.forEach { (mime, data) -> addJsonObject { put("type", "image"); put("mimeType", mime); put("data", data) } }
                 }
             }
-            if (!mayProceed(sessionId)) { finishHeld(sessionId); return }
+            if (!awaitPrompt(sessionId, started)) return
             try {
                 sdk.request("session/prompt", request)
             } catch (e: JsonRpcException) {
@@ -551,7 +556,7 @@ class SessionStore @Inject constructor(
                     sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
                     sendModel(sdk, sessionId, engine.sessionRoute(model))
                 }
-                if (!mayProceed(sessionId)) { finishHeld(sessionId); return }
+                if (!awaitPrompt(sessionId, started)) return
                 sdk.request("session/prompt", request)
             }
         } catch (e: RemoteException) {
@@ -650,15 +655,23 @@ class SessionStore @Inject constructor(
         if (flowOf(sessionId).value.let { it.running || it.blocked || it.reviewOnly }) return
         // The user asked for a new attempt: it may be continued automatically once again.
         autoContinued.remove(sessionId)
-        mutate(sessionId) { it.copy(running = true, startingEngine = true, runStartedAt = System.currentTimeMillis()) }
+        val started = System.currentTimeMillis()
+        mutate(sessionId) { it.copy(running = true, startingEngine = true, runStartedAt = started) }
         val othersRunning = states.values.any { it.value.running && it.value.sessionId != sessionId }
         if (error.kind == "engine" && flowOf(sessionId).value.hostId == null && engine.state.value == EngineState.Ready && !othersRunning) {
             stopping = true
             try { engine.stop() } finally { stopping = false }
-            // The user tapped Stop while the engine restarted.
-            if (!flowOf(sessionId).value.running) return
         }
-        prompt(sessionId, error.retryText ?: context.getString(R.string.retry_continue_prompt))
+        prompt(sessionId, error.retryText ?: context.getString(R.string.retry_continue_prompt), preparedAt = started)
+    }
+
+    /** No SDK idle event will arrive for a prompt that was cancelled before submission. */
+    private suspend fun awaitPrompt(sessionId: String, started: Long): Boolean {
+        val flow = flowOf(sessionId)
+        if (flow.awaitRun(started)) return true
+        val current = flow.value
+        if (current.runStartedAt == started && current.blocked) finishHeld(sessionId)
+        return false
     }
 
     /**
@@ -1599,8 +1612,9 @@ class SessionStore @Inject constructor(
         scope.launch {
             combine(Connectivity.onlineFlow(context), flow) { online, s -> (online && !s.blocked) || !s.waitingForNetwork }.first { it }
             if (!flow.value.waitingForNetwork) return@launch
+            val started = flow.value.runStartedAt ?: return@launch
             mutate(sessionId) { it.copy(waitingForNetwork = false) }
-            prompt(sessionId, CONTINUE_AFTER_NETWORK, ruleIdOfSession(sessionId))
+            prompt(sessionId, CONTINUE_AFTER_NETWORK, ruleIdOfSession(sessionId), preparedAt = started)
         }
         return true
     }
@@ -1632,7 +1646,7 @@ class SessionStore @Inject constructor(
             if (dao.get(id)?.parentId == null) roots += id
             else mutate(id) { it.idle() }
         }
-        val resume = mutableListOf<String>()
+        val resume = mutableMapOf<String, Long>()
         roots.forEach { id ->
             if (id in interrupted || flowOf(id).value.needsReview) {
                 changeWatch(id) { s ->
@@ -1640,10 +1654,11 @@ class SessionStore @Inject constructor(
                 }
                 finishHeld(id)
             } else if (retryInMs != null && autoContinued.add(id)) {
-                resume += id
+                val started = System.currentTimeMillis()
+                resume[id] = started
                 // Continues the same task: its queue stays and is sent after the continuation, as usual;
                 // steers the lost engine never ran join it (the resumed engine drops them).
-                mutate(id) { it.steersQueued().copy(running = true, startingEngine = true, runStartedAt = System.currentTimeMillis(), waitingForUnlock = false) }
+                mutate(id) { it.steersQueued().copy(running = true, startingEngine = true, runStartedAt = started, waitingForUnlock = false) }
                 appendLocal(id, "app/notice", buildJsonObject {
                     put("kind", ENGINE_RECOVERING); put("text", context.getString(if (remote) R.string.remote_recovering else R.string.engine_recovering))
                 })
@@ -1665,10 +1680,10 @@ class SessionStore @Inject constructor(
         scope.launch {
             delay(retryInMs)
             // Skip sessions the user stopped during the backoff.
-            resume.forEach { id ->
+            resume.forEach { (id, started) ->
                 scope.launch {
-                    if (mayProceed(id) && flowOf(id).value.reconnecting)
-                        prompt(id, if (remote) CONTINUE_AFTER_DISCONNECT else CONTINUE_AFTER_CRASH, ruleIdOfSession(id))
+                    if (flowOf(id).value.reconnecting)
+                        prompt(id, if (remote) CONTINUE_AFTER_DISCONNECT else CONTINUE_AFTER_CRASH, ruleIdOfSession(id), preparedAt = started)
                 }
             }
         }

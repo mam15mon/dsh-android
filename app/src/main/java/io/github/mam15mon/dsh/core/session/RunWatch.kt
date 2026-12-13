@@ -136,8 +136,7 @@ internal fun SessionLive.blockedByBatch(failure: ScreenProgress): SessionLive {
     return copy(watch = watch.copy(hold = RunHold.Batch, batch = failure))
 }
 
-internal suspend fun StateFlow<SessionLive>.awaitRun(): Boolean {
-    val started = value.runStartedAt
+internal suspend fun StateFlow<SessionLive>.awaitRun(started: Long? = value.runStartedAt): Boolean {
     val live = first { it.watch.hold?.resumable != true || it.runStartedAt != started }
     return !live.blocked && live.runStartedAt == started
 }

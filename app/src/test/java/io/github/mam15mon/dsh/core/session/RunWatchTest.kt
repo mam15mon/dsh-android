@@ -141,6 +141,21 @@ class RunWatchTest {
         assertFalse(answer.await())
     }
 
+    @Test fun preparedRetryWaitsForExplicitResumeAndRejectsReplacedOrCancelledRuns() = runBlocking {
+        val retry = SessionLive("a", running = true, startingEngine = true, runStartedAt = 42)
+        val flow = MutableStateFlow(retry.copy(watch = RunWatch(hold = RunHold.Manual)))
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { flow.awaitRun(42) }
+        assertFalse(pending.isCompleted)
+        flow.value = retry
+        assertTrue(pending.await())
+        flow.value = retry.copy(watch = RunWatch(hold = RunHold.Cancelling))
+        assertFalse(flow.awaitRun(42))
+        flow.value = retry.idle()
+        assertFalse(flow.awaitRun(42))
+        flow.value = retry.copy(runStartedAt = 43)
+        assertFalse(flow.awaitRun(42))
+    }
+
     @Test fun quantitiesAndScreenOutcomesRequireEvidence() {
         val p = ScreenProgress.parse("screen_tap", """{"action_sent":true,"expected_result":null,"package":null}""" + "\nextra")!!
         assertEquals(true, p.sent)
