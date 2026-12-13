@@ -100,6 +100,21 @@ class PluginCommandProjectionTest {
         assertEquals(6000L, conv.turns[2].endTime)
     }
 
+    @Test fun `a matched command is command only and phone records never copy its arguments`() {
+        val q = PluginQuery("/private  secret")
+        val params = q.params("s", listOf("image/png" to "img"))
+        assertEquals(true, params.b("commandOnly"))
+        assertEquals("s", params.s("sessionId"))
+        assertEquals("/private  secret", (params.a("contentBlocks")!![0] as JsonObject).s("text"))
+        assertEquals("img", (params.a("contentBlocks")!![1] as JsonObject).s("data"))
+        assertEquals("/private", q.label)
+        assertEquals("""{"line":"/private"}""", q.failure().toString())
+        val run = ev(0, "command/run", """{"name":"private","commandId":"c"}""")
+        val failed = LoggedEvent(-1, "app/command", 2L, q.failure())
+        val turns = Projector.conversation(listOf(run, done(1, "c", "success", "ok"), failed), false).turns
+        assertEquals(listOf("/private", "/private"), turns.map { it.user?.text })
+    }
+
     @Test fun `command names as dsh parses them`() {
         assertEquals("rewind", PluginCommand.nameOf("/rewind"))
         assertEquals("rewind", PluginCommand.nameOf("  /rewind 2 --code"))

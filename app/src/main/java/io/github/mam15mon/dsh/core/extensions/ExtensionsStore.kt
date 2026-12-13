@@ -84,6 +84,7 @@ class ExtensionsStore(
     val progress: StateFlow<Map<String, ExtProgress>> = _progress.asStateFlow()
     private val _events = MutableSharedFlow<ExtEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<ExtEvent> = _events.asSharedFlow()
+    private val commandRevision = java.util.concurrent.atomic.AtomicLong()
     private val _commandLoad = MutableStateFlow(DirectoryLoad.Idle)
     val commandLoad: StateFlow<DirectoryLoad> = _commandLoad.asStateFlow()
     private val _commands = MutableStateFlow<List<PluginCommand>>(emptyList())
@@ -182,23 +183,33 @@ class ExtensionsStore(
 
     /** Asks the engine (starting it if needed) for the plugins' commands; null when it cannot say (an older engine). */
     suspend fun refreshCommands(): List<PluginCommand>? {
+        val revision = commandRevision.incrementAndGet()
         _commandLoad.value = DirectoryLoad.Loading
-        return try {
-            client.commands().also { _commands.value = it }
+        val result = try {
+            client.commands()
         } catch (e: ExtException) {
-            _commandLoad.value = DirectoryLoad.Failed
             null
-        } finally {
-            _commandLoad.compareAndSet(DirectoryLoad.Loading, DirectoryLoad.Idle)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (commandRevision.get() == revision) _commandLoad.value = DirectoryLoad.Idle
+            throw e
         }
+        synchronized(commandRevision) {
+            if (revision != commandRevision.get()) return _commands.value
+            if (result != null) _commands.value = result
+            _commandLoad.value = if (result == null) DirectoryLoad.Failed else DirectoryLoad.Idle
+            return result
+        }
+    }
+
+    fun replaceCommands(commands: List<PluginCommand>) = synchronized(commandRevision) {
+        commandRevision.incrementAndGet()
+        _commands.value = commands
+        _commandLoad.value = DirectoryLoad.Idle
     }
 
     fun onNotification(method: String, params: JsonObject) {
         when (method) {
-            ExtMethods.N_COMMANDS -> runCatching { RpcJson.decodeFromJsonElement(PluginCommandList.serializer(), params) }.getOrNull()?.let {
-                _commands.value = it.commands
-                _commandLoad.value = DirectoryLoad.Idle
-            }
+            ExtMethods.N_COMMANDS -> runCatching { RpcJson.decodeFromJsonElement(PluginCommandList.serializer(), params) }.getOrNull()?.let { replaceCommands(it.commands) }
             ExtMethods.N_PROGRESS -> runCatching { RpcJson.decodeFromJsonElement(ExtProgress.serializer(), params) }.getOrNull()?.let { p ->
                 _progress.update { it + (p.requestId to p) }
             }

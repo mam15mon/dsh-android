@@ -296,7 +296,8 @@ class SessionStore @Inject constructor(
         // setPreset changes it): a caller's copy can belong to the previously shown session.
         val session = flowOf(sessionId)
         // Resolving an unknown slash word may start the engine. Re-read running/steerable afterwards.
-        if (session.value.hostId == null && PluginCommand.nameOf(text)?.let { extensions.get().store.hasCommand(it) } == true) {
+        val name = if (session.value.hostId == null) PluginCommand.nameOf(text) else null
+        if (name != null && extensions.get().store.hasCommand(name)) {
             command(sessionId, text.trim(), images)
             return
         }
@@ -312,6 +313,10 @@ class SessionStore @Inject constructor(
     val pluginCommands: StateFlow<List<PluginCommand>> by lazy { extensions.get().store.commands }
     val commandLoad get() = extensions.get().store.commandLoad
 
+    fun clearPluginCommands() {
+        extensions.get().store.replaceCommands(emptyList())
+    }
+
     /** The "/" list opened: ask a running engine again (never started just for this). */
     fun refreshPluginCommands() {
         if (engine.state.value == EngineState.Ready) scope.launch { extensions.get().store.refreshCommands() }
@@ -326,11 +331,13 @@ class SessionStore @Inject constructor(
     private suspend fun command(sessionId: String, line: String, images: List<Pair<String, String>>) {
         val now = System.currentTimeMillis()
         val live = flowOf(sessionId).value
+        if (live.hostId != null) return
+        val request = PluginQuery(line)
         val existing = dao.get(sessionId)
         if (existing == null) {
             val model = live.model ?: SessionModels.default(settings.current())
             val workspace = SessionWorkspaces.initial(live.workspace, io.github.mam15mon.dsh.nativeextra.NativeRoot.selected(context), io.github.mam15mon.dsh.nativeextra.NativeRoot.enabled(context))
-            dao.upsert(SessionEntity(sessionId, line.lineSequence().first().take(40), now, now, preset = live.preset.id, modeId = live.modeId,
+            dao.upsert(SessionEntity(sessionId, request.label, now, now, preset = live.preset.id, modeId = live.modeId,
                 modelProvider = model.provider, modelId = model.model, modelEffort = model.effort, workspace = workspace))
             mutate(sessionId) { it.copy(exists = true, model = model, workspace = workspace) }
         }
@@ -353,25 +360,16 @@ class SessionStore @Inject constructor(
             sendMode(sdk, sessionId, flowOf(sessionId).value.modeId)
             sendModel(sdk, sessionId, engine.sessionRoute(model))
             applyWorkspace(sdk, sessionId)
-            sdk.request("session/query", buildJsonObject {
-                put("sessionId", sessionId)
-                putJsonArray("contentBlocks") {
-                    addJsonObject { put("type", "text"); put("text", line) }
-                    images.forEach { (mime, data) -> addJsonObject { put("type", "image"); put("mimeType", mime); put("data", data) } }
-                }
-            })
+            sdk.request("session/query", request.params(sessionId, images))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            android.util.Log.w(TAG, "command in $sessionId failed: ${e.message}")
+            android.util.Log.w(TAG, "command in $sessionId failed: ${e.javaClass.simpleName}")
             // A handler that threw is already logged by the engine (its command/done); anything earlier is ours to show.
             val logged = flowOf(sessionId).value.events.drop(live.events.size).any {
                 it.type == "command/run" && it.data.s("name") == PluginCommand.nameOf(line)
             }
-            if (!logged) appendLocal(sessionId, "app/command", buildJsonObject {
-                put("line", line)
-                put("error", e.message ?: e.javaClass.simpleName)
-            })
+            if (!logged) appendLocal(sessionId, "app/command", request.failure())
         } finally {
             if (!hasRunning(null)) engine.scheduleIdleShutdown()
         }
@@ -1044,7 +1042,7 @@ class SessionStore @Inject constructor(
     suspend fun onNotification(method: String, params: JsonObject, gen: Int, source: SdkEngine = engine) {
         if (method.startsWith("android.ext.")) {
             // Boot notifications can arrive before initialize publishes the new generation.
-            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation)) return
+            if (method == io.github.mam15mon.dsh.core.extensions.ExtMethods.N_COMMANDS && (!source.androidExtensions || gen < engine.generation || gen == engine.generation && gen <= engine.retiredGeneration)) return
             extensions.get().onNotification(method, params)
             return
         }

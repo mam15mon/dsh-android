@@ -587,6 +587,7 @@ class EngineManager @Inject constructor(
         sdk?.cancelRequests(cause); bridge?.cancelRequests(cause)
         sdk = null; bridge = null; engineBinder = null
         _modelLoad.value = DirectoryLoad.Idle
+        sessions.get().clearPluginCommands()
         activeRoute = null
         account.get().onEngineStopped()
         capabilities.get().detach()
