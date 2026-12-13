@@ -295,6 +295,15 @@ data class Turn(
     /** This turn's own todo list (dsh's todos are turn-scoped); null when it wrote none. */
     val todos: List<TodoItem>? = null,
 ) {
+    val screenProgress: ScreenProgress? get() {
+        if (status != TurnStatus.Running) return null
+        val tools = blocks.asReversed().filterIsInstance<Block.Tool>().filter { it.name.startsWith("screen_") }
+        val latest = tools.firstOrNull()?.screen ?: return null
+        if (latest.lastSuccessAt != null || latest.displayId == null) return latest
+        val success = tools.takeWhile { it.screen?.displayId == latest.displayId }.firstNotNullOfOrNull { it.screen?.lastSuccessAt }
+        return latest.copy(lastSuccessAt = success)
+    }
+
     val todoCounts: TodoCounts? get() = todos?.let { TodoCounts.of(it) } ?: outcome?.todos
     val endReason: EndReason? get() = endReasonOf(status, outcome, todoCounts)
     /** The closing assistant reply: the final text block, shown outside the process fold. */
@@ -477,7 +486,8 @@ object Projector {
                     val text = textOf(msg["content"])
                     t.blocks.replaceAll { b ->
                         if (b !is Block.Tool || b.callId != callId || b.endTime != null) return@replaceAll b
-                        val screen = ScreenProgress.parse(b.name, text.ifBlank { err?.s("reason").orEmpty() }, isError)
+                        val screen = ScreenProgress.parse(b.name, text.ifBlank { err?.s("reason").orEmpty() }, isError,
+                            e.time.takeIf { it >= b.startTime })
                         b.copy(
                             screen = screen,
                             state = if (rejected) ToolState.Rejected else when (toolStatus(b.name, screen, isError)) {

@@ -3,6 +3,7 @@ package io.github.mam15mon.dsh.core.session
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -51,6 +52,9 @@ data class RunWatch(
             progress.completed?.let { put("completed", it) }
             progress.total?.let { put("total", it) }
             progress.stop?.let { put("stop", it.name) }
+            progress.displayId?.let { put("display_id", it) }
+            if (progress.focusChanged) put("focus_changed", true)
+            progress.lastSuccessAt?.let { put("last_success_at", it) }
         }
     }
 
@@ -68,7 +72,9 @@ data class RunWatch(
             return when {
                 hold == RunHold.Cancelling -> RunWatch()
                 hold == RunHold.Batch -> RunWatch(hold = hold, batch = ScreenProgress(
-                    completed = d.i("completed"), total = d.i("total"), stop = BatchStop.entries.find { it.name == d.s("stop") }))
+                    completed = d.i("completed"), total = d.i("total"), stop = BatchStop.entries.find { it.name == d.s("stop") },
+                    displayId = d.i("display_id"), focusChanged = d.b("focus_changed") == true,
+                    lastSuccessAt = d.l("last_success_at")))
                 hold == RunHold.Disconnected -> RunWatch(hold = hold, blockedOn = kind)
                 kind != null || hold != null -> RunWatch(hold = RunHold.Expired, blockedOn = kind)
                 else -> RunWatch()
@@ -88,16 +94,23 @@ data class ScreenProgress(
     val achieved: Boolean? = null,
     val app: String? = null,
     val page: String? = null,
+    val displayId: Int? = null,
+    val focusChanged: Boolean = false,
+    val lastSuccessAt: Long? = null,
 ) {
+    val remaining: Int? get() = if (total != null && total > 0 && completed != null && completed in 0..total) total - completed else null
+    val percent: Int? get() = remaining?.let { (completed!!.toLong() * 100 / total!!).toInt() }
+
     companion object {
         internal val actions = setOf("screen_tap", "screen_type", "screen_set_wheel", "screen_swipe", "screen_scroll", "screen_key")
         internal val batches = setOf("screen_batch", "screen_repeat", "screen_wait_until", "screen_find_and_tap", "screen_set_quantity")
         private val component = Regex("[a-zA-Z0-9_.$]+")
-        fun parse(name: String, result: String?, error: Boolean = false): ScreenProgress? {
+        fun parse(name: String, result: String?, error: Boolean = false, resultTime: Long? = null): ScreenProgress? {
             if (!name.startsWith("screen_") || result == null) return null
             // plugin-device prefixes a failed bridge call with "[code] message" before the Text detail.
             val payload = result.lineSequence().take(if (error) 2 else 1).map { line ->
-                if (error && line.startsWith('[')) line.substringAfter("] ").trim() else line.trim()
+                if (name == "screen_read" && line.startsWith("App: ") && " · read #" in line) line.substringAfter(" · read #").substringAfter(" · ")
+                else if (error && line.startsWith('[')) line.substringAfter("] ").trim() else line.trim()
             }.firstOrNull { it.startsWith('{') }
             val d = parseArgs(payload)
             val done = d?.i("completed")?.takeIf { it >= 0 }
@@ -122,10 +135,25 @@ data class ScreenProgress(
             }
             if (d == null && stop == null) return null
             // A batch reports the action and verification separately on each step.
-            val last = if (name in batches) d?.a("steps")?.lastOrNull() as? JsonObject else d
+            val steps = if (name in batches) d?.a("steps") else null
+            val last = if (name in batches) steps?.lastOrNull() as? JsonObject else d
+            val display = d?.i("display_id")?.takeIf { id ->
+                id >= 0 && d.s("screen") == (if (id == 0) "main" else "agent")
+            }
+            // A failed batch may contain a verified write. Its failure time is never that write's time.
+            val success = when {
+                name in actions && !error && d?.get("action_sent") == JsonPrimitive(true) &&
+                    d["expected_result"] == JsonPrimitive(true) -> resultTime
+                done != null && total != null && steps != null && steps.take(done).any {
+                    it is JsonObject && it.s("status") in listOf("verified", "verified_after_read") &&
+                        it["expected_result"] == JsonPrimitive(true)
+                } -> d?.l("last_success_at") ?: resultTime?.takeIf { stop == null && !error }
+                else -> null
+            }
             return ScreenProgress(done?.takeUnless { invalidCounts }, total, stop,
                 last?.b("action_sent"), last?.b("expected_result"),
-                d?.s("package")?.takeIf(component::matches), d?.s("activity")?.takeIf(component::matches))
+                d?.s("package")?.takeIf(component::matches), d?.s("activity")?.takeIf(component::matches),
+                display, d?.get("focus_changed") == JsonPrimitive(true), success?.takeIf { it > 0 })
         }
     }
 }

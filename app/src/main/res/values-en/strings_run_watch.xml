@@ -11,7 +11,11 @@
     <string name="watch_cancel_pending">Cancelling local tool calls. Waiting for this turn to end.</string>
     <string name="watch_waiting">Waiting for %1$s</string>
     <string name="watch_batch">Batch interrupted. Check progress.</string>
-    <string name="watch_progress">%1$d of %2$d complete</string>
+    <string name="watch_progress">%1$d of %2$d complete (%3$d%%) · %4$d left</string>
+    <string name="watch_bound_main">Bound to main screen #%1$d</string>
+    <string name="watch_bound_agent">Bound to agent screen #%1$d</string>
+    <string name="watch_focus_changed">Focus changed</string>
+    <string name="watch_last_success">Last success %1$s</string>
     <string name="watch_completed">Steps completed · %1$d</string>
     <string name="watch_sent">Action sent</string>
     <string name="watch_unsent">Action not sent</string>

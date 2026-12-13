@@ -119,6 +119,8 @@ fun ToolRow(t: Block.Tool, sessionId: String, onInspect: (String) -> Unit, activ
             })
         ExpandBody(open) {
             Column(Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (t.screen != null && !summary.isNullOrBlank())
+                    Text(summary, style = DshType.xs13, color = if (t.state == ToolState.Error) c.warnLabel else c.labelSecondary)
                 ToolBody(t, info.body)
                 shots.forEach { Screenshot(it) }
                 InspectPill { onInspect(t.callId) }
