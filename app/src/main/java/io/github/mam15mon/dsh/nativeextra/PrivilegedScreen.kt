@@ -87,7 +87,7 @@ class PrivilegedScreen @Inject constructor(
             } finally { bitmap.recycle() }
             return PrivilegedResult(toolResult, null)
         }
-        val request = ScreenRequest(name, args)
+        val request = ScreenRequest(name, args, call.boundDisplayId != null)
         val session = call.sessionId.substringBefore('/')
         val state = states.getOrPut("$session|$display") { ScreenState() }
         val metrics = DisplayMetrics()
@@ -166,7 +166,7 @@ class PrivilegedScreen @Inject constructor(
         }
         return try {
             val started = SystemClock.elapsedRealtime()
-            val (after, stable) = settledFrame(name, ::read)
+            val (after, stable) = settledFrame(before, request, ::read)
             screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after $name ${shell.label} display=$display")
             val title = sent.getString("text") + if (after.packageName != null && after.packageName != before.packageName)
                 "\nEffect: switched to ${after.packageName} (${after.packageName})." else ""

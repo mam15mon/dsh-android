@@ -112,6 +112,16 @@ class ScreenModelTest {
         assertTrue(ScreenDiff.of(old, ids.assign("other", new.elements)).pageChanged)
     }
 
+    @Test fun replacingMostIdsIncludesSurvivorsButNeverReprintsOldRows() {
+        val old = Frame(1, "app", listOf(el("Keep"), el("Old A"), el("Old B")), listOf("e1", "e2", "e3"))
+        val new = Frame(2, "app", listOf(el("Keep"), el("New"), el("Clock", system = true)), listOf("e1", "e4", "e5"))
+        val rendered = ScreenDiff.of(old, new).render(old, new)
+        assertTrue(rendered.contains("removed 2"))
+        assertTrue(rendered.contains("Keep") && rendered.contains("New"))
+        assertFalse(rendered.contains("Old") || rendered.contains("Clock"))
+        assertTrue(ScreenDiff.of(old, new, true).render(old, new).contains("Clock"))
+    }
+
     @Test fun fingerprintIgnoresDriftAndSystemUi() {
         val ids = StableIds()
         val a = ids.assign("app", listOf(el("OK"), el("12:00", system = true)))

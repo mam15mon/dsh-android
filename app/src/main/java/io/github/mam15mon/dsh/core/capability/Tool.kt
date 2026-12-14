@@ -64,15 +64,17 @@ class ToolResult(
     val outcome: ActionOutcome? = null,
     /** Fingerprint of the screen the call left behind ([Frame.fingerprint]), for the loop guard. */
     val screen: Int? = null,
+    /** In-process batch tree or receipt. Never exposed by the bridge. */
+    internal val batchData: JsonObject? = null,
 ) {
-    fun withOutcome(o: ActionOutcome?, screen: Int? = this.screen) = ToolResult(ok, content, errorCode, errorMessage, o, screen)
+    fun withOutcome(o: ActionOutcome?, screen: Int? = this.screen) = ToolResult(ok, content, errorCode, errorMessage, o, screen, batchData)
 
     /** Adds a paragraph to the model-facing text (the error message too, for failed calls). */
     fun appendText(text: String): ToolResult {
         val i = content.indexOfLast { it is Content.Text }
         val next = if (i < 0) listOf(Content.Text(text)) + content
             else content.toMutableList().also { it[i] = Content.Text((it[i] as Content.Text).text + "\n\n" + text) }
-        return ToolResult(ok, next, errorCode, errorMessage?.let { "$it\n\n$text" }, outcome, screen)
+        return ToolResult(ok, next, errorCode, errorMessage?.let { "$it\n\n$text" }, outcome, screen, batchData)
     }
 
     /** Puts a line before the model-facing text (e.g. which screen the call used). */
@@ -80,7 +82,7 @@ class ToolResult(
         val i = content.indexOfFirst { it is Content.Text }
         val next = if (i < 0) listOf(Content.Text(text)) + content
             else content.toMutableList().also { it[i] = Content.Text(text + "\n" + (it[i] as Content.Text).text) }
-        return ToolResult(ok, next, errorCode, errorMessage?.let { "$text\n$it" }, outcome, screen)
+        return ToolResult(ok, next, errorCode, errorMessage?.let { "$text\n$it" }, outcome, screen, batchData)
     }
 
     companion object {
@@ -262,7 +264,7 @@ class SchemaBuilder {
     }
 
     companion object {
-        const val SCREEN_DESC = "\"agent\" (default) = your background screen, \"main\" = the user's screen"
+        const val SCREEN_DESC = "agent=background (default), main=user"
     }
 }
 

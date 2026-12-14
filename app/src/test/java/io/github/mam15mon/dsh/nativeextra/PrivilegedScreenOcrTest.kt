@@ -1,10 +1,26 @@
 package io.github.mam15mon.dsh.nativeextra
 
 import android.app.Application
+import android.content.Context
+import android.os.Binder
+import android.util.Base64
+import androidx.test.core.app.ApplicationProvider
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import io.github.mam15mon.dsh.core.capability.CallContext
+import io.github.mam15mon.dsh.core.capability.Content
+import io.github.mam15mon.dsh.core.capability.bool
+import io.github.mam15mon.dsh.core.capability.str
 import io.github.mam15mon.dsh.core.capability.withNodeContent
+import io.github.mam15mon.dsh.core.platform.IShellService
+import io.github.mam15mon.dsh.core.platform.ShellAccess
+import io.github.mam15mon.dsh.core.platform.ShizukuShell
+import java.io.ByteArrayOutputStream
+import java.lang.reflect.Proxy
+import java.util.zip.GZIPOutputStream
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import io.github.mam15mon.dsh.core.capability.Frame
 import io.github.mam15mon.dsh.core.capability.OcrLine
 import io.github.mam15mon.dsh.core.capability.UiElement
@@ -34,6 +50,56 @@ class PrivilegedScreenOcrTest {
     private fun tree(count: Int) = Frame(1, "app", List(count) { UiElement("Text", "$it", null, null, 0, 0) }, List(count) { "e$it" })
     private val auto = JsonObject(emptyMap())
     private val force = buildJsonObject { put("ocr", true) }
+
+    @Test fun privilegedBatchUsesBoundFramesAndKeepsReadbackFailureUnconfirmed() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        NativeRoot.setEnabled(context, false)
+        val shell = ShizukuShell(context, ShellAccess(context))
+        val binder = Binder()
+        var label = "Before"
+        var failRead = false
+        var writes = 0
+        val service = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(IShellService::class.java)) { _, method, args ->
+            when (method.name) {
+                "asBinder" -> binder
+                "tasks" -> "1\t0\tapp\tapp.Cart\t1\t1"
+                "screen" -> if (args[0] == "screen_read") {
+                    check(!failRead)
+                    val frame = Frame(1, "app", listOf(UiElement("Button", label, null, "status", 20, 30)), listOf("e1"))
+                    val bytes = ByteArrayOutputStream()
+                    GZIPOutputStream(bytes).use { it.write(Json.encodeToString(frame).toByteArray()) }
+                    """{"ok":true,"frame":"${Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)}"}"""
+                } else {
+                    assertEquals("screen_tap", args[0])
+                    assertEquals(true, Json.parseToJsonElement(args[1] as String).jsonObject.bool("_batch"))
+                    if (++writes == 1) label = "After" else failRead = true
+                    """{"ok":true,"text":"Tapped"}"""
+                }
+                else -> error("Unexpected ${method.name}")
+            }
+        }
+        ShizukuShell::class.java.getDeclaredField("service").apply { isAccessible = true }.set(shell, service)
+        val screen = PrivilegedScreen(context, PhoneShell(context, shell), ocr, screenTrace)
+        val call = CallContext("root", "batch", false, boundDisplayId = 0)
+        val read = buildJsonObject { put("return_mode", "tree"); put("ocr", false) }
+        val tap = buildJsonObject {
+            put("node", "e1"); put("ocr", false)
+            put("expect", buildJsonObject { put("text", "After") })
+        }
+        val page = screen.invoke("screen_read", read, call, 0)
+        assertTrue(page.content.isEmpty())
+        assertEquals("app.Cart", page.batchData!!.str("activity"))
+        val sent = screen.invoke("screen_tap", tap, call, 0)
+        assertTrue(sent.content.isEmpty())
+        assertEquals(true, sent.batchData!!.bool("expected_result"))
+        screen.invoke("screen_read", read, call, 0)
+        val failure = screen.invoke("screen_tap", tap, call, 0)
+        assertEquals("verification_failed", failure.errorCode)
+        val receipt = Json.parseToJsonElement((failure.content.single() as Content.Text).text.substringBefore('\n')).jsonObject
+        assertEquals(true, receipt.bool("action_sent"))
+        assertEquals(null, receipt.bool("expected_result"))
+        assertEquals(2, writes)
+    }
 
     @Test fun sparseTreeUsesFullResolutionAndReportsScreenCoordinates() = runBlocking {
         val bitmap = Bitmap.createBitmap(1600, 1, Bitmap.Config.ARGB_8888)

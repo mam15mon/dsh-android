@@ -180,12 +180,11 @@ class ScreenTools @Inject constructor(
     ): ToolResult {
         return try {
             val info = info(t)
-            var spill: String? = null
+            val request = ScreenRequest(name, args, call.boundDisplayId != null)
             val started = SystemClock.elapsedRealtime()
-            val (frame, stable) = settledFrame(name) {
-                if (watch != null) spill = agent.pullBack(call.sessionId, watch)
-                read(call, t.displayId).frame
-            }
+            val (settled, stable) = settledFrame(before, request) { read(call, t.displayId).frame }
+            val spill = agent.pullBack(call.sessionId, watch)
+            val frame = if (spill == null) settled else read(call, t.displayId).frame
             screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after $name display=${t.displayId}")
             if (t.agent && agent.showsProtected(t.displayId))
                 return protectedScreen(call, t, "screen").prependText(info.action(null, true, null, null).toString())
@@ -195,7 +194,7 @@ class ScreenTools @Inject constructor(
                     add("Effect: switched to ${agent.label(frame.packageName)} (${frame.packageName}).")
                 spill?.let(::add)
             }
-            val result = view(call, t.displayId).state.result(ScreenRequest(name, args), info.copy(tasks = screenTasks()), frame,
+            val result = view(call, t.displayId).state.result(request, info.copy(tasks = screenTasks()), frame,
                 recognize(args, t, frame), before, effects.joinToString("\n"), stable && spill == null)
             val notice = visit(call, t, frame)
             if (notice.isBlank()) result else result.appendText(notice)
@@ -392,6 +391,7 @@ class ScreenTools @Inject constructor(
             } catch (_: Exception) {
                 ToolResult.error("screen_failed", "Screen unavailable; verify before continuing")
             }
+            if (result.batchData != null) return result
             val text = (result.content.firstOrNull() as? Content.Text)?.text
             if (tree && result.ok && text?.startsWith("{") != true)
                 return ToolResult.error("screen_unavailable", text ?: "Tree unavailable")
@@ -418,7 +418,7 @@ class ScreenTools @Inject constructor(
                 if (t.agent && risk == Risk.write) {
                     val spill = agent.pullBack(call.sessionId, watch)
                     if (agent.showsProtected(t.displayId)) {
-                        val meta = (result.content.firstOrNull() as? Content.Text)?.text?.substringBefore('\n')
+                        val meta = result.batchData?.toString() ?: (result.content.firstOrNull() as? Content.Text)?.text?.substringBefore('\n')
                         return protectedScreen(call, t, name).prependText(meta ?: info(t).action(null, null, null, null).toString())
                     }
                     if (spill != null) result = result.appendText(spill)
@@ -439,11 +439,11 @@ class ScreenTools @Inject constructor(
 
     override val tools = listOf(
         object : ScreenTool("phone_watch", Risk.read, true,
-            "Observe continuous screen changes as a timestamped keyframe storyboard image. Uses the same agent/main screen routing as screen_capture. For one current frame use screen_capture. Coordinates in the storyboard are thumbnails, not screen coordinates.", {
-                int("seconds", "Duration 1-60 seconds, default 10")
-                int("fps", "Samples per second 1-3, default 2")
-                int("maxFrames", "Maximum retained frames 2-24, default 12")
-                int("threshold", "Mean pixel difference 0-255, default 8")
+            "Watch timestamped thumbnails. Use screen_capture for one frame or tap coordinates.", {
+                int("seconds", "1-60, default 10")
+                int("fps", "1-3, default 2")
+                int("maxFrames", "2-24, default 12")
+                int("threshold", "Mean pixel delta 0-255, default 8")
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val seconds = (args.int("seconds") ?: 10).coerceIn(1, 60)
@@ -506,14 +506,12 @@ class ScreenTools @Inject constructor(
         },
 
         object : ScreenTool("screen_read", Risk.read, true,
-            "Read [e12] nodes or [t1] recognized lines in screen pixels. Use tree for JSON, full for text. " +
-                "Tap by id. OCR is automatic on sparse pages unless disabled.", {}) {
+            "Read nodes (e12) and OCR (t1) in screen pixels. full=text, tree=JSON. Auto OCR on sparse pages.", {}) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget) =
-                observe(call, t, ScreenRequest(name, args))
+                observe(call, t, ScreenRequest(name, args, call.boundDisplayId != null))
         },
         object : ScreenTool("screen_capture", Risk.read, true,
-            "Screenshot of the screen as an image. Use only when screen_read is not enough (images, canvas, games). " +
-                "The image is downscaled; the caption gives the factor to convert image pixels to the screen pixels that screen_tap/screen_swipe take.", {}) {
+            "Screenshot when screen_read is insufficient. Scale image coordinates per caption before tapping/swiping.", {}) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val d = t.displayId
                 val bmp = if (t.agent) {
@@ -536,11 +534,11 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_tap", Risk.write, true,
-            "Tap by node, unique text or screen pixels. Verify expected_result before repeating.", {
-                string("node", "Element id from the latest screen read (e12) or recognized text id (t3)")
-                string("text", "Visible text/description of the element to tap")
-                number("x", "X in screen pixels"); number("y", "Y in screen pixels")
-                string("kind", "Tap kind", enum = listOf("tap", "long"))
+            "Tap current id (e12/t3), unique exact text/description or screen pixels. Verify before repeating.", {
+                string("node", "")
+                string("text", "")
+                number("x", ""); number("y", "")
+                string("kind", "", enum = listOf("tap", "long"))
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val d = t.displayId
@@ -583,11 +581,11 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_type", Risk.write, true,
-            "Replace text in an editable field or the focused input. Verify the result before continuing.", {
-                string("text", "Text to enter", required = true)
-                string("node", "Editable element id from the latest screen read (default: focused field)")
-                bool("append", "Append instead of replacing")
-                bool("submit", "Press Enter/Search afterwards (for search boxes without a button)")
+            "Replace text by editable node (default: focused field). Verify before continuing.", {
+                string("text", "", required = true)
+                string("node", "")
+                bool("append", "")
+                bool("submit", "Press Enter/Search after input")
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val d = t.displayId
@@ -653,9 +651,9 @@ class ScreenTools @Inject constructor(
                 else r.snap.nodes.firstOrNull { it.isEditable && it.isFocused }
         },
         object : ScreenTool("screen_set_wheel", Risk.write, true,
-            "Set one picker wheel by node or displayed value id (e12/t3). Returns the observed value or failure.", {
-                string("node", "Id of the wheel or of the value it currently shows (e12 / t3)", required = true)
-                string("value", "Target value as shown on the wheel", required = true)
+            "Set and verify a wheel by wheel or current value id (e12/t3).", {
+                string("node", "", required = true)
+                string("value", "Displayed value", required = true)
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val d = t.displayId
@@ -678,9 +676,9 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_set_datetime", Risk.write, true,
-            "Set a date and time in the open picker; optionally confirm the picker.", {
-                string("datetime", "Target YYYY-MM-DD HH:mm or YYYY-MM-DDTHH:mm", required = true)
-                bool("confirm", "Confirm the picker after verification (default false)")
+            "Set the open date/time picker.", {
+                string("datetime", "YYYY-MM-DD HH:mm or YYYY-MM-DDTHH:mm", required = true)
+                bool("confirm", "Confirm after verification (default false)")
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val r = read(call, t.displayId)
@@ -708,9 +706,9 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_set_list_value", Risk.write, true,
-            "Select a visible or scrollable list value and verify the selected value.", {
-                string("node", "Element id or resource id of the list or an item", required = true)
-                string("value", "Target display text", required = true)
+            "Select and verify list item by display text.", {
+                string("node", "List/item node or resource id", required = true)
+                string("value", "", required = true)
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val r = read(call, t.displayId)
@@ -727,8 +725,8 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_swipe", Risk.write, true, "Swipe/drag from (x1,y1) to (x2,y2), in screen pixels.", {
-            number("x1", "Start X (screen pixels)", required = true); number("y1", "Start Y (screen pixels)", required = true)
-            number("x2", "End X (screen pixels)", required = true); number("y2", "End Y (screen pixels)", required = true)
+            number("x1", "", required = true); number("y1", "", required = true)
+            number("x2", "", required = true); number("y2", "", required = true)
             int("durationMs", "Default 300")
         }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
@@ -740,9 +738,9 @@ class ScreenTools @Inject constructor(
                 return after(call, t, args, name, before, "Swiped")
             }
         },
-        object : ScreenTool("screen_scroll", Risk.write, true, "Scroll the screen or a scrollable element.", {
-            string("direction", "Direction", required = true, enum = listOf("down", "up", "left", "right"))
-            string("node", "Scrollable element id (optional)")
+        object : ScreenTool("screen_scroll", Risk.write, true, "Scroll screen or node.", {
+            string("direction", "", required = true, enum = listOf("down", "up", "left", "right"))
+            string("node", "")
         }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val d = t.displayId
@@ -774,7 +772,7 @@ class ScreenTools @Inject constructor(
         },
         object : ScreenTool("screen_key", Risk.write, true,
             "Press a key. Agent screen supports enter/search/delete/back/home.", {
-                string("key", "Key", required = true, enum = listOf("enter", "search", "delete", "back", "home", "recents", "notifications", "quick_settings", "lock_screen"))
+                string("key", "", required = true, enum = listOf("enter", "search", "delete", "back", "home", "recents", "notifications", "quick_settings", "lock_screen"))
         }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget): ToolResult {
                 val key = args.reqStr("key")
@@ -808,21 +806,19 @@ class ScreenTools @Inject constructor(
             }
         },
         object : ScreenTool("screen_wait", Risk.read, true,
-            "Wait for text, package or expect. Fails on timeout.", {
-                string("text", "Visible text/description to wait for")
-                string("package", "Wait until this app is in front")
-                bool("gone", "Wait for the text to disappear instead")
+            "Wait for stable text/description, foreground package or expect. Fails on timeout.", {
+                string("text", "")
+                string("package", "")
+                bool("gone", "Wait for text to disappear")
                 int("timeoutMs", "Default 10000, max 30000")
             }) {
             override suspend fun run(args: JsonObject, call: CallContext, t: ScreenTarget) =
-                observe(call, t, ScreenRequest(name, args))
+                observe(call, t, ScreenRequest(name, args, call.boundDisplayId != null))
         },
         object : Tool("hand_to_user", ToolGroup.Screen, Risk.read, false,
-            "Hand the current step to the user when only they can or should do it: signing in, a captcha, a payment, a protected page, " +
-                "or a choice that is theirs to make. The user sees a card with the reason; the app moves to their screen while they handle it " +
-                "and comes back afterwards. Returns whether they handled it (then the screen is read again), finished the task themselves, skipped or stopped.", {
-                string("reason", "What the user should do, in the user's language (shown to them), e.g. \"请登录你的淘宝账号\"", required = true)
-                string("kind", "Kind of step", required = true, enum = KINDS.split(", "))
+            "Hand a user-only step to the user on their screen. Returns handled with fresh read, finished, skipped or stopped.", {
+                string("reason", "Instructions shown in the user's language", required = true)
+                string("kind", "", required = true, enum = KINDS.split(", "))
                 screen()
             }, timeoutMs = ToolDescriptor.UNLOCK_TIMEOUT_MS) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult =

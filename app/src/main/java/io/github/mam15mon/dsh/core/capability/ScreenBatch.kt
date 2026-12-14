@@ -48,6 +48,7 @@ private class Journal(directory: File, session: String, private val key: String)
 private fun ToolResult.json(allowFailure: Boolean = false): JsonObject {
     val failure = if (ok) "invalid_result" else errorCode ?: "step_failed"
     if (!ok && !allowFailure) throw BatchStop(failure)
+    batchData?.let { return it }
     val first = content.filterIsInstance<Content.Text>().firstOrNull()?.text?.substringBefore('\n')
         ?: throw BatchStop(failure)
     return try { Json.parseToJsonElement(first) as? JsonObject ?: throw BatchStop(failure) }
@@ -164,7 +165,7 @@ internal class ScreenBatch(
         object : Tool(name, ToolGroup.Screen, if (name == "screen_wait_until") Risk.read else Risk.write, true, desc, {
             schema()
             screen()
-            if (name != "screen_wait_until") string("operation_id", "Reuse for the same operation")
+            if (name != "screen_wait_until") string("operation_id", "Reuse per operation")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val p = call.batchProgress ?: BatchProgress()
@@ -192,7 +193,7 @@ internal class ScreenBatch(
         }
 
     override val tools = listOf(
-        tool("screen_batch", "1-8 steps on one screen. screen_read, screen_wait, screen_scroll, screen_tap (unique node/text/resource_id, expect required), screen_type (node, text; replace only). expect matches text/editable/resource_id on one node.") {
+        tool("screen_batch", "1-8 same-screen steps: screen_read, screen_wait, screen_scroll, screen_tap (unique node/text/resource_id + expect), screen_type (node,text; replace). expect: text/editable/resource_id on one node.") {
             raw("steps", buildJsonObject {
                 put("type", "array")
                 put("items", SchemaBuilder().apply {
@@ -202,22 +203,22 @@ internal class ScreenBatch(
                 }.build())
             }, true)
         },
-        tool("screen_repeat", "Repeat only scroll, read or wait 1-5 times. Stop on unverified results.") {
+        tool("screen_repeat", "Repeat 1-5 times. Stop if unverified.") {
             string("action", "", true, listOf("screen_scroll", "screen_read", "screen_wait"))
             obj("args", "", true)
             int("count", "", true)
-            obj("expect", "text, editable, resource_id")
+            obj("expect", "text,editable,resource_id")
         },
-        tool("screen_wait_until", "Wait for all conditions on one node.") {
-            obj("expect", "text, editable, resource_id", true)
+        tool("screen_wait_until", "Wait for one matching node.") {
+            obj("expect", "text,editable,resource_id", true)
             int("timeoutMs", "500-10000")
         },
-        tool("screen_find_and_tap", "Tap one exact match once, unless expect already holds.") {
+        tool("screen_find_and_tap", "Tap unique exact match once unless expect holds.") {
             string("text", "")
             string("resource_id", "")
             obj("expect", "text or resource_id, optional editable", true)
         },
-        tool("screen_set_quantity", "Replace and verify the current value of one editable quantity field. Does not submit or save.") {
+        tool("screen_set_quantity", "Replace and verify one quantity. No submit/save.") {
             string("resource_id", "", true)
             int("quantity", "Absolute 1-999", true)
         },

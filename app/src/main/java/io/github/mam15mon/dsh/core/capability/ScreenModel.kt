@@ -53,7 +53,8 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
     val safeForOcr: Boolean get() = elements.none { it.sensitive }
 
     fun sameLayout(other: Frame): Boolean = pageVersion == other.pageVersion && packageName == other.packageName &&
-        elements.filterNot { it.system } == other.elements.filterNot { it.system } && !systemUiChanged(other)
+        (elements == other.elements || !systemUiChanged(other) &&
+            elements.filterNot { it.system } == other.elements.filterNot { it.system })
 
     fun textIndex(text: String): Int? {
         val exact = elements.indices.filter { !elements[it].sensitive && !elements[it].truncated && (elements[it].text == text || elements[it].desc == text) }
@@ -192,14 +193,31 @@ class StableIds(
 }
 
 /** What changed between the read the model saw and the read after an action. */
-class ScreenDiff(val added: List<Int>, val removed: List<Int>, val changed: List<Int>, val pageChanged: Boolean) {
+class ScreenDiff(
+    val added: List<Int>, val removed: List<Int>, val changed: List<Int>, val pageChanged: Boolean,
+    private val visible: List<Int>,
+) {
+    val pageSummary: String? get() = if (pageChanged) "(page changed; removed ${removed.size})" else null
     val empty: Boolean get() = added.isEmpty() && removed.isEmpty() && changed.isEmpty()
 
-    /** `+ [e31] …` / `- [e12] …` / `~ [e7] …` lines ([removed] index into [old], the rest into [new]). */
+    /** A page change invalidates the old listing, including any surviving rows. */
+    fun rows(old: Frame, new: Frame, unchanged: Boolean): Sequence<String> = sequence {
+        if (pageChanged) {
+            for (i in visible) yield("+ " + new.elements[i].line(new.ids[i]))
+            return@sequence
+        }
+        for (i in added) yield("+ " + new.elements[i].line(new.ids[i]))
+        for (i in changed) yield("~ " + new.elements[i].line(new.ids[i]))
+        for (i in removed) yield("- " + old.elements[i].line(old.ids[i]))
+        if (unchanged) {
+            val edits = (added + changed).toSet()
+            for (i in visible) if (i !in edits) yield(new.elements[i].line(new.ids[i]))
+        }
+    }
+
     fun render(old: Frame, new: Frame): String = buildString {
-        added.forEach { append("+ ").append(new.elements[it].line(new.ids[it])).append('\n') }
-        changed.forEach { append("~ ").append(new.elements[it].line(new.ids[it])).append('\n') }
-        removed.forEach { append("- ").append(old.elements[it].line(old.ids[it])).append('\n') }
+        pageSummary?.let { appendLine(it) }
+        rows(old, new, false).forEach { appendLine(it) }
     }
 
     companion object {
@@ -217,7 +235,7 @@ class ScreenDiff(val added: List<Int>, val removed: List<Int>, val changed: List
             val total = maxOf(oldApp.size, newApp.size, 1)
             val page = old.pageVersion != new.pageVersion || old.packageName != new.packageName || (added.size + removed.size).toDouble() / (2 * total) > PAGE_SHARE ||
                 (oldApp.isNotEmpty() && removed.size.toDouble() / oldApp.size > PAGE_SHARE)
-            return ScreenDiff(added, removed, changed, page)
+            return ScreenDiff(added, removed, changed, page, newApp)
         }
     }
 }

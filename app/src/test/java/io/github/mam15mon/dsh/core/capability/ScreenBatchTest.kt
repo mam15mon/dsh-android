@@ -95,6 +95,11 @@ class ScreenBatchTest {
     @Test fun toolsAndLimits() = runBlocking {
         val tools = executor().tools
         assertEquals(5, tools.size)
+        for (tool in tools) {
+            val screen = tool.descriptor.inputSchema["properties"]!!.jsonObject["screen"]!!.jsonObject
+            assertEquals(listOf("agent", "main"), screen.strs("enum"))
+            assertTrue("default" in screen.reqStr("description"))
+        }
         assertEquals(listOf("screen_wait_until"), tools.filter { it.risk == Risk.read }.map { it.name })
         for (action in listOf("screen_batch", "screen_repeat", "screen_key", "hand_to_user", "shell")) {
             invoke("screen_batch", """{"steps":[{"action":"screen_read","args":{}},{"action":"$action","args":{}}]}""", "action_not_allowed")
@@ -364,7 +369,7 @@ class ScreenBatchTest {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val label = if (writes.isEmpty()) "加入" else "已加入"
                 val frame = ids.assign("shop", listOf(UiElement("Button", label, null, "status", 20, 30)))
-                return state.result(ScreenRequest(name, args), info, frame, Recognition())
+                return state.result(ScreenRequest(name, args, call.boundDisplayId != null), info, frame, Recognition())
             }
         }
         val click = object : Tool("screen_tap", ToolGroup.Screen, Risk.write, true, "", {}) {
@@ -411,6 +416,7 @@ class ScreenBatchTest {
         write = normal
         invoke("screen_find_and_tap", tap, "unresolved_write")
         assertEquals(2, approvals)
+        assertEquals(5, calls.count { it == "screen_read" })
     }
 
     @Test fun corruptionCannotResetJournal() = runBlocking {
