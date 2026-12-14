@@ -26,7 +26,9 @@ import io.github.mam15mon.dsh.engine.NodeRuntime
  */
 class EngineService : Service() {
     private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var rootLog: File? = null
     private val rootEngine by lazy { io.github.mam15mon.dsh.nativeextra.RootEngineConnection(this) {
+        rootLog?.let { EngineDiagnostics.recordRootDeath(it) }
         stopSelf(); Process.killProcess(Process.myPid())
     } }
     override fun onDestroy() {
@@ -68,6 +70,7 @@ class EngineService : Service() {
     private val binder = object : IEngineService.Stub() {
         override fun isRunning() = started.get()
         override fun stop() {
+            rootLog = null
             EngineDiagnostics.markCleanExit(this@EngineService, Process.myPid())
             try { if (rootStarted) rootEngine.stop() }
             finally { stopSelf(); Process.killProcess(Process.myPid()) }
@@ -84,7 +87,10 @@ class EngineService : Service() {
                 env.putString("DSH_ENGINE_ENTRY", File(engineDir, "node_modules/@dsh-android/bundle-android/main.mjs").path)
                 val args = EngineRuntimeEnv.nodeArgv(engineDir, env) + rootEntry.path
                 env.putStringArray("engine_argv", args.toTypedArray())
-                env.putString("engine_stderr", EngineDiagnostics.rotateLogs(this@EngineService).path)
+                // Create as the app. Root's private stderr is outside the managed state directories.
+                val log = EngineDiagnostics.rotateLogs(this@EngineService).apply { createNewFile() }
+                rootLog = log
+                env.putString("engine_stderr", log.path)
                 env.putInt("engine_app_uid", Process.myUid())
                 env.putBinder("engine_owner", this)
                 env.putStringArrayList("engine_managed", arrayListOf(File(filesDir, "dsh-home").path, File(filesDir, "home").path, File(cacheDir, "tmp").path, File(cacheDir, "node-compile-cache").path))
@@ -115,6 +121,7 @@ class EngineService : Service() {
             val errWrite = stderr.detachFd()
             Thread(null, {
                 val code = runCatching { NodeRuntime.nativeStart(args, inRead, outWrite, errWrite) }
+                    .onSuccess { EngineDiagnostics.recordNodeExit(stderrFile, root = false, code = it) }
                     .onFailure { Log.e(TAG, "node crashed", it) }.getOrDefault(-1)
                 Log.i(TAG, "node exited with $code")
                 if (code == 0) EngineDiagnostics.markCleanExit(this@EngineService, Process.myPid())

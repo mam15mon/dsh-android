@@ -6,6 +6,7 @@ import android.os.Process
 import android.system.Os
 import android.system.OsConstants
 import com.topjohnwu.superuser.ipc.RootService
+import io.github.mam15mon.dsh.core.engine.EngineDiagnostics
 import io.github.mam15mon.dsh.core.engine.IEngineService
 import io.github.mam15mon.dsh.engine.NodeRuntime
 import java.io.File
@@ -65,13 +66,16 @@ class RootEngineService : RootService() {
             Os.setenv("DSH_ENGINE_CWD", cwd, true)
             File(env.getString("TMPDIR")!!).mkdirs()
             File(env.getString("HOME")!!).mkdirs()
-            val stderr = ParcelFileDescriptor.open(File(env.getString("engine_stderr")!!), ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE)
+            val stderrFile = File(env.getString("engine_stderr")!!)
+            val stderr = ParcelFileDescriptor.open(stderrFile, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE)
             val inRead = stdin[0].detachFd(); val outWrite = stdout[1].detachFd(); val errWrite = stderr.detachFd()
             val args = env.getStringArray("engine_argv")!!
             started = true
             Thread(null, {
-                try { NodeRuntime.nativeStart(args, inRead, outWrite, errWrite) }
-                finally { releaseOwnership(); Process.killProcess(Process.myPid()) }
+                try {
+                    val code = NodeRuntime.nativeStart(args, inRead, outWrite, errWrite)
+                    EngineDiagnostics.recordNodeExit(stderrFile, root = true, code = code)
+                } finally { releaseOwnership(); Process.killProcess(Process.myPid()) }
             }, "root-node-main", 16L * 1024 * 1024).start()
             Bundle().apply {
                 putParcelable("sdk_in", stdin[1]); putParcelable("sdk_out", stdout[0])

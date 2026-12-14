@@ -64,7 +64,7 @@ class DiagnosticsTest {
         )
         val text = DiagnosticsReport.build(input(runs, listOf("Error: request failed Authorization: Bearer sk-abcdef123456 to dev@example.com")))
         listOf("== App ==", "== Device ==", "== Phone access ==", "== Models ==", "== Providers ==", "== Recent runs (newest first) ==",
-            "== Screen timing & app switches ==", "== Engine ==")
+            "== Engine ==", "== Screen timing & app switches ==")
             .fold(-1) { at, header -> text.indexOf(header).also { assertTrue("$header in order", it > at) } }
         assertTrue(text.contains("version: 0.2.6 (16) release"))
         assertTrue(text.contains("engine: 0.2.1-rc.2-ad86b59ac98"))
@@ -108,5 +108,20 @@ class DiagnosticsTest {
         val log = "starting\nok\nError: ECONNREFUSED\n  at foo\nwarning: x\nUnhandled rejection\n"
         assertEquals(listOf("Error: ECONNREFUSED", "Unhandled rejection"), DiagnosticsReport.errorLines(log))
         assertEquals(emptyList<String>(), DiagnosticsReport.errorLines(null))
+    }
+
+    @Test fun copyKeepsExitEvidenceBeforeLongHistoryWithoutTheFatalObject() {
+        val host = ":engine host 2026-12-14 16:22:12 SIGNALED (signal 9) pid=42 importance=100 pss=10kB rss=20kB"
+        val event = "[engine] error at=1797265332061 Root connection died"
+        val log = "dsh: fatal uncaught exception: Error: private prompt\n  at Error.private\nError: private object\n$event"
+        val report = DiagnosticsReport.build(input(errors = DiagnosticsReport.errorLines(log)).copy(
+            lastEngineExit = host, screenTraceLines = List(200) { "app_switch $it" },
+        ))
+        assertTrue(report.contains("last abnormal exit: $host\n"))
+        assertTrue(report.contains("  dsh: fatal uncaught exception\n  $event\n"))
+        assertTrue(report.indexOf(event) < report.indexOf("app_switch 0"))
+        assertFalse(report.contains("private"))
+        val epipe = "dsh: fatal uncaught exception: Error: write EPIPE"
+        assertEquals(listOf(epipe), DiagnosticsReport.errorLines("$epipe\n    at Error.private"))
     }
 }

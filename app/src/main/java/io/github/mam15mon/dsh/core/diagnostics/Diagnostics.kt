@@ -1,5 +1,6 @@
 package io.github.mam15mon.dsh.core.diagnostics
 
+import io.github.mam15mon.dsh.core.engine.EngineDiagnostics
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -129,9 +130,6 @@ object DiagnosticsReport {
             r.message?.takeIf { it.isNotBlank() }?.let { sb.append(" · ").append(oneLine(it, 300)) }
             sb.append('\n')
         }
-        section("Screen timing & app switches")
-        if (input.screenTraceLines.isEmpty()) sb.append("none\n")
-        input.screenTraceLines.forEach { sb.append(oneLine(it, 400)).append('\n') }
         section("Engine")
         line("state", oneLine(input.engineState, 300))
         input.lastEngineExit?.let { line("last abnormal exit", oneLine(it, 300)) }
@@ -139,6 +137,9 @@ object DiagnosticsReport {
             sb.append("recent errors:\n")
             input.engineErrors.takeLast(ENGINE_ERROR_LINES).forEach { sb.append("  ").append(oneLine(it, 240)).append('\n') }
         }
+        section("Screen timing & app switches")
+        if (input.screenTraceLines.isEmpty()) sb.append("none\n")
+        input.screenTraceLines.forEach { sb.append(oneLine(it, 400)).append('\n') }
         return Redactor.redact(sb.toString())
     }
 
@@ -203,8 +204,24 @@ object DiagnosticsReport {
     }
 
     private val ERROR_LINE = Regex("(?i)\\b(error|exception|fatal|unhandled|panic|abort|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)")
+    private val FATAL_LINE = Regex("""(dsh: fatal (?:uncaught exception|load failure)):(.*)""")
 
-    /** The error-looking lines of an engine log tail. */
-    fun errorLines(log: String?): List<String> =
-        log.orEmpty().lineSequence().map { it.trim() }.filter { it.isNotEmpty() && ERROR_LINE.containsMatchIn(it) }.toList().takeLast(ENGINE_ERROR_LINES)
+    /** The fatal handler prints a multi-line inspected object before exiting. Keep only its label
+     * and any subsequent fixed events written by the host. */
+    fun errorLines(log: String?): List<String> {
+        var fatal = false
+        return log.orEmpty().lineSequence().map { it.trim() }.mapNotNull { line ->
+            val match = FATAL_LINE.matchEntire(line)
+            when {
+                line.removePrefix("previous run ").matches(EngineDiagnostics.EXIT_EVENT) -> line
+                fatal || line.startsWith("at ") -> null
+                match != null -> {
+                    fatal = true
+                    if (match.groupValues[2] == " Error: write EPIPE") line else match.groupValues[1]
+                }
+                ERROR_LINE.containsMatchIn(line) -> line
+                else -> null
+            }
+        }.toList().takeLast(ENGINE_ERROR_LINES)
+    }
 }

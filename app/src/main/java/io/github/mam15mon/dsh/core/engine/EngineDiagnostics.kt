@@ -5,7 +5,9 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import kotlinx.serialization.json.*
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,11 +41,37 @@ object EngineDiagnostics {
         return currentLog(context)
     }
 
-    /** Tail of the newest non-empty engine log (current run, else the previous one). */
-    fun logTail(context: Context, chars: Int): String? = runCatching {
-        listOf(currentLog(context), File(logsDir(context), "engine.log.1"))
-            .firstOrNull { it.exists() && it.length() > 0 }?.readText()?.trim()?.takeLast(chars)?.takeIf { it.isNotBlank() }
-    }.getOrNull()
+    internal fun recordNodeExit(log: File, root: Boolean, code: Int) {
+        if (code != 0) record(log, "${if (root) "Root" else "App"} Node returned code=$code")
+    }
+
+    internal fun recordRootDeath(log: File) = record(log, "Root connection died")
+
+    private fun record(log: File, event: String) {
+        runCatching { log.appendText("\n[engine] error at=${System.currentTimeMillis()} $event\n") }
+    }
+
+    internal val EXIT_EVENT = Regex("""\[engine] error at=\d{13} (?:(?:App|Root) Node returned code=-?\d{1,10}|Root connection died)""")
+
+    /** A restart may already have produced stderr. Carry over only fixed exit events in that case. */
+    fun logTail(context: Context, chars: Int): String? = logTail(logsDir(context), chars)
+
+    internal fun logTail(dir: File, chars: Int): String? {
+        fun tail(name: String, limit: Int) = runCatching {
+            RandomAccessFile(File(dir, name), "r").use { f ->
+                val size = f.length()
+                val bytes = ByteArray(minOf(size, limit * 4L).toInt())
+                f.seek(size - bytes.size)
+                f.readFully(bytes)
+                bytes.toString(Charsets.UTF_8).trim().takeLast(limit).ifBlank { null }
+            }
+        }.getOrNull()
+        val current = tail("engine.log", chars) ?: return tail("engine.log.1", chars)
+        if (current.lineSequence().any(EXIT_EVENT::matches)) return current
+        val previous = tail("engine.log.1", 1024)?.lineSequence()?.filter(EXIT_EVENT::matches)
+            ?.joinToString("\n") { "previous run $it" }.orEmpty()
+        return if (previous.isEmpty()) current else "$current\n$previous".takeLast(chars)
+    }
 
     /** Called in `:engine` right before it kills itself after a normal Node exit. */
     fun markCleanExit(context: Context, pid: Int) {
@@ -57,10 +85,46 @@ object EngineDiagnostics {
     data class ExitRecord(val time: Long, val summary: String, val file: File)
 
     /** Newest saved exit records first. */
-    fun exitRecords(context: Context): List<ExitRecord> =
-        logsDir(context).listFiles { f -> f.name.startsWith("exit-") && f.name.endsWith(".txt") }.orEmpty()
-            .sortedByDescending { it.name }
-            .map { f -> ExitRecord(f.name.removePrefix("exit-").removeSuffix(".txt").toLongOrNull() ?: f.lastModified(), f.useLines { it.firstOrNull() } ?: "", f) }
+    fun exitRecords(context: Context): List<ExitRecord> = exitRecords(logsDir(context))
+
+    private val HOST_EXIT = Regex("""\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  (?:[A-Z_]+|CRASH \(Java\)|reason \d+) \((?:signal|status) -?\d+\)""")
+    private val MEMORY = Regex("""pid=\d+ importance=\d+ pss=\d+kB rss=\d+kB""")
+
+    internal fun exitRecords(dir: File): List<ExitRecord> {
+        val files = dir.listFiles { f -> f.name.startsWith("exit-") && f.name.endsWith(".txt") }.orEmpty()
+            .mapNotNull { f -> f.nameWithoutExtension.removePrefix("exit-").toLongOrNull()?.let { it to f } }
+            .sortedByDescending { it.first }
+        return files.mapIndexedNotNull { i, (ts, f) ->
+            runCatching {
+                val host = f.bufferedReader().use { reader ->
+                    val header = reader.readLine()?.substringBefore(" — ")?.takeIf(HOST_EXIT::matches) ?: return@mapIndexedNotNull null
+                    listOfNotNull(":engine host", header, reader.readLine()?.takeIf(MEMORY::matches)).joinToString(" ")
+                }
+                val crash = if (i == 0) jsCrash(dir, ts, files.getOrNull(1)?.first ?: 0L) else null
+                ExitRecord(ts, listOfNotNull(host, crash).joinToString(" · "), f)
+            }.getOrNull()
+        }
+    }
+
+    // process.exit can bypass the JNI return. Match the recorder's event time, never the file's
+    // mtime (the next boot rewrites it). A nearby JS failure does not identify who killed the host.
+    private fun jsCrash(dir: File, exit: Long, previous: Long): String? = runCatching {
+        val android = File(dir.parentFile, "dsh-home/android")
+        val crash = Json.parseToJsonElement(File(android, "last-crash.json").readText()).jsonObject
+        val at = crash.getValue("at").jsonPrimitive.long
+        if (at <= previous || at !in (exit - 5_000)..exit) return null
+        if (crash["handled"]?.jsonPrimitive?.boolean == true) {
+            val boots = Json.parseToJsonElement(File(android, "boot-journal.json").readText()).jsonObject.getValue("boots").jsonArray
+            val nextBoot = boots.map { it.jsonObject.getValue("at").jsonPrimitive.long }.firstOrNull { it > at }
+            if (nextBoot == null || nextBoot <= exit) return null
+        }
+        val origin = crash.getValue("origin").jsonPrimitive.content
+        if (origin != "uncaughtException" && origin != "unhandledRejection") return null
+        val code = crash.getValue("code").jsonPrimitive.int
+        if (code == 0) return null
+        val kind = if (crash["message"]?.jsonPrimitive?.content == "write EPIPE") " write EPIPE" else ""
+        "JS $origin$kind at=$at code=$code"
+    }.getOrNull()
 
     /** Imports exit reasons and persists native crash times across app starts and Doctor checks. */
     @Synchronized fun collectExitInfo(context: Context) {
