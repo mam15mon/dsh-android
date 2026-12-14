@@ -156,12 +156,13 @@ profile pnpm settings, overlay migration. Methods, files and error codes: `docs/
 - `capability/list` at activation (with retries) and on every `capability/changed`; each `ToolDescriptor` becomes a dsh
   tool with its JSON Schema. Changed or removed tools are unregistered first; names that collide with dsh built-ins are
   skipped. The description gets a one-line footer with risk and unlock (`[risk: write (changes the phone); needs the phone unlocked]`); plugin-guard's phone section explains it once.
-- Approval: a `tools/pre-execute` listener returns `ask` for `write | sensitive | dangerous`; dsh then sends
-  `approval/request` to the app. `read` runs directly.
+- Approval: `tools/pre-execute` leaves `read` unchanged and raises `allow` to `ask` for other risks.
+  Plugin-guard and the app resolve the decision (see below).
 - Timeouts (contract §3.1): dsh tool timeout = `timeoutMs + 15 s`, bridge request timeout = `timeoutMs + 10 s`;
   `capability/cancel` on timeout or abort.
 - `capability/invoke.sessionId` is always the root SDK session, so automation whitelists apply to subagents too.
-- `ok:false` → tool error `"[<code>] <message>"`.
+- `ok:false` → `[<code>]` on the first line, then any JSON receipt, then the error message and distinct text
+  blocks on separate lines. Identical text appears only once.
 - Images go to `ctx.attachments` and are returned as image blocks if the model route accepts images, otherwise as a
   short text note.
 - Without `DSH_BRIDGE_FD` it logs once and registers nothing.
@@ -179,8 +180,11 @@ profile pnpm settings, overlay migration. Methods, files and error codes: `docs/
   are not resolved.
 - **Approvals**: `askTools` (`bash`, `write`, `edit`) ask, except read-only shell commands (`ls`, `cat`, `grep`,
   `getprop`, `dumpsys`, `settings get`, `pm list`, … without output redirects) and `write`/`edit` inside
-  `HOME`/`TMPDIR` unless the mode is read-only or unknown. A `sensitive` device tool asks once per conversation. The
-  conversation's mode arrives via `android/session/permission` (patch 10 listener). Unattended (`auto_…`) sessions get a
+  `HOME`/`TMPDIR` in `workspace-write` or `danger-full-access`. In attended sessions, `sensitive` device reads
+  need no tool approval, even in `read-only`. For calls requiring approval, `read-only` refuses, `workspace-write`
+  normally shows a card (no session grants for `dangerous` tools), and `danger-full-access` auto-allows even
+  `file_delete` (exceptions in ENGINE-CONTRACT §2). The mode arrives via `android/session/permission` (patch 10).
+  Unattended (`auto_…`) sessions use the rule's tool allowlist and get a
   runtime note and automatic "nobody is available" answers to `user-question/ask`.
 - **Budgets**: limits from `budget/update`. Usage is metered from `assistant/message` / `assistant/attempt` usage,
   attributed to the root session, stored in `$DSH_HOME/android/budget.json` (local-day rollover). Token limits count

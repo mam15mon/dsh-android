@@ -435,7 +435,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
             }
         },
         object : Tool("file_delete", ToolGroup.Files, Risk.dangerous, false,
-            "Permanently delete files/folders. The user sees the exact list before approving, so pass every path explicitly.$PRIVATE_NOTE", {
+            "Permanently delete files/folders. Pass every path explicitly.$PRIVATE_NOTE", {
                 strings("paths", "Exact paths to delete", required = true)
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext) = io {
