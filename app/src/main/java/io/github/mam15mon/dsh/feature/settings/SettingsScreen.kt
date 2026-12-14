@@ -548,7 +548,7 @@ private fun AboutSection(vm: SettingsViewModel) {
             EngineState.Ready -> stringResource(R.string.engine_ready); EngineState.Starting -> stringResource(R.string.starting_engine)
             EngineState.Stopped -> stringResource(R.string.engine_idle); is EngineState.Failed -> e.message.take(300)
         }, leading = { StateDot(when (engine) { EngineState.Ready -> DotKind.Done; is EngineState.Failed -> DotKind.Error; else -> DotKind.Idle }) },
-            trailing = { DButton(stringResource(R.string.restart_engine), { vm.restartEngine(); vm.runDoctor() }, variant = BtnVariant.Outline, size = BtnSize.Sm) })
+            trailing = { DButton(stringResource(R.string.restart_engine), { vm.restartEngine() }, variant = BtnVariant.Outline, size = BtnSize.Sm) })
         // A plugin that keeps the engine from starting: start once with every third-party plugin paused (PLUGINS-DESIGN §7.6).
         val ext: io.github.mam15mon.dsh.feature.extensions.ExtensionsViewModel = hiltViewModel()
         SettingsRow(stringResource(R.string.ext_safe_mode_start), stringResource(R.string.ext_safe_mode_start_desc),

@@ -29,7 +29,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -529,14 +531,6 @@ class EngineManager @Inject constructor(
         }
     }
 
-    /** One explicit trial after a stop. Only a stable generation closes the breaker. */
-    private fun retryAfterCrashLoop() {
-        scope.launch {
-            runCatching { control(); scheduleIdleShutdown() }
-                .onFailure { Log.w(TAG, "engine restart trial failed", it) }
-        }
-    }
-
     /** The 引擎常驻 switch: on starts the engine now; off lets it stop after the usual idle time. */
     suspend fun setKeepAlive(on: Boolean) {
         settings.setEngineKeepAlive(on)
@@ -546,18 +540,29 @@ class EngineManager @Inject constructor(
     @Synchronized override fun cancelIdleShutdown() { idleJob?.cancel() }
 
     /** Hard stop: the SDK has no cancel method, so stopping a turn means stopping the process. */
-    override suspend fun stop() = stop(restart = false)
+    override suspend fun stop() = stopAndThen { keepAlive() }
 
-    suspend fun stop(restart: Boolean) {
+    /** One awaited trial, even with keep-alive off or the breaker open. */
+    internal suspend fun restartFromDoctor() = stopAndThen {
+        currentCoroutineContext().ensureActive() // shutdownLocked finishes even if the caller was cancelled.
+        cancelIdleShutdown()
+        controlLocked()
+        scheduleIdleShutdown()
+    }
+
+    private suspend fun stopAndThen(afterStop: suspend () -> Unit) {
         startingJob?.cancel(EngineCallCancelled("engine stopped by user"))
-        requestEngineStop()
         try {
-            mutex.withLock { shutdownLocked(immediate = true) }
-            if (restart && restarts.open) retryAfterCrashLoop() else keepAlive()
+            requestEngineStop()
+            mutex.withLock {
+                shutdownLocked(immediate = true)
+                afterStop()
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: EngineStartException) { /* startLocked already published the failure with its log. */ }
         catch (e: Exception) {
-            Log.e(TAG, "engine stop failed", e)
-            _state.value = EngineState.Failed(e.message ?: "Engine stop failed")
+            Log.e(TAG, "engine stop or restart failed", e)
+            _state.value = EngineState.Failed(e.message ?: e.javaClass.simpleName)
         }
     }
 

@@ -735,30 +735,27 @@ class SessionStore @Inject constructor(
     @Volatile private var stopping = false
 
     /** Stops every run (the SDK has no per-session cancel, so this stops the engine process). */
-    suspend fun stop() = stopEngine()
+    suspend fun stop() = stopRuntime(null)
 
     /** Stop in [sessionId]'s conversation: every run of its runtime (this phone's engine, or its computer's dsh, #51). */
-    suspend fun stop(sessionId: String) {
-        val hostId = flowOf(sessionId).value.hostId
-        if (hostId == null) stopEngine() else stopRuntime(remotes.engine(hostId))
-    }
+    suspend fun stop(sessionId: String) = stopRuntime(flowOf(sessionId).value.hostId)
 
     /**
-     * Restarts the engine (Doctor, an API key change). Same as [stop] for the runs it kills: they
-     * end as stopped, with their cards and queues cleared; an open breaker gets one immediate trial.
+     * Updates and configuration changes stop the engine; normal keep-alive rules still apply.
      * Every caller that kills the engine must come through here (or [stop]), never
      * EngineManager.stop() directly: a deliberate exit sends no `session.status` for the aborted turns.
      */
-    suspend fun restartEngine() = stopRuntime(engine, restart = true)
+    suspend fun restartEngine() = stop()
 
-    private suspend fun stopEngine() = stopRuntime(engine)
+    /** Only the explicit About button asks for a fresh engine immediately. */
+    suspend fun restartEngineFromDoctor() = stopRuntime(null, engine::restartFromDoctor)
 
-    private suspend fun stopRuntime(target: SdkEngine, restart: Boolean = false) {
-        val running = states.values.map { it.value }.filter { it.running && it.hostId == target.hostId }.map { it.sessionId }.toSet()
+    private suspend fun stopRuntime(hostId: String?, stop: suspend () -> Unit = engineOf(hostId)::stop) {
+        val running = states.values.map { it.value }.filter { it.running && it.hostId == hostId }.map { it.sessionId }.toSet()
         if (stopping) return
         stopping = true
         try {
-            cancelPending(target.hostId)
+            cancelPending(hostId)
             running.forEach { id ->
                 dao.setRunning(id, false)
                 if (ruleIdOfSession(id) != null) runCatching { rules.updateRunOutcome(id, "stopped") }
@@ -766,7 +763,7 @@ class SessionStore @Inject constructor(
                 appendLocal(id, "app/stopped", JsonObject(emptyMap()))
                 changeWatch(id) { it.idle().copy(watch = RunWatch()) }
             }
-            if (restart) engine.stop(restart = true) else target.stop()
+            stop()
         } finally { stopping = false }
     }
 
