@@ -1,20 +1,20 @@
 {
   "format": 1,
   "packageName": "com.dsh.android",
-  "versionCode": 111,
-  "versionName": "0.5.11",
+  "versionCode": 112,
+  "versionName": "0.5.12",
   "minSdk": 29,
   "apk": {
-    "name": "DSH-Android-0.5.11-arm64.apk",
-    "size": 113772723,
-    "sha256": "e250dd40c1a88df6a63288fda7485e07d6fa0a3562ef1fc4173100d98a6e2f70",
+    "name": "DSH-Android-0.5.12-arm64.apk",
+    "size": 113849358,
+    "sha256": "14ba62840a6a7539577965b1a538989a1a613a74a17b56ceeb3c7d8f2b0f487b",
     "urls": [
-      "https://github.com/mam15mon/dsh-android/releases/download/v0.5.11/DSH-Android-0.5.11-arm64.apk"
+      "https://github.com/mam15mon/dsh-android/releases/download/v0.5.12/DSH-Android-0.5.12-arm64.apk"
     ]
   },
   "signerSha256": "e7a67228499d59a78ca498625ca08d25d3eb8684425c85d65d15603f27a4c76e",
   "notes": {
-    "zh": "- 自动化任务支持左滑删除和读屏操作。\n- 精简提示词和工具加载，降低 Token 消耗。\n- 优化读屏、OCR 和批量操作，提高执行效率与可靠性。\n- 优化浏览器滚动，文件和通知支持分页读取。"
+    "zh": "- 修复部分设备发送首条消息时引擎崩溃的问题。\n- 修复引擎连续异常退出后反复自动重试的问题，支持在「关于」页手动重启并刷新自检结果。\n- 完善引擎异常退出的诊断信息，方便排查问题。"
   },
-  "publishedAt": "2026-12-14T06:52:47Z"
+  "publishedAt": "2026-12-14T17:10:47Z"
 }
