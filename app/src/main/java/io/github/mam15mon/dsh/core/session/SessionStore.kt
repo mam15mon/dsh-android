@@ -480,7 +480,7 @@ class SessionStore @Inject constructor(
         } else if (flow.value.blocked) return
         val live = flow.value
         val started = if (live.running) live.runStartedAt ?: now else now
-        attempts.merge(sessionId, 1, Int::plus)
+        val attempt = attempts.merge(sessionId, 1, Int::plus)!!
         val appPrompt = text.startsWith(APP_PROMPT_PREFIX)
         // Steering a running turn (also a queued message sent now) stays part of the same task.
         if (!appPrompt && (!live.running || live.waitingForNetwork)) autoContinued.remove(sessionId)
@@ -516,17 +516,30 @@ class SessionStore @Inject constructor(
         mutate(sessionId) { it.copy(running = true, exists = true, runStartedAt = started,
             startingEngine = it.startingEngine || !live.running, waitingForNetwork = false, model = it.model ?: ownModel, workspace = it.workspace ?: ownWorkspace) }
         val target = engineOf(live.hostId)
-        target.cancelIdleShutdown()
-        // A ready trial is still off limits to automation until it has proved stable.
-        if (live.hostId == null && unattended && engine.restarts.open) {
-            fail(sessionId, "engine", context.getString(R.string.err_engine_crash_loop), null, retryText)
-            return
+        // A rejected prompt never uses the engine and must leave the trial's idle timer alone.
+        val rejected = live.hostId == null && unattended && engine.restarts.open
+        suspend fun fail(kind: String, message: String, code: String? = null, runOutcome: String? = null) {
+            if (attempts[sessionId] != attempt || isStopping(sessionId, attempt)) return
+            if (flow.value.blocked) { finishHeld(sessionId); return }
+            dao.setRunning(sessionId, false)
+            if (ruleIdOfSession(sessionId) != null) {
+                runCatching { rules.updateRunOutcome(sessionId, runOutcome ?: "failed: ${message.take(200)}") }
+            }
+            appendLocal(sessionId, "app/error", buildJsonObject {
+                put("kind", kind); put("message", message)
+                code?.let { put("code", it) }
+                retryText?.let { put("retryText", it) }
+            })
+            mutate(sessionId) { it.idle() }
+            if (!rejected && !hasRunning(live.hostId)) target.scheduleIdleShutdown()
         }
+        if (rejected) return fail("engine", context.getString(R.string.err_engine_crash_loop))
+        target.cancelIdleShutdown()
         // Checked before the engine sees the prompt (#92): dsh would move an unreachable working directory back
         // to home for good, and the user's choice would be lost with a missing permission or SD card (non-Root).
         if (live.hostId == null && !io.github.mam15mon.dsh.nativeextra.NativeRoot.enabled(context)) workingDirectoryProblem(sessionId)?.let { (path, why) ->
             val message = context.getString(if (why == Workspace.Unavailable.NeedsAllFilesAccess) R.string.workdir_err_access else R.string.workdir_err_missing, path)
-            fail(sessionId, WORKDIR_ERROR, message, why.name, retryText)
+            fail(WORKDIR_ERROR, message, why.name)
             return
         }
         try {
@@ -574,29 +587,29 @@ class SessionStore @Inject constructor(
                 sdk.request("session/prompt", request)
             }
         } catch (e: RemoteException) {
-            fail(sessionId, RemoteErrors.KIND, RemoteErrors.message(context, e), e.kind.name, retryText)
+            fail(RemoteErrors.KIND, RemoteErrors.message(context, e), e.kind.name)
         } catch (e: NoCredentialsException) {
-            fail(sessionId, "no_credentials", e.message ?: "", null, retryText)
+            fail("no_credentials", e.message ?: "")
         } catch (e: SessionModelRefused) {
-            fail(sessionId, "engine", context.getString(R.string.err_session_model, e.label, e.message ?: ""), null, retryText)
+            fail("engine", context.getString(R.string.err_session_model, e.label, e.message ?: ""))
         } catch (e: EngineBackgroundStartException) {
             // Android 12+ refused the engine's foreground service from the background (e.g. battery
             // optimization re-enabled): degrade to a notification that runs the task when tapped.
             val rule = ruleId ?: ruleIdOfSession(sessionId)
-            fail(sessionId, "engine", context.getString(R.string.err_bg_start), null, retryText, runOutcome = "deferred")
+            fail("engine", context.getString(R.string.err_bg_start), runOutcome = "deferred")
             val label = rule?.let { rules.get(it) }?.let { runCatching { RpcJson.decodeFromString(RuleSpec.serializer(), it.specJson).name }.getOrNull() }
                 ?: dao.get(sessionId)?.title ?: text.take(40)
             DeferredRuns.post(context, sessionId, text, rule, label)
         } catch (e: EngineStartException) {
-            fail(sessionId, "engine", e.message ?: "", e.log, retryText)
+            fail("engine", e.message ?: "", e.log)
         } catch (e: JsonRpcException) {
             // A computer's dsh refused the request or its link closed meanwhile: not the phone's engine.
-            if (target is RemoteEngine) fail(sessionId, RemoteErrors.KIND, e.message ?: "", e.code.toString(), retryText)
-            else fail(sessionId, "engine", e.message ?: "", e.code.toString(), retryText)
+            if (target is RemoteEngine) fail(RemoteErrors.KIND, e.message ?: "", e.code.toString())
+            else fail("engine", e.message ?: "", e.code.toString())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail(sessionId, "engine", e.message ?: e.javaClass.simpleName, null, retryText)
+            fail("engine", e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -700,23 +713,6 @@ class SessionStore @Inject constructor(
         prompt(sessionId, CONTINUE_TASK)
     }
 
-    private suspend fun fail(sessionId: String, kind: String, message: String, code: String?, retryText: String?, runOutcome: String? = null) {
-        if (isStopping(sessionId)) return
-        if (flowOf(sessionId).value.blocked) { finishHeld(sessionId); return }
-        dao.setRunning(sessionId, false)
-        if (ruleIdOfSession(sessionId) != null) {
-            runCatching { rules.updateRunOutcome(sessionId, runOutcome ?: "failed: ${message.take(200)}") }
-        }
-        appendLocal(sessionId, "app/error", buildJsonObject {
-            put("kind", kind); put("message", message)
-            code?.let { put("code", it) }
-            retryText?.let { put("retryText", it) }
-        })
-        mutate(sessionId) { it.idle() }
-        val hostId = flowOf(sessionId).value.hostId
-        if (!hasRunning(hostId)) engineOf(hostId).scheduleIdleShutdown()
-    }
-
     private suspend fun appendLocal(sessionId: String, type: String, data: JsonObject) {
         flowOf(sessionId)
         if (type == "app/error") {
@@ -731,9 +727,9 @@ class SessionStore @Inject constructor(
     }
 
     /** Only the old generation and its interrupted runs are being stopped. */
-    private class Stop(val generation: Int, val runs: Set<String>)
+    private class Stop(val generation: Int, val runs: Map<String, Int>)
     private val stopping = ConcurrentHashMap<SdkEngine, Stop>()
-    private fun isStopping(id: String) = stopping.values.any { id in it.runs }
+    private fun isStopping(id: String, attempt: Int = attempts[id] ?: 0) = stopping.values.any { it.runs[id] == attempt }
 
     /** Stops every run (the SDK has no per-session cancel, so this stops the engine process). */
     suspend fun stop() = stopRuntime(engine)
@@ -755,7 +751,7 @@ class SessionStore @Inject constructor(
         .filter { it.running && it.hostId == hostId }.map { it.sessionId }.toSet()
 
     private suspend fun stopRuntime(target: SdkEngine, running: Set<String> = runningIds(target.hostId), restart: Boolean = false) {
-        val stop = Stop(target.generation, running)
+        val stop = Stop(target.generation, running.associateWith { attempts[it] ?: 0 })
         if (stopping.putIfAbsent(target, stop) != null) return
         fun stopped() { stopping.remove(target, stop) }
         try {

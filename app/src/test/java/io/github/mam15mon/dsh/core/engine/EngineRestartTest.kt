@@ -8,8 +8,10 @@ import androidx.test.core.app.ApplicationProvider
 import dagger.hilt.android.internal.modules.ApplicationContextModule
 import io.github.mam15mon.dsh.DaggerDshApp_HiltComponents_SingletonC
 import io.github.mam15mon.dsh.R
+import io.github.mam15mon.dsh.core.capability.tools.FileToolsTest
 import io.github.mam15mon.dsh.core.data.SecretStore
 import io.github.mam15mon.dsh.core.data.Settings
+import io.github.mam15mon.dsh.core.platform.AppVisibility
 import io.github.mam15mon.dsh.core.remote.RemoteEngine
 import io.github.mam15mon.dsh.core.remote.RemoteHostStore
 import io.github.mam15mon.dsh.core.session.TurnError
@@ -17,6 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -202,6 +205,7 @@ class EngineRestartTest {
             assertFalse(sessions.state(id).value.running)
             assertEquals(false, sessions.observeSession(id).first()?.running)
             assertEquals("app/error", sessions.state(id).value.events.last().type)
+            assertNull(ReflectionHelpers.getField<Job?>(engine, "idleJob"))
 
             val remote = RemoteEngine("host", app, RemoteHostStore(app, SecretStore(app)), { sessions }, this) {}
             sessions.setHost("remote", remote.hostId)
@@ -232,12 +236,80 @@ class EngineRestartTest {
         assertEquals("app/error", sessions.state("timeout").value.events.last().type)
     }
 
-    @Test fun initializeDeadlineRetiresThePeerWithoutAnotherStart() = runBlocking {
-        val output = ByteArrayOutputStream()
+    private suspend fun CoroutineScope.peerAwaitingInitialize(output: ByteArrayOutputStream): JsonRpcPeer {
         val peer = readyPeer(output)
         val fingerprint = ReflectionHelpers.callInstanceMethod<String>(engine, "profileFingerprint",
             ClassParameter.from(Settings::class.java, deps.settings().current()), ClassParameter.from(Boolean::class.javaPrimitiveType, false))
         ReflectionHelpers.setField(engine, "activeFingerprint", fingerprint)
+        return peer
+    }
+
+    @Test fun rejectedRuleLeavesBackgroundTrialToItsInitializeDeadline() = runBlocking {
+        assertFalse(AppVisibility.isForeground)
+        repeat(3) { engine.restarts.recordFailure() }
+        val output = ByteArrayOutputStream()
+        val peer = peerAwaitingInitialize(output)
+        val clock = shadowOf(Looper.getMainLooper())
+        val trial = launch(Dispatchers.Main.immediate) {
+            try { engine.sdk() } catch (_: EngineStartException) { }
+        }
+        try {
+            withTimeout(5_000) {
+                while (output.size() == 0) { clock.idle(); delay(1) }
+                assertTrue(output.toString().contains("initialize"))
+                sessions.prompt("auto_3_rule", "rule", ruleId = 3L)
+                assertFalse(sessions.hasRunning())
+                assertNull(ReflectionHelpers.getField<Job?>(engine, "idleJob"))
+                clock.idleFor(Duration.ofSeconds(30))
+                assertTrue(trial.isActive)
+                assertTrue(app.events.isEmpty())
+                clock.idleFor(Duration.ofSeconds(60))
+                while (!trial.isCompleted) { clock.idle(); delay(1) }
+            }
+            assertFalse(trial.isCancelled)
+            assertTrue((engine.state.value as EngineState.Failed).message.contains("initialize timed out"))
+        } finally { trial.cancel(); clock.idle(); peer.cancelRequests(EngineCallCancelled("test finished")) }
+    }
+
+    @Test fun stoppedAttemptKeepsOnlyItsStopRecordWhenInitializeFails() = checkStoppedAttempt(resend = false)
+
+    @Config(shadows = [FileToolsTest.Storage::class])
+    @Test fun newSendInStoppedSessionReportsItsOwnFailureWhileShutdownWaits() = checkStoppedAttempt(resend = true)
+
+    private fun checkStoppedAttempt(resend: Boolean) = runBlocking {
+        val id = "same_session"
+        val output = ByteArrayOutputStream()
+        val peer = peerAwaitingInitialize(output)
+        val clock = shadowOf(Looper.getMainLooper())
+        val old = launch(Dispatchers.Main.immediate) { sessions.send(id, "old") }
+        try {
+            withTimeout(5_000) {
+                while (output.size() == 0) { clock.idle(); delay(1) }
+                // The old initialize still holds the engine lock while stop clears the session.
+                val stop = launch { sessions.stop() }
+                sessions.state(id).first { !it.running }
+                assertTrue(stop.isActive)
+                if (resend) {
+                    sessions.setWorkingDirectory(id, app.filesDir.resolve("missing").path).getOrThrow()
+                    sessions.send(id, "new")
+                    assertFalse(sessions.state(id).value.running)
+                    assertEquals(false, sessions.observeSession(id).first()?.running)
+                }
+                clock.idleFor(Duration.ofSeconds(90))
+                while (!old.isCompleted) { clock.idle(); delay(1) }
+                stop.join()
+            }
+            val events = sessions.state(id).value.events
+            if (!resend) return@runBlocking assertEquals(listOf("app/stopped"), events.map { it.type })
+            assertEquals(listOf("app/stopped", "app/error"), events.map { it.type })
+            assertEquals("workdir", events.last().data["kind"]?.jsonPrimitive?.content)
+            assertEquals("new", events.last().data["retryText"]?.jsonPrimitive?.content)
+        } finally { old.cancel(); clock.idle(); peer.cancelRequests(EngineCallCancelled("test finished")) }
+    }
+
+    @Test fun initializeDeadlineRetiresThePeerWithoutAnotherStart() = runBlocking {
+        val output = ByteArrayOutputStream()
+        val peer = peerAwaitingInitialize(output)
         val clock = shadowOf(Looper.getMainLooper())
         val prompt = launch(Dispatchers.Main.immediate) { sessions.send("init", "test") }
         try {
