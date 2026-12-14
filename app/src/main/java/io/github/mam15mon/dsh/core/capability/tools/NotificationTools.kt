@@ -75,16 +75,23 @@ class NotificationTools @Inject constructor(
     override val tools = listOf(
         object : Tool("notification_list", ToolGroup.Notifications, Risk.sensitive, false,
             "List current notifications (apps the user blocked in settings are skipped), with their latest messages, action buttons (\"(reply)\" = can reply) and key.", {
-                string("package", "Only this app"); int("limit", "Default 30")
+                string("package", "Only this app")
+                int("offset", "0-based")
+                int("limit", "Default 10")
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult {
                 val blocked = blocked()
                 val pkg = args.optStr("package")
                 if (pkg != null && pkg in blocked) return ToolResult.text("The user blocked reading $pkg notifications (DSH settings → Notifications); ask them to unblock it if needed.")
+                val offset = (args.int("offset") ?: 0).coerceAtLeast(0)
+                val limit = (args.int("limit") ?: 10).coerceIn(1, 100)
                 val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.US)
                 val list = listener().activeNotifications.filter { it.packageName !in blocked && (pkg == null || it.packageName == pkg) }
-                    .sortedByDescending { it.postTime }.take((args.int("limit") ?: 30).coerceIn(1, 100))
-                return ToolResult.text(list.joinToString("\n") { "${fmt.format(Date(it.postTime))} ${describe(it)}  key=${it.key}" }.ifEmpty { "No notifications." })
+                    .sortedWith(compareByDescending<StatusBarNotification> { it.postTime }.thenBy { it.key })
+                val page = list.asSequence().drop(offset).take(limit).toList()
+                if (page.isEmpty()) return ToolResult.text("No notifications.")
+                return ToolResult.text(page.joinToString("\n") { "${fmt.format(Date(it.postTime))} ${describe(it)}  key=${it.key}" } +
+                    pageHint(offset, page.size, list.size))
             }
         },
         object : Tool("notification_dismiss", ToolGroup.Notifications, Risk.write, false, "Dismiss notifications by key (or all dismissable ones).", {

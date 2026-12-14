@@ -41,18 +41,17 @@ internal class ShellFiles(
         }
     }
 
-    /** Folders first, then by name (recursive: walk order), at most [limit] rows, then "#total N" (or "#more" when a walk stopped early). */
+    private fun page(request: String): Pair<File, Int> {
+        val offset = request.substringBefore('\u0000', "0").toInt()
+        return file(request.substringAfter('\u0000')) to offset
+    }
+
+    /** Folders first, then by name (recursive: walk order). Only the requested page crosses Binder. */
     fun list(path: String, recursive: Boolean, limit: Int): String = op {
-        val dir = file(path)
+        val (dir, offset) = page(path)
         if (!dir.isDirectory) throw IllegalArgumentException("Not a directory: ${dir.path}")
-        val lim = limit.coerceIn(1, MAX_ROWS)
-        if (recursive) {
-            val all = dir.walkTopDown().drop(1).take(lim + 1).toList()
-            all.take(lim).joinToString("") { row(it) + "\n" } + if (all.size > lim) "#more" else "#total ${all.size}"
-        } else {
-            val all = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
-            all.take(lim).joinToString("") { row(it) + "\n" } + "#total ${all.size}"
-        }
+        val (entries, total) = listPage(dir, recursive, offset, limit.coerceIn(1, MAX_ROWS))
+        entries.joinToString("") { row(it) + "\n" } + if (total == null) "#more" else "#total $total"
     }
 
     fun mkdirs(path: String): String = op {
@@ -106,7 +105,7 @@ internal class ShellFiles(
      * at most [limit] rows, then "#total N", and "#note …" when the walk stopped early.
      */
     fun search(dir: String, nameGlob: String?, content: String?, regex: Boolean, limit: Int, sort: String?, timeoutMs: Long = 60_000): String = op {
-        val root = file(dir)
+        val (root, offset) = page(dir)
         if (!root.isDirectory) throw IllegalArgumentException("Not a directory: ${root.path}")
         val name = nameGlob?.takeIf { it.isNotEmpty() }?.let { globRegex(it) }
         val byPath = nameGlob?.contains('/') == true
@@ -122,12 +121,8 @@ internal class ShellFiles(
             hits += f
             if (hits.size >= MAX_HITS) { note = "stopped at $MAX_HITS matches"; break }
         }
-        val sorted = when (sort) {
-            "largest" -> hits.sortedByDescending { it.length() }
-            "name" -> hits.sortedBy { it.name.lowercase() }
-            else -> hits.sortedByDescending { it.lastModified() }
-        }
-        sorted.take(limit.coerceIn(1, 1000)).joinToString("") { row(it) + "\n" } + "#total ${hits.size}" + (note?.let { "\n#note $it" } ?: "")
+        searchPage(hits, sort, offset, limit.coerceIn(1, 1000)).joinToString("") { row(it) + "\n" } +
+            "#total ${hits.size}" + (note?.let { "\n#note $it" } ?: "")
     }
 
     private fun contains(f: File, re: Regex): Boolean {
@@ -147,6 +142,32 @@ internal class ShellFiles(
         const val MAX_ROWS = 2000
         const val MAX_HITS = 20_000
         const val MAX_SEARCH_BYTES = 32L shl 20
+
+        /** Keep the AIDL signature and plain first-page paths. NUL cannot occur in a file name. */
+        fun pagePath(path: String, offset: Int) = if (offset == 0) path else "$offset\u0000$path"
+
+        /** A null total means the recursive walk stopped after seeing one extra entry. */
+        fun listPage(dir: File, recursive: Boolean, offset: Int, limit: Int): Pair<List<File>, Int?> {
+            if (recursive) {
+                val walk = dir.walkTopDown().drop(1).iterator()
+                var skipped = 0
+                while (skipped < offset && walk.hasNext()) { walk.next(); skipped++ }
+                val entries = walk.asSequence().take(limit).toList()
+                return entries to if (walk.hasNext()) null else skipped + entries.size
+            }
+            val all = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }, { it.name })) ?: emptyList()
+            return all.asSequence().drop(offset).take(limit).toList() to all.size
+        }
+
+        fun searchPage(hits: List<File>, sort: String?, offset: Int, limit: Int): List<File> {
+            val order = when (sort) {
+                "largest" -> compareByDescending<File> { it.length() }
+                "name" -> compareBy<File> { it.name.lowercase() }
+                else -> compareByDescending<File> { it.lastModified() }
+            }
+            // rg can return tied matches in a different order on each invocation.
+            return hits.sortedWith(order.thenBy { it.path }).asSequence().drop(offset).take(limit).toList()
+        }
 
         fun row(f: File) = if (f.isDirectory) "d\t0\t${f.lastModified()}\t${f.path}" else "f\t${f.length()}\t${f.lastModified()}\t${f.path}"
 

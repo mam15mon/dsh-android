@@ -40,6 +40,13 @@ import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** A null total means a stream has at least one more result. */
+internal fun pageHint(offset: Int, shown: Int, total: Int?): String {
+    val next = offset.toLong() + shown
+    if (total != null && next >= total) return ""
+    return "\n… (next offset=$next" + (if (total == null) "" else ", ${total - next} remaining") + ")"
+}
+
 /**
  * Shared-storage file operations ("All files access"). Paths may be absolute or relative to /sdcard.
  * Android/data and Android/obb (closed to apps on Android 11+) go through the Shizuku shell user
@@ -109,10 +116,10 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
     }
 
     /** Shell rows plus the trailer lines ("#total N", "#more", "#note …"). */
-    private class Rows(val rows: List<ShellFiles.Row>, val total: Int?, val note: String?)
+    private class Rows(val rows: List<String>, val total: Int?, val note: String?)
     private fun rows(raw: String): Rows {
         val lines = raw.lines()
-        return Rows(lines.mapNotNull { ShellFiles.parseRow(it) },
+        return Rows(lines.mapNotNull { ShellFiles.parseRow(it)?.describe() },
             lines.firstOrNull { it.startsWith("#total ") }?.removePrefix("#total ")?.trim()?.toIntOrNull(),
             lines.firstOrNull { it.startsWith("#note ") }?.removePrefix("#note "))
     }
@@ -139,18 +146,19 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 string("content", "Text the file must contain (literal, case-insensitive; text files only)")
                 bool("regex", "Treat content as a regular expression")
                 string("dir", "Directory to search, default /sdcard")
-                int("limit", "Max results, default 100")
+                int("offset", "0-based")
+                int("limit", "Max results, default 30")
                 string("sort", "Order of results", enum = listOf("recent", "largest", "name"))
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext): ToolResult = io {
                 val dir = resolve(args.optStr("dir") ?: root.path)
-                val limit = (args.int("limit") ?: 100).coerceIn(1, 1000)
+                val offset = (args.int("offset") ?: 0).coerceAtLeast(0)
+                val limit = (args.int("limit") ?: 30).coerceIn(1, 1000)
+                val sort = args.optStr("sort")
                 if (viaShell(dir)) {
-                    val r = rows(shell().fsSearch(dir.path, args.optStr("name"), args.str("content")?.takeIf { it.isNotEmpty() }, args.bool("regex") == true, limit, args.optStr("sort")))
-                    val total = r.total ?: r.rows.size
-                    return@io ToolResult.text((if (r.rows.isEmpty()) "No files found." else
-                        "$total match(es)${if (total > r.rows.size) ", showing ${r.rows.size}" else ""} (via ${shizuku.label}):\n" + r.rows.joinToString("\n") { it.describe() }) +
-                        (r.note?.let { "\n(note: $it)" } ?: ""))
+                    val raw = shell().fsSearch(ShellFiles.pagePath(dir.path, offset), args.optStr("name"),
+                        args.str("content")?.takeIf { it.isNotEmpty() }, args.bool("regex") == true, limit, sort)
+                    return@io results(rows(raw), offset, " (via ${shizuku.label})")
                 }
                 val rg = File(context.filesDir, "bin/rg").path
                 val filters = mutableListOf("--hidden", "--no-messages", "-g", "!Android/data/**", "-g", "!Android/obb/**")
@@ -161,15 +169,14 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                     else listOf(rg, "--files") + filters + listOf("--", dir.path)
                 val (files, problem) = run(cmd)
                 if (problem != null && files.isEmpty()) return@io ToolResult.error("failed", problem)
-                val sorted = when (args.optStr("sort")) {
-                    "largest" -> files.sortedByDescending { it.length() }
-                    "name" -> files.sortedBy { it.name.lowercase() }
-                    else -> files.sortedByDescending { it.lastModified() }
-                }
-                val shown = sorted.take(limit)
-                ToolResult.text((if (shown.isEmpty()) "No files found." else
-                    "${files.size} match(es)${if (files.size > limit) ", showing $limit" else ""}:\n" + shown.joinToString("\n") { it.describe() }) +
-                    (problem?.let { "\n(note: $it)" } ?: ""))
+                val shown = ShellFiles.searchPage(files, sort, offset, limit)
+                results(Rows(shown.map { it.describe() }, files.size, problem), offset, "")
+            }
+
+            private fun results(page: Rows, offset: Int, via: String): ToolResult {
+                val text = if (page.rows.isEmpty()) "No files found." else
+                    "${page.total} match(es)$via:\n" + page.rows.joinToString("\n") + pageHint(offset, page.rows.size, page.total)
+                return ToolResult.text(text + (page.note?.let { "\n(note: $it)" } ?: ""))
             }
 
             /** Runs rg with a deadline; output is read on its own thread so a hung rg cannot block forever. */
@@ -177,13 +184,14 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 val p = ProcessBuilder(cmd).start()
                 val out = java.util.Collections.synchronizedList(ArrayList<String>())
                 val err = StringBuilder()
-                val reader = kotlin.concurrent.thread(isDaemon = true) { runCatching { p.inputStream.bufferedReader().forEachLine { if (out.size < 20_000) out += it } } }
+                val reader = kotlin.concurrent.thread(isDaemon = true) { runCatching { p.inputStream.bufferedReader().forEachLine { if (out.size < ShellFiles.MAX_HITS) out += it } } }
                 val errReader = kotlin.concurrent.thread(isDaemon = true) { runCatching { err.append(p.errorStream.bufferedReader().readText().take(2000)) } }
                 val done = try { runInterruptible { p.waitFor(60, TimeUnit.SECONDS) } } finally { if (p.isAlive) p.destroyForcibly() }
                 reader.join(2_000); errReader.join(500)
                 val files = out.filter { it.isNotBlank() }.map { File(it) }
                 val problem = when {
                     !done -> "search stopped after 60s; results are partial — narrow 'dir' or 'name'"
+                    files.size == ShellFiles.MAX_HITS -> "stopped at ${ShellFiles.MAX_HITS} matches"
                     p.exitValue() == 2 && files.isEmpty() -> "search failed: ${err.toString().trim().ifEmpty { "invalid pattern" }}"
                     else -> null
                 }
@@ -193,35 +201,22 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
         object : Tool("file_list", ToolGroup.Files, Risk.read, false, "List a directory (size, modified time).$PRIVATE_NOTE", {
             string("path", "Directory, default /sdcard")
             bool("recursive", "Include subdirectories")
-            int("limit", "Max entries, default 300")
+            int("offset", "0-based")
+            int("limit", "Max entries, default 50")
         }) {
             override suspend fun invoke(args: JsonObject, call: CallContext) = io {
                 val dir = resolve(args.optStr("path") ?: root.path)
-                val limit = (args.int("limit") ?: 300).coerceIn(1, 2000)
-                if (viaShell(dir)) {
-                    val raw = shell().fsList(dir.path, args.bool("recursive") == true, limit)
-                    val r = rows(raw)
-                    val more = when {
-                        raw.endsWith("#more") -> "\n…(more entries not shown; use file_search or a narrower folder)"
-                        (r.total ?: 0) > r.rows.size -> "\n…(${r.total!! - r.rows.size} more not shown; raise limit or use file_search)"
-                        else -> ""
-                    }
-                    return@io ToolResult.text(if (r.rows.isEmpty()) "(empty)" else r.rows.joinToString("\n") { it.describe() } + more)
-                }
-                if (!dir.isDirectory) throw InvalidArgsException("Not a directory: ${dir.path}")
-                val (entries, total) = if (args.bool("recursive") == true) {
-                    val all = dir.walkTopDown().drop(1).take(limit + 1).toList()
-                    all.take(limit) to (if (all.size > limit) null else all.size)
+                val offset = (args.int("offset") ?: 0).coerceAtLeast(0)
+                val limit = (args.int("limit") ?: 50).coerceIn(1, ShellFiles.MAX_ROWS)
+                val recursive = args.bool("recursive") == true
+                val page = if (viaShell(dir)) {
+                    rows(shell().fsList(ShellFiles.pagePath(dir.path, offset), recursive, limit))
                 } else {
-                    val all = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
-                    all.take(limit) to all.size
+                    if (!dir.isDirectory) throw InvalidArgsException("Not a directory: ${dir.path}")
+                    val (entries, total) = ShellFiles.listPage(dir, recursive, offset, limit)
+                    Rows(entries.map { it.describe() }, total, null)
                 }
-                val more = when {
-                    total == null -> "\n…(more entries not shown; use file_search or a narrower folder)"
-                    total > entries.size -> "\n…(${total - entries.size} more not shown; raise limit or use file_search)"
-                    else -> ""
-                }
-                ToolResult.text(if (entries.isEmpty()) "(empty)" else entries.joinToString("\n") { it.describe() } + more)
+                ToolResult.text(if (page.rows.isEmpty()) "(empty)" else page.rows.joinToString("\n") + pageHint(offset, page.rows.size, page.total))
             }
         },
         object : Tool("file_read", ToolGroup.Files, Risk.read, false,
@@ -229,7 +224,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 "(any size, HEIC included); PDF, Word (docx), Excel (xlsx) and PowerPoint (pptx) return their text.$PRIVATE_NOTE", {
                 string("path", "File path", required = true)
                 int("offset", "First line (0-based)")
-                int("limit", "Number of lines, default 400")
+                int("limit", "Number of lines, default 100")
                 string("pages", "PDF only: page range like \"1-5\" (default the first 10 pages)")
             }) {
             override suspend fun invoke(args: JsonObject, call: CallContext) = io {
@@ -260,7 +255,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 val ext = src.ext
                 val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: ""
                 val off = (args.int("offset") ?: 0).coerceAtLeast(0)
-                val lim = (args.int("limit") ?: 400).coerceIn(1, 4000)
+                val lim = (args.int("limit") ?: 100).coerceIn(1, 4000)
                 return when {
                     mime.startsWith("image/") || ext in setOf("heic", "heif", "avif") -> {
                         val img = Images.downscale(src.file()) ?: return ToolResult.text("Image file (${mime.ifEmpty { ext }}), ${human(src.size)}, but Android cannot decode it (unsupported format such as SVG, or a damaged file).")
@@ -279,9 +274,9 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                         (if (ext in setOf("doc", "xls", "ppt")) " (legacy Office format; only docx/xlsx/pptx text can be read)." else "."))
                     else -> {
                         val cs = charsetOf(src.open)
-                        val lines = src.open().bufferedReader(cs).useLines { it.drop(off).take(lim + 1).toList() }
+                        val text = src.open().bufferedReader(cs).useLines { window(it, off, lim) }
                         val note = if (cs != Charsets.UTF_8) "[decoded as ${cs.name()}]\n" else ""
-                        ToolResult.text(note + capChars(lines.take(lim).joinToString("\n"), off) + if (lines.size > lim) "\n… (more lines; use offset=${off + lim})" else "")
+                        ToolResult.text(note + text)
                     }
                 }
             }
@@ -296,13 +291,28 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
             /** offset/limit lines of extracted text, with a character cap. */
             private fun window(text: String, off: Int, lim: Int): String {
                 val lines = text.lines()
-                val part = lines.drop(off).take(lim)
-                return capChars(part.joinToString("\n"), off) + if (lines.size > off + lim) "\n… (more lines; use offset=${off + lim})" else ""
+                return window(lines.asSequence(), off, lim, lines.size)
             }
 
-            private fun capChars(text: String, off: Int): String =
-                if (text.length <= MAX_CHARS) text
-                else text.take(MAX_CHARS) + "\n… (truncated at $MAX_CHARS characters; very long lines — use a smaller limit or offset=${off + text.take(MAX_CHARS).count { it == '\n' } + 1})"
+            private fun window(lines: Sequence<String>, off: Int, lim: Int, total: Int? = null): String {
+                val rest = lines.drop(off).iterator()
+                val text = StringBuilder()
+                var shown = 0
+                while (shown < lim && rest.hasNext()) {
+                    val line = rest.next()
+                    if (shown > 0) {
+                        if (line.length >= MAX_CHARS - text.length) return text.toString() + pageHint(off, shown, total)
+                        text.append('\n')
+                    } else if (line.length > MAX_CHARS) {
+                        text.append(line.take(MAX_CHARS)).append("\n… (line truncated at $MAX_CHARS characters)")
+                        shown++
+                        break
+                    }
+                    text.append(line)
+                    shown++
+                }
+                return text.toString() + if (rest.hasNext()) pageHint(off, shown, total) else ""
+            }
 
             /** UTF-8 when the first 64 KB decode cleanly, otherwise GB18030 (common for Chinese .txt files). */
             private fun charsetOf(open: () -> InputStream): java.nio.charset.Charset {

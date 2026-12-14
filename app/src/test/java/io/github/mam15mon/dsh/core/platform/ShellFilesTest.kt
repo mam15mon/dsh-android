@@ -1,8 +1,10 @@
 package io.github.mam15mon.dsh.core.platform
 
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -14,6 +16,46 @@ class ShellFilesTest {
     private val fs = ShellFiles(allowed = { it == root.path || it.startsWith(root.path + File.separator) })
     private fun f(rel: String) = File(root, rel)
     private fun write(rel: String, text: String) = f(rel).apply { parentFile.mkdirs(); writeText(text) }
+
+    @After fun cleanup() { root.deleteRecursively() }
+
+    private fun paths(raw: String) = raw.lines().mapNotNull { ShellFiles.parseRow(it)?.path }
+
+    @Test fun offsetsCanExceedTheBinderPageSize() {
+        repeat(2002) { f(it.toString().padStart(4, '0')).createNewFile() }
+        assertEquals(root.path, ShellFiles.pagePath(root.path, 0))
+        assertEquals(2000, paths(fs.list(root.path, false, Int.MAX_VALUE)).size)
+        val last = fs.list(ShellFiles.pagePath(root.path, 2000), false, 2)
+        assertEquals(listOf(f("2000").path, f("2001").path), paths(last))
+        assertTrue(last.endsWith("#total 2002"))
+        fun search(offset: Int, limit: Int) = fs.search(ShellFiles.pagePath(root.path, offset), null, null, false, limit, "name")
+        assertEquals(1000, paths(search(0, Int.MAX_VALUE)).size)
+        assertEquals(listOf(f("1001").path), paths(search(1001, 0)))
+        assertEquals("#total 2002", search(Int.MAX_VALUE, 1))
+    }
+
+    @Test fun recursivePagesKeepWalkOrderAndStopAtTheEnd() {
+        write("sub/a", "a"); write("sub/b", "b"); write("c", "c")
+        val all = root.walkTopDown().drop(1).map { it.path }.toList()
+        fun page(offset: Int) = fs.list(ShellFiles.pagePath(root.path, offset), true, 2)
+        assertEquals(all, paths(page(0)) + paths(page(2)))
+        assertTrue(page(0).endsWith("#more"))
+        assertTrue(page(2).endsWith("#total 4"))
+        assertEquals("#total 4", page(Int.MAX_VALUE))
+    }
+
+    @Test fun searchFiltersThenBreaksSortTiesByPath() {
+        val b = write("b/same.txt", "hit")
+        val a = write("a/same.txt", "HIT")
+        a.setLastModified(b.lastModified())
+        write("a/skip.txt", "miss"); write("a/skip.log", "hit")
+        for (sort in listOf("recent", "largest", "name")) {
+            assertEquals(listOf(a), ShellFiles.searchPage(listOf(b, a), sort, 0, 1))
+            val page = fs.search(ShellFiles.pagePath(root.path, 1), "*.txt", "hit", false, 1, sort)
+            assertEquals(listOf(b.path), paths(page))
+            assertTrue(page.endsWith("#total 2"))
+        }
+    }
 
     @Test fun statAndList() {
         write("pkg/files/a.txt", "hello")
@@ -33,6 +75,7 @@ class ShellFilesTest {
 
     @Test fun refusesPathsOutsideTheAllowedScope() {
         for (p in listOf("/etc/hosts", root.path + "/../escape")) {
+            assertThrows(IllegalArgumentException::class.java) { fs.list(ShellFiles.pagePath(p, 5), false, 1) }
             try { fs.stat(p); fail("allowed $p") } catch (_: IllegalArgumentException) {}
         }
         assertTrue(ShellFiles.sharedStorage("/storage/emulated/0/Android/data/x"))

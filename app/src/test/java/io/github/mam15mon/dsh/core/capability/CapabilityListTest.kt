@@ -3,20 +3,11 @@ package io.github.mam15mon.dsh.core.capability
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import io.github.mam15mon.dsh.core.capability.tools.AppTools
-import io.github.mam15mon.dsh.core.capability.tools.BrowserTools
-import io.github.mam15mon.dsh.core.capability.tools.ClipboardTools
-import io.github.mam15mon.dsh.core.capability.tools.CommsTools
-import io.github.mam15mon.dsh.core.capability.tools.FileTools
-import io.github.mam15mon.dsh.core.capability.tools.KnowledgeTools
-import io.github.mam15mon.dsh.core.capability.tools.MediaTools
-import io.github.mam15mon.dsh.core.capability.tools.NotificationTools
 import io.github.mam15mon.dsh.core.capability.tools.RuleTools
 import io.github.mam15mon.dsh.core.capability.tools.ScreenTools
-import io.github.mam15mon.dsh.core.capability.tools.SystemTools
-import io.github.mam15mon.dsh.core.engine.RpcJson
 import io.github.mam15mon.dsh.core.data.RuleDao
 import io.github.mam15mon.dsh.core.data.RuleEntity
+import io.github.mam15mon.dsh.core.data.SettingsRepository
 import io.github.mam15mon.dsh.core.model.ToolGroup
 import io.github.mam15mon.dsh.core.model.Risk
 import io.github.mam15mon.dsh.core.platform.ShellAccess
@@ -24,7 +15,6 @@ import io.github.mam15mon.dsh.core.trigger.TriggerHub
 import io.github.mam15mon.dsh.core.platform.ShizukuShell
 import io.github.mam15mon.dsh.nativeextra.NativeRoot
 import io.github.mam15mon.dsh.nativeextra.PhoneShell
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -56,13 +46,15 @@ import javax.inject.Provider
 @SQLiteMode(SQLiteMode.Mode.LEGACY)
 class CapabilityListTest {
     /** Allocate unused collaborators; PhoneShell needs a real context for its descriptor label. */
-    private fun <T : ToolSet> build(type: Class<T>, overrides: Map<Class<*>, Any> = emptyMap()): T {
+    private fun <T : Any> build(type: Class<T>, overrides: Map<Class<*>, Any> = emptyMap()): T {
         val ctor = type.constructors.single()
         val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         val allocate = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
         val args = ctor.parameterTypes.map { p ->
             overrides[p] ?: when {
                 p == Context::class.java -> ApplicationProvider.getApplicationContext<Context>()
+                ToolSet::class.java.isAssignableFrom(p) -> build(p)
+                p == SettingsRepository::class.java -> SettingsRepository(ApplicationProvider.getApplicationContext())
                 p == PhoneShell::class.java -> PhoneShell(
                     ApplicationProvider.getApplicationContext<Context>(),
                     allocate.invoke(unsafe, ShizukuShell::class.java) as ShizukuShell,
@@ -74,12 +66,6 @@ class CapabilityListTest {
         @Suppress("UNCHECKED_CAST")
         return ctor.newInstance(*args.toTypedArray()) as T
     }
-
-    private fun listed(): List<ToolDescriptor> = listOf(
-        FileTools::class.java, AppTools::class.java, ScreenTools::class.java, SystemTools::class.java, NotificationTools::class.java,
-        CommsTools::class.java, MediaTools::class.java, ClipboardTools::class.java, BrowserTools::class.java, RuleTools::class.java,
-        KnowledgeTools::class.java,
-    ).flatMap { build(it).tools }.map { CapabilityHub.listed(it) }
 
     @Test fun `descriptors stay within the token budget`() {
         checkBudget(root = false)
@@ -160,13 +146,25 @@ class CapabilityListTest {
 
     private fun checkBudget(root: Boolean) {
         NativeRoot.setEnabled(ApplicationProvider.getApplicationContext<Context>(), root)
-        val tools = listed()
-        val json = JsonArray(tools.map { RpcJson.encodeToJsonElement(ToolDescriptor.serializer(), it) }).toString()
+        // Exercise the real registry (including ScreenBatch) and the bridge's descriptor encoding.
+        val hub = build(CapabilityHub::class.java)
+        val tools = runBlocking { hub.onBridgeRequest("capability/list", JsonObject(emptyMap())) }
+            .jsonObject.getValue("tools").jsonArray
+        val names = tools.map { it.jsonObject.getValue("name").jsonPrimitive.content }
+        assertEquals(hub.allTools.keys.toList(), names)
+        assertEquals(80, names.size)
+        for (name in listOf("file_list", "file_search", "file_read", "notification_list")) {
+            val schema = tools[names.indexOf(name)].jsonObject.getValue("inputSchema").jsonObject
+            for (key in listOf("offset", "limit")) {
+                assertEquals("integer", schema.getValue("properties").jsonObject.getValue(key).jsonObject.getValue("type").jsonPrimitive.content)
+                assertTrue(schema["required"]?.jsonArray.orEmpty().none { it.jsonPrimitive.content == key })
+            }
+        }
+        val json = tools.toString()
         if (!root) System.getenv("DSH_CAPABILITY_DUMP")?.takeIf { it.isNotBlank() }?.let { File(it).writeText(json) }
-        assertTrue("no tools", tools.isNotEmpty())
-        tools.forEach { t ->
-            val size = RpcJson.encodeToJsonElement(ToolDescriptor.serializer(), t).toString().length
-            assertTrue("${t.name}: descriptor is $size chars (budget $PER_TOOL)", size <= PER_TOOL)
+        tools.forEachIndexed { index, t ->
+            val size = t.toString().length
+            assertTrue("${names[index]}: descriptor is $size chars (budget $PER_TOOL)", size <= PER_TOOL)
         }
         assertTrue("capability/list is ${json.length} chars (budget $TOTAL)", json.length <= TOTAL)
     }
@@ -174,7 +172,7 @@ class CapabilityListTest {
     companion object {
         /** rule_create (the RuleSpec reference) is the largest at ~2.1k characters. */
         const val PER_TOOL = 2_200
-        /** All ~67 tools, as JSON (descriptions are most of it): ~40k characters ≈ 11k tokens. */
-        const val TOTAL = 43_500
+        /** 80 tools including ScreenBatch and RootTools: 45,446 chars, with room for small descriptor edits. */
+        const val TOTAL = 45_700
     }
 }
