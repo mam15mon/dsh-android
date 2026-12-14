@@ -1,7 +1,7 @@
 {
   "name": "DSH 安卓",
   "package": "com.dsh.android",
-  "versionName": "0.5.11",
-  "versionCode": 111,
+  "versionName": "0.5.12",
+  "versionCode": 112,
   "repository": "mam15mon/dsh-android"
 }
