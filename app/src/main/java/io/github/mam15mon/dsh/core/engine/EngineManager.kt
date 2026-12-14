@@ -53,6 +53,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.io.File
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.TimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -291,10 +292,11 @@ class EngineManager @Inject constructor(
     suspend fun sdk(route: EngineRoute?, unattended: Boolean = false): JsonRpcPeer = mutex.withLock {
         val st = settingsAfterExit(exitImport, settings::current)
         val hasKey = secrets.read() != null
+        check(!unattended || !restarts.open) { context.getString(R.string.err_engine_crash_loop) }
         val peer = sdk?.takeIf { _state.value == EngineState.Ready }?.let { peer ->
             val want = wantedRoute(st, hasKey)
             when {
-                sessions.get().hasEngineRuns() || (unattended && restarts.open) -> peer
+                sessions.get().hasEngineRuns() -> peer
                 st.engineExtraNodeOptions != startedNodeOptions -> { Log.i(TAG, "Node options changed: restarting engine"); shutdownLocked(); null }
                 // The device time zone changed since start: a new process picks it up (when idle, like a route change).
                 TimeZone.getDefault().id != startedTz -> { Log.i(TAG, "time zone changed: restarting engine"); shutdownLocked(); null }
@@ -306,6 +308,8 @@ class EngineManager @Inject constructor(
                 // This process already failed that route with the same configuration: report it (below) without churning.
                 want == failedRoute?.first -> peer
                 !sessionsOpened -> runCatching { initialize(peer, want); peer }.getOrElse {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (it is TimeoutException) failStart(generation, it)
                     Log.w(TAG, "re-initialize failed; restarting", it); shutdownLocked(); null
                 }
                 else -> { Log.i(TAG, "route changed: restarting engine"); shutdownLocked(); null }
@@ -336,7 +340,7 @@ class EngineManager @Inject constructor(
     override fun markSessionOpened() { sessionsOpened = true }
 
     private suspend fun initialize(peer: JsonRpcPeer, route: EngineRoute) {
-        withTimeout(90_000) {
+        withTimeoutOrNull(90_000) {
             peer.request("initialize", buildJsonObject {
                 put("cwd", if (rootIdentity && io.github.mam15mon.dsh.nativeextra.NativeRoot.selected(context).isNotEmpty()) io.github.mam15mon.dsh.nativeextra.NativeRoot.selected(context) else File(context.filesDir, "home").path)
                 put("provider", route.provider)
@@ -345,7 +349,7 @@ class EngineManager @Inject constructor(
                 put("approvalRequests", true)
                 putJsonObject("capabilities") { put("userQuestions", true) }
             })
-        }
+        } ?: throw TimeoutException("Engine initialize timed out after 90 s")
         activeRoute = route
         Log.i(TAG, "SDK route ${route.provider}/${route.model}/${route.effort}")
     }
@@ -389,12 +393,12 @@ class EngineManager @Inject constructor(
 
     private suspend fun startLocked(st: io.github.mam15mon.dsh.core.data.Settings, hasKey: Boolean): JsonRpcPeer = kotlinx.coroutines.coroutineScope {
         startingJob = coroutineContext[Job]
-        rootIdentity = io.github.mam15mon.dsh.nativeextra.RootGrant.check(context)
-        pendingRoot = null
-        _state.value = EngineState.Starting
-        val t0 = System.currentTimeMillis()
         val gen = nextEngineGeneration(generation, retiredGeneration)
         try {
+            rootIdentity = io.github.mam15mon.dsh.nativeextra.RootGrant.check(context)
+            pendingRoot = null
+            _state.value = EngineState.Starting
+            val t0 = System.currentTimeMillis()
             var service = bind(gen, st.engineKeepAlive)
             if (runCatching { service.isRunning() }.getOrDefault(false)) {
                 // A previous :main died while :engine survived; Node runs once per process, so replace it.
@@ -449,7 +453,7 @@ class EngineManager @Inject constructor(
             try {
                 initialize(peer, want)
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException || st.choice.isDeepSeek) throw e
+                if (e is kotlinx.coroutines.CancellationException || e is TimeoutException || st.choice.isDeepSeek) throw e
                 // A broken third-party route must not take the engine (account login, DeepSeek) down.
                 Log.w(TAG, "third-party route ${want.provider}/${want.model} failed; falling back to DeepSeek", e)
                 failedRoute = want to (e.message ?: e.javaClass.simpleName)
@@ -470,25 +474,31 @@ class EngineManager @Inject constructor(
             scope.launch { refreshCatalog(peer) }
             // bind = :engine process + service up (Android); boot = Node + dsh until account/state answers.
             Log.i(TAG, "engine gen $gen ready in ${startupMillis}ms (bind ${tBound - t0}, boot ${tBooted - tBound}, initialize ${System.currentTimeMillis() - tBooted})")
-            scope.launch {
-                delay(RestartPolicy.STABLE_MS)
-                synchronized(this@EngineManager) {
-                    if (generation == gen && sdk === peer) restarts.recordHealthy()
-                }
-            }
+            scope.launch { confirmStable(gen, peer) }
             return@coroutineScope peer
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) { teardown(gen); killEngineProcess(); throw e }
-            Log.e(TAG, "engine start failed", e)
             if (e is EngineBackgroundStartException) { teardown(gen); throw e }
-            restarts.recordFailure()
-            scheduleExitImport() // Node may die before the SDK channel opens.
-            val detail = engineLogTail()
-            teardown(gen)
-            killEngineProcess()
-            _state.value = EngineState.Failed(listOfNotNull(e.message ?: e.javaClass.simpleName, detail).joinToString("\n"))
-            throw EngineStartException(e.message ?: e.javaClass.simpleName, detail, e)
+            failStart(gen, e)
         } finally { startingJob = null }
+    }
+
+    private fun failStart(gen: Int, e: Exception): Nothing {
+        Log.e(TAG, "engine start failed", e)
+        restarts.recordFailure()
+        scheduleExitImport() // Node may die before the SDK channel opens.
+        val detail = engineLogTail()
+        teardown(gen)
+        killEngineProcess()
+        _state.value = EngineState.Failed(listOfNotNull(e.message ?: e.javaClass.simpleName, detail).joinToString("\n"))
+        throw EngineStartException(e.message ?: e.javaClass.simpleName, detail, e)
+    }
+
+    internal suspend fun confirmStable(gen: Int, peer: JsonRpcPeer) {
+        delay(RestartPolicy.STABLE_MS)
+        synchronized(this) {
+            if (generation == gen && sdk === peer) restarts.recordHealthy()
+        }
     }
 
     private fun engineLogTail(): String? = runCatching {
@@ -543,7 +553,8 @@ class EngineManager @Inject constructor(
     override suspend fun stop() = stopAndThen { keepAlive() }
 
     /** One awaited trial, even with keep-alive off or the breaker open. */
-    internal suspend fun restartFromDoctor() = stopAndThen {
+    internal suspend fun restartFromDoctor(onStopped: () -> Unit) = stopAndThen {
+        onStopped()
         currentCoroutineContext().ensureActive() // shutdownLocked finishes even if the caller was cancelled.
         cancelIdleShutdown()
         controlLocked()
@@ -695,7 +706,7 @@ class EngineManager @Inject constructor(
         // when :main is gone too (EngineService then asks :main to start Node again).
         check(context.bindService(intent, conn, Context.BIND_IMPORTANT)) { "bind failed" }
         connection = conn
-        return withTimeout(20_000) { deferred.await() }
+        return withTimeoutOrNull(20_000) { deferred.await() } ?: throw TimeoutException("Engine bind timed out after 20 s")
     }
 
     /**

@@ -468,9 +468,10 @@ class SessionStore @Inject constructor(
      * Sends a prompt to the engine; creates the session row on first use. Never throws for
      * engine problems: a failure becomes an `app/error` record in the log (shown as a failed
      * turn with a retry affordance) and the session goes back to idle.
+     * [ruleId] comes from a rule invocation. A saved rule id alone does not make a user send unattended.
      */
     suspend fun prompt(sessionId: String, text: String, ruleId: Long? = null, images: List<Pair<String, String>> = emptyList(),
-                       attachments: List<JsonObject> = emptyList(), preparedAt: Long? = null) {
+                       attachments: List<JsonObject> = emptyList(), preparedAt: Long? = null, unattended: Boolean = ruleId != null) {
         val now = System.currentTimeMillis()
         val existing = dao.get(sessionId)
         val flow = flowOf(sessionId)
@@ -516,9 +517,8 @@ class SessionStore @Inject constructor(
             startingEngine = it.startingEngine || !live.running, waitingForNetwork = false, model = it.model ?: ownModel, workspace = it.workspace ?: ownWorkspace) }
         val target = engineOf(live.hostId)
         target.cancelIdleShutdown()
-        val unattended = effectiveRuleId != null || text == CONTINUE_AFTER_CRASH || text == CONTINUE_AFTER_NETWORK
-        if (live.hostId == null && unattended && engine.restarts.open && engine.state.value != EngineState.Ready) {
-            // Circuit breaker open: automations do not restart a crash-looping engine (Doctor shows why).
+        // A ready trial is still off limits to automation until it has proved stable.
+        if (live.hostId == null && unattended && engine.restarts.open) {
             fail(sessionId, "engine", context.getString(R.string.err_engine_crash_loop), null, retryText)
             return
         }
@@ -656,7 +656,7 @@ class SessionStore @Inject constructor(
     }
 
     /** Fire-and-forget [prompt] in the store's own scope (callers that are about to go away, e.g. a notification trampoline). */
-    fun launchPrompt(sessionId: String, text: String, ruleId: Long? = null) { scope.launch { prompt(sessionId, text, ruleId) } }
+    fun launchPrompt(sessionId: String, text: String, ruleId: Long? = null) { scope.launch { prompt(sessionId, text, ruleId, unattended = false) } }
 
     /**
      * Re-sends after a failure (重试): retries the prompt, or asks to continue. The session shows
@@ -673,8 +673,7 @@ class SessionStore @Inject constructor(
         mutate(sessionId) { it.copy(running = true, startingEngine = true, runStartedAt = started) }
         val othersRunning = states.values.any { it.value.running && it.value.sessionId != sessionId }
         if (error.kind == "engine" && flowOf(sessionId).value.hostId == null && engine.state.value == EngineState.Ready && !othersRunning) {
-            stopping = true
-            try { engine.stop() } finally { stopping = false }
+            stopRuntime(engine, running = emptySet()) // the prepared retry belongs to the next generation
         }
         prompt(sessionId, error.retryText ?: context.getString(R.string.retry_continue_prompt), preparedAt = started)
     }
@@ -698,11 +697,11 @@ class SessionStore @Inject constructor(
         if (flowOf(sessionId).value.let { it.running || it.blocked || it.reviewOnly }) return
         autoContinued.remove(sessionId)
         appendLocal(sessionId, "app/notice", buildJsonObject { put("kind", USER_CONTINUE); put("text", context.getString(R.string.user_continue_notice)) })
-        prompt(sessionId, CONTINUE_TASK, ruleIdOfSession(sessionId))
+        prompt(sessionId, CONTINUE_TASK)
     }
 
     private suspend fun fail(sessionId: String, kind: String, message: String, code: String?, retryText: String?, runOutcome: String? = null) {
-        if (stopping) return
+        if (isStopping(sessionId)) return
         if (flowOf(sessionId).value.blocked) { finishHeld(sessionId); return }
         dao.setRunning(sessionId, false)
         if (ruleIdOfSession(sessionId) != null) {
@@ -731,14 +730,16 @@ class SessionStore @Inject constructor(
         mutate(sessionId) { s -> if (s.events.any { it.seq == e.seq }) s else s.copy(events = s.events + e) }
     }
 
-    /** Set while this store stops the engine itself; the resulting channel close is not a crash. */
-    @Volatile private var stopping = false
+    /** Only the old generation and its interrupted runs are being stopped. */
+    private class Stop(val generation: Int, val runs: Set<String>)
+    private val stopping = ConcurrentHashMap<SdkEngine, Stop>()
+    private fun isStopping(id: String) = stopping.values.any { id in it.runs }
 
     /** Stops every run (the SDK has no per-session cancel, so this stops the engine process). */
-    suspend fun stop() = stopRuntime(null)
+    suspend fun stop() = stopRuntime(engine)
 
     /** Stop in [sessionId]'s conversation: every run of its runtime (this phone's engine, or its computer's dsh, #51). */
-    suspend fun stop(sessionId: String) = stopRuntime(flowOf(sessionId).value.hostId)
+    suspend fun stop(sessionId: String) = stopRuntime(engineOf(flowOf(sessionId).value.hostId))
 
     /**
      * Updates and configuration changes stop the engine; normal keep-alive rules still apply.
@@ -748,14 +749,17 @@ class SessionStore @Inject constructor(
     suspend fun restartEngine() = stop()
 
     /** Only the explicit About button asks for a fresh engine immediately. */
-    suspend fun restartEngineFromDoctor() = stopRuntime(null, engine::restartFromDoctor)
+    suspend fun restartEngineFromDoctor() = stopRuntime(engine, restart = true)
 
-    private suspend fun stopRuntime(hostId: String?, stop: suspend () -> Unit = engineOf(hostId)::stop) {
-        val running = states.values.map { it.value }.filter { it.running && it.hostId == hostId }.map { it.sessionId }.toSet()
-        if (stopping) return
-        stopping = true
+    private fun runningIds(hostId: String?) = states.values.map { it.value }
+        .filter { it.running && it.hostId == hostId }.map { it.sessionId }.toSet()
+
+    private suspend fun stopRuntime(target: SdkEngine, running: Set<String> = runningIds(target.hostId), restart: Boolean = false) {
+        val stop = Stop(target.generation, running)
+        if (stopping.putIfAbsent(target, stop) != null) return
+        fun stopped() { stopping.remove(target, stop) }
         try {
-            cancelPending(hostId)
+            cancelPending(target.hostId)
             running.forEach { id ->
                 dao.setRunning(id, false)
                 if (ruleIdOfSession(id) != null) runCatching { rules.updateRunOutcome(id, "stopped") }
@@ -763,8 +767,8 @@ class SessionStore @Inject constructor(
                 appendLocal(id, "app/stopped", JsonObject(emptyMap()))
                 changeWatch(id) { it.idle().copy(watch = RunWatch()) }
             }
-            stop()
-        } finally { stopping = false }
+            if (restart) engine.restartFromDoctor(::stopped) else target.stop()
+        } finally { stopped() }
     }
 
     /**
@@ -1156,7 +1160,7 @@ class SessionStore @Inject constructor(
                 if (type == "assistant/message" || type == "assistant/attempt") recordUsage(data)
             }
             "session.status" -> {
-                if (stopping) return
+                if (stopping[source]?.generation == gen) return
                 // A torn-down generation's status (its tail drained after the loss) is not this run's.
                 if (gen <= source.retiredGeneration) return
                 val running = params.s("status") == "running"
@@ -1433,7 +1437,7 @@ class SessionStore @Inject constructor(
             registry.remove(key, deferred)
             changeWatch(owner) { s ->
                 val w = s.watch
-                val expired = !answered && key in w.waits && !stopping && (w.hold == null || w.hold.resumable) &&
+                val expired = !answered && key in w.waits && !isStopping(owner) && (w.hold == null || w.hold.resumable) &&
                     !(card is PendingPermission && card.what == io.github.mam15mon.dsh.core.platform.SHIZUKU_WHAT && !s.blocked)
                 val next = if (expired) w.copy(hold = RunHold.Expired, blockedOn = kind) else w
                 s.withoutPending(key).copy(watch = next.copy(waits = w.waits - key))
@@ -1648,7 +1652,7 @@ class SessionStore @Inject constructor(
             if (!flow.value.waitingForNetwork) return@launch
             val started = flow.value.runStartedAt ?: return@launch
             mutate(sessionId) { it.copy(waitingForNetwork = false) }
-            prompt(sessionId, CONTINUE_AFTER_NETWORK, ruleIdOfSession(sessionId), preparedAt = started)
+            prompt(sessionId, CONTINUE_AFTER_NETWORK, preparedAt = started, unattended = true)
         }
         return true
     }
@@ -1663,7 +1667,7 @@ class SessionStore @Inject constructor(
      * breaker ([retryInMs] == null), leaves the visible engine_lost error with its 继续 button.
      */
     suspend fun onEngineLost(gen: Int, retryInMs: Long?, source: SdkEngine = engine) {
-        if (stopping) return
+        if (stopping[source]?.generation == gen) return
         val hostId = source.hostId
         val remote = hostId != null
         android.util.Log.w(TAG, "${if (remote) "remote $hostId" else "engine"} gen $gen lost; retry in $retryInMs ms")
@@ -1672,8 +1676,7 @@ class SessionStore @Inject constructor(
         // A session waiting for the network has no turn in the engine; its continuation starts a new one.
         val waiting = states.values.map { it.value }.filter { it.waitingForNetwork }.map { it.sessionId }.toSet()
         // Only the lost runtime's conversations (#51).
-        val running = states.values.map { it.value }.filter { it.running && it.hostId == hostId }.map { it.sessionId }.toSet() +
-            dao.running().filter { it.hostId == hostId }.map { it.id } - waiting
+        val running = runningIds(hostId) + dao.running().filter { it.hostId == hostId }.map { it.id } - waiting
         val roots = mutableListOf<String>()
         running.forEach { id ->
             dao.setRunning(id, false)
@@ -1717,7 +1720,7 @@ class SessionStore @Inject constructor(
             resume.forEach { (id, started) ->
                 scope.launch {
                     if (flowOf(id).value.reconnecting)
-                        prompt(id, if (remote) CONTINUE_AFTER_DISCONNECT else CONTINUE_AFTER_CRASH, ruleIdOfSession(id), preparedAt = started)
+                        prompt(id, if (remote) CONTINUE_AFTER_DISCONNECT else CONTINUE_AFTER_CRASH, preparedAt = started, unattended = true)
                 }
             }
         }
