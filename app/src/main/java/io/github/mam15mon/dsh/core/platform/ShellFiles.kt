@@ -1,6 +1,7 @@
 package io.github.mam15mon.dsh.core.platform
 
 import java.io.File
+import java.util.PriorityQueue
 import java.util.concurrent.TimeUnit
 
 /**
@@ -102,7 +103,7 @@ internal class ShellFiles(
      * Files under [dir] whose name matches [nameGlob] (rg --iglob style: a glob without '/' matches
      * the file name, one with '/' the path below [dir]) and that contain [content] (case-insensitive;
      * literal unless [regex]; text files up to 32 MB). Sorted by [sort] ("recent", "largest", "name"),
-     * at most [limit] rows, then "#total N", and "#note …" when the walk stopped early.
+     * at most [limit] rows, then "#total N", and "#note …" on timeout or truncation.
      */
     fun search(dir: String, nameGlob: String?, content: String?, regex: Boolean, limit: Int, sort: String?, timeoutMs: Long = 60_000): String = op {
         val (root, offset) = page(dir)
@@ -111,18 +112,17 @@ internal class ShellFiles(
         val byPath = nameGlob?.contains('/') == true
         val text = content?.takeIf { it.isNotEmpty() }?.let { if (regex) Regex(it, RegexOption.IGNORE_CASE) else Regex(Regex.escape(it), RegexOption.IGNORE_CASE) }
         val deadline = clock() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        val hits = ArrayList<File>()
+        val hits = SearchHits(sort, offset, limit.coerceIn(1, 1000))
         var note: String? = null
         for (f in root.walkTopDown()) {
             if (clock() > deadline) { note = "search stopped after ${timeoutMs / 1000}s; results are partial — narrow 'dir' or 'name'"; break }
             if (!f.isFile) continue
             if (name != null && !name.matches(if (byPath) f.relativeTo(root).invariantSeparatorsPath else f.name)) continue
             if (text != null && !contains(f, text)) continue
-            hits += f
-            if (hits.size >= MAX_HITS) { note = "stopped at $MAX_HITS matches"; break }
+            hits.add(f)
         }
-        searchPage(hits, sort, offset, limit.coerceIn(1, 1000)).joinToString("") { row(it) + "\n" } +
-            "#total ${hits.size}" + (note?.let { "\n#note $it" } ?: "")
+        hits.takePage().joinToString("") { row(it) + "\n" } +
+            "#total ${hits.total}" + ((note ?: hits.note)?.let { "\n#note $it" } ?: "")
     }
 
     private fun contains(f: File, re: Regex): Boolean {
@@ -136,6 +136,36 @@ internal class ShellFiles(
                 s.bufferedReader().lineSequence().any { re.containsMatchIn(it) }
             }
         }.getOrDefault(false)
+    }
+
+    /** Both rg and the shell walk can deliver hits out of order. Keep only the best prefix through this page. */
+    class SearchHits(private val sort: String?, private val offset: Int, limit: Int) {
+        private class Hit(val file: File, val rank: Long = 0, val name: String = "")
+        private val order = compareByDescending<Hit> { it.rank }.thenBy { it.name }.thenBy { it.file.path }
+        private val capacity = minOf(offset.toLong() + limit, MAX_HITS.toLong()).toInt()
+        private val best = PriorityQueue(order.reversed())
+        private var count = 0
+        val total get() = minOf(count, MAX_HITS)
+        val note get() = if (count > MAX_HITS) "limited to the top $MAX_HITS matches" else null
+
+        fun add(file: File) {
+            count++
+            if (offset >= MAX_HITS) return
+            // Read the sort key once per match, never from the heap comparator.
+            val hit = when (sort) {
+                "largest" -> Hit(file, file.length())
+                "name" -> Hit(file, name = file.name.lowercase())
+                else -> Hit(file, file.lastModified())
+            }
+            if (best.size == capacity) {
+                if (order.compare(hit, best.element()) >= 0) return
+                best.remove()
+            }
+            best.add(hit)
+        }
+
+        // The worst retained match is the last row of the page. Leave the skipped prefix in the heap.
+        fun takePage() = List((best.size - offset).coerceAtLeast(0)) { best.remove().file }.asReversed()
     }
 
     companion object {
@@ -157,16 +187,6 @@ internal class ShellFiles(
             }
             val all = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }, { it.name })) ?: emptyList()
             return all.asSequence().drop(offset).take(limit).toList() to all.size
-        }
-
-        fun searchPage(hits: List<File>, sort: String?, offset: Int, limit: Int): List<File> {
-            val order = when (sort) {
-                "largest" -> compareByDescending<File> { it.length() }
-                "name" -> compareBy<File> { it.name.lowercase() }
-                else -> compareByDescending<File> { it.lastModified() }
-            }
-            // rg can return tied matches in a different order on each invocation.
-            return hits.sortedWith(order.thenBy { it.path }).asSequence().drop(offset).take(limit).toList()
         }
 
         fun row(f: File) = if (f.isDirectory) "d\t0\t${f.lastModified()}\t${f.path}" else "f\t${f.length()}\t${f.lastModified()}\t${f.path}"

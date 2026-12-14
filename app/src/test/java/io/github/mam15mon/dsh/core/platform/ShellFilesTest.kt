@@ -50,11 +50,22 @@ class ShellFilesTest {
         a.setLastModified(b.lastModified())
         write("a/skip.txt", "miss"); write("a/skip.log", "hit")
         for (sort in listOf("recent", "largest", "name")) {
-            assertEquals(listOf(a), ShellFiles.searchPage(listOf(b, a), sort, 0, 1))
+            assertEquals(listOf(a.path), paths(fs.search(root.path, "*.txt", "hit", false, 1, sort)))
             val page = fs.search(ShellFiles.pagePath(root.path, 1), "*.txt", "hit", false, 1, sort)
             assertEquals(listOf(b.path), paths(page))
             assertTrue(page.endsWith("#total 2"))
         }
+    }
+
+    @Test fun searchReturnsOnlyTheMatchesSeenBeforeTheDeadline() {
+        repeat(4) { f("$it.txt").createNewFile() }
+        val first = root.walkTopDown().filter { it.isFile }.take(2).map { it.path }.sorted().toList()
+        var now = 0L
+        val timed = ShellFiles(allowed = { it == root.path }, clock = { now++ * 1_000_000 })
+        val result = timed.search(root.path, null, null, false, 30, "name", timeoutMs = 3)
+        assertEquals(first, paths(result))
+        assertTrue(result.contains("#total 2\n#note search stopped"))
+        assertTrue(result.contains("results are partial"))
     }
 
     @Test fun statAndList() {

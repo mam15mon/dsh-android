@@ -167,10 +167,7 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
                 // Literal by default (a model's "a.b(c" is not meant as a regex); -e keeps a leading '-' from reading as a flag.
                 val cmd = if (content != null) listOf(rg, "-l", "-i") + (if (args.bool("regex") == true) emptyList() else listOf("-F")) + filters + listOf("-e", content, "--", dir.path)
                     else listOf(rg, "--files") + filters + listOf("--", dir.path)
-                val (files, problem) = run(cmd)
-                if (problem != null && files.isEmpty()) return@io ToolResult.error("failed", problem)
-                val shown = ShellFiles.searchPage(files, sort, offset, limit)
-                results(Rows(shown.map { it.describe() }, files.size, problem), offset, "")
+                run(cmd, sort, offset, limit)
             }
 
             private fun results(page: Rows, offset: Int, via: String): ToolResult {
@@ -180,22 +177,28 @@ class FileTools @Inject constructor(@ApplicationContext private val context: Con
             }
 
             /** Runs rg with a deadline; output is read on its own thread so a hung rg cannot block forever. */
-            private suspend fun run(cmd: List<String>): Pair<List<File>, String?> {
+            private suspend fun run(cmd: List<String>, sort: String?, offset: Int, limit: Int): ToolResult {
                 val p = ProcessBuilder(cmd).start()
-                val out = java.util.Collections.synchronizedList(ArrayList<String>())
+                val hits = ShellFiles.SearchHits(sort, offset, limit)
                 val err = StringBuilder()
-                val reader = kotlin.concurrent.thread(isDaemon = true) { runCatching { p.inputStream.bufferedReader().forEachLine { if (out.size < ShellFiles.MAX_HITS) out += it } } }
+                var readFailure: Throwable? = null
+                val reader = kotlin.concurrent.thread(isDaemon = true) {
+                    readFailure = runCatching {
+                        p.inputStream.bufferedReader().forEachLine { if (it.isNotBlank()) hits.add(File(it)) }
+                    }.exceptionOrNull()
+                }
                 val errReader = kotlin.concurrent.thread(isDaemon = true) { runCatching { err.append(p.errorStream.bufferedReader().readText().take(2000)) } }
                 val done = try { runInterruptible { p.waitFor(60, TimeUnit.SECONDS) } } finally { if (p.isAlive) p.destroyForcibly() }
                 reader.join(2_000); errReader.join(500)
-                val files = out.filter { it.isNotBlank() }.map { File(it) }
+                if (reader.isAlive) return ToolResult.error("failed", "Timed out reading search results — narrow 'dir' or 'name'")
+                if (done) readFailure?.let { throw it }
                 val problem = when {
                     !done -> "search stopped after 60s; results are partial — narrow 'dir' or 'name'"
-                    files.size == ShellFiles.MAX_HITS -> "stopped at ${ShellFiles.MAX_HITS} matches"
-                    p.exitValue() == 2 && files.isEmpty() -> "search failed: ${err.toString().trim().ifEmpty { "invalid pattern" }}"
-                    else -> null
+                    p.exitValue() == 2 && hits.total == 0 -> "search failed: ${err.toString().trim().ifEmpty { "invalid pattern" }}"
+                    else -> hits.note
                 }
-                return files to problem
+                if (problem != null && hits.total == 0) return ToolResult.error("failed", problem)
+                return results(Rows(hits.takePage().map { it.describe() }, hits.total, problem), offset, "")
             }
         },
         object : Tool("file_list", ToolGroup.Files, Risk.read, false, "List a directory (size, modified time).$PRIVATE_NOTE", {

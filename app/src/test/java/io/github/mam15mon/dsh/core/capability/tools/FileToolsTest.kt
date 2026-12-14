@@ -1,7 +1,6 @@
 package io.github.mam15mon.dsh.core.capability.tools
 
 import android.app.Application
-import android.os.Binder
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
@@ -20,6 +19,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +29,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowEnvironment
+import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -61,8 +62,10 @@ class FileToolsTest {
     private fun bothPaths(check: () -> Unit) {
         check()
         val fs = ShellFiles(allowed = { it == dir.path || it.startsWith("${dir.path}/") })
-        val service = object : IShellService.Default() {
-            override fun asBinder() = Binder()
+        val service = object : IShellService.Stub(), IShellService by IShellService.Default() {
+            // Force the generated proxy and stub to round-trip offset + NUL + path through Parcel.
+            override fun queryLocalInterface(descriptor: String) = null
+            override fun asBinder() = this
             override fun fsList(path: String, recursive: Boolean, limit: Int) = fs.list(path, recursive, limit)
             override fun fsSearch(dir: String, name: String?, content: String?, regex: Boolean, limit: Int, sort: String?) =
                 fs.search(dir, name, content, regex, limit, sort)
@@ -70,7 +73,9 @@ class FileToolsTest {
             override fun fsOpen(path: String, mode: String) = ParcelFileDescriptor.open(fs.openable(path), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val binder = RootConnection::class.java.getDeclaredField("binder").apply { isAccessible = true }
-        binder.set(null, service)
+        val proxy = IShellService.Stub.asInterface(service)
+        assertNotSame(service, proxy)
+        binder.set(null, proxy)
         NativeRoot.setEnabled(app, true)
         try { check() } finally { NativeRoot.setEnabled(app, false); binder.set(null, null) }
     }
@@ -92,21 +97,57 @@ class FileToolsTest {
         }
     }
 
-    @Test fun searchSortsBeforePaging() {
-        val files = (0..31).map { dir.resolve("${it.toString().padStart(2, '0')}.txt").apply { writeText("x".repeat(it + 1)) } }
-        // Simulate unordered ripgrep output without requiring a host installation.
+    private fun rgOutput(files: List<File>) {
         app.filesDir.resolve("bin/rg").apply {
             parentFile!!.mkdirs()
-            writeText("#!/bin/sh\ncat <<'END'\n" + files.reversed().joinToString("\n") { it.path } + "\nEND\n")
+            writeText("#!/bin/sh\ncat <<'END'\n" + files.joinToString("\n") { it.path } + "\nEND\n")
             check(setExecutable(true))
         }
+    }
+
+    @Test fun searchSortsBeforePaging() {
+        val files = (0..31).map { dir.resolve("${it.toString().padStart(2, '0')}.txt").apply { writeText("x".repeat(it + 1)) } }
+        rgOutput(files.asReversed())
         bothPaths {
             val first = call("file_search") { put("sort", "name") }
             assertTrue(first.endsWith("/29.txt\n… (next offset=30, 2 remaining)"))
-            val last = call("file_search") { put("sort", "largest"); put("offset", 30) }
-            assertEquals(listOf("01.txt", "00.txt"), last.lines().drop(1).map { it.substringAfterLast('/') })
+            val last = call("file_search") { put("sort", "name"); put("offset", 30) }
+            assertEquals(listOf("30.txt", "31.txt"), last.lines().drop(1).map { it.substringAfterLast('/') })
             assertEquals("No files found.", call("file_search") { put("offset", Int.MAX_VALUE) })
             assertTrue(call("file_search") { put("limit", -1); put("offset", -1) }.endsWith("(next offset=1, 31 remaining)"))
+        }
+    }
+
+    @Test fun searchKeepsTheBestMatchesAcrossUnorderedPagesOverTheCap() {
+        repeat(ShellFiles.MAX_HITS + 30) { dir.resolve("$it.txt").createNewFile() }
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        // Half the largest files are beyond the old walk cutoff. Give the newest files a different order.
+        val largest = files.takeLast(60)
+        largest.forEach { it.writeText("x") }
+        val recent = largest.asReversed()
+        val future = System.currentTimeMillis() + 120_000
+        recent.forEachIndexed { i, file -> check(file.setLastModified(future - i * 1000)) }
+        fun page(sort: String, offset: Int) = call("file_search") { put("sort", sort); put("offset", offset) }
+        fun names(page: String) = page.lines().filter { it.startsWith("- ") }.map { it.substringAfterLast('/') }
+        val expected = mapOf(
+            "largest" to largest.map { it.name }.sorted(),
+            "recent" to recent.map { it.name },
+            "name" to files.map { it.name }.sorted().take(60),
+        )
+        bothPaths {
+            for ((sort, best) in expected) {
+                rgOutput(files)
+                val first = page(sort, 0)
+                rgOutput(files.asReversed())
+                val second = page(sort, 30)
+                assertEquals(sort, best, names(first) + names(second))
+                assertTrue(first.contains("next offset=30, 19970 remaining"))
+                assertTrue(second.contains("next offset=60, 19940 remaining"))
+                assertTrue(second.contains("limited to the top 20000 matches"))
+            }
+            val last = page("name", ShellFiles.MAX_HITS - 1)
+            assertEquals(1, names(last).size)
+            assertFalse(last.contains("next offset="))
         }
     }
 
