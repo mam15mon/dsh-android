@@ -4,6 +4,14 @@ import assert from 'node:assert/strict'
 import { TRACE_LIMIT, Trace, parseNotes, reflectionPrompt, setupExperience, traceLine, traced } from '../packages/plugin-guard/experience.js'
 
 const text = t => ({ isError: false, content: [{ type: 'text', text: t }] })
+const batch = (...statuses) => text(JSON.stringify({
+  completed: statuses.length, total: statuses.length,
+  stopReason: statuses.every(s => s === 'already_satisfied') ? 'already_satisfied' : 'completed',
+  steps: statuses.map((status, index) => ({
+    index, status, expected_result: true,
+    action_sent: ['previously_verified', 'verified_after_read'].includes(status) ? null : status === 'verified',
+  })),
+}))
 
 test('trace lines keep steps and effects, not typed text or screen contents', () => {
   assert.equal(traceLine('screen_tap', { text: '我的' }, text('Tapped [我的]\nEffect: page changed.\n-- screen --\n张三: 晚上吃饭')),
@@ -114,14 +122,15 @@ test('aborted turns, turns without app steps and declined reflection send no not
 test('simple navigation still closes the local route, without a reflection call', async () => {
   const h = harness()
   for (const name of ['app_launch', 'screen_read', 'screen_tap', 'screen_wait_until', 'screen_tap', 'screen_capture']) h.call(name, {}, text('ok'))
-  h.call('screen_repeat', { action: 'screen_read', count: 5 }, text('ok'))
+  h.call('screen_repeat', { action: 'screen_read', count: 5 }, batch(...Array(5).fill('observed')))
   await h.end('completed')
   assert.deepEqual(h.sent, [{ method: 'experience/turn', params: { sessionId: 's1', ok: true } }])
   assert.deepEqual(h.metered, [])
 })
 
-test('a recovered error, loop warning or ineffective action warrants reflection subject to budget', async () => {
-  for (const result of [{ isError: true }, text('[Loop guard] change approach'), text('Effect: nothing changed on screen.')]) {
+test('a recovered error, loop warning, rate limit or ineffective action warrants reflection subject to budget', async () => {
+  for (const result of [{ isError: true }, text('[Loop guard] change approach'), text('Effect: nothing changed on screen.'),
+    text('{"action_sent":true}\nTapped [刷新]\nEffect: the app says "操作过于频繁，请稍后再试". Stop repeating this action.')]) {
     const h = harness()
     h.call('screen_tap', {}, result)
     h.call('screen_tap', {}, text('Tapped [下一步]'))
@@ -135,12 +144,58 @@ test('a recovered error, loop warning or ineffective action warrants reflection 
   assert.deepEqual(limited.sent.map(s => s.method), ['experience/turn'])
 })
 
-test('count batch actions individually, excluding waits and reads', async () => {
-  for (const count of [2, 3]) {
+test('satisfied, restored, observed and unsent steps only close the local route', async () => {
+  const h = harness()
+  h.call('app_launch', { package: 'com.shop' }, text('Launched 商城'))
+  const steps = Array(3).fill({ action: 'screen_tap' })
+  h.call('screen_batch', { steps }, batch('already_satisfied', 'already_satisfied', 'already_satisfied'))
+  h.call('screen_repeat', { action: 'screen_scroll', count: 4 }, batch('previously_verified', 'verified_after_read', 'verified', 'verified'))
+  h.call('screen_find_and_tap', {}, batch('already_satisfied'))
+  h.call('screen_set_quantity', {}, batch('previously_verified'))
+  h.call('screen_tap', {}, text('{"action_sent":false}'))
+  await h.end('completed')
+  assert.deepEqual(h.sent, [{ method: 'experience/turn', params: { sessionId: 's1', ok: true } }])
+  assert.deepEqual(h.metered, [])
+})
+
+test('only verified actions sent in this batch enter the complex path and its trace', async () => {
+  const h = harness()
+  const steps = [
+    { action: 'screen_wait' }, { action: 'screen_read' },
+    { action: 'screen_tap', args: { text: '已满足' } },
+    { action: 'screen_tap', args: { text: '订单' } },
+    { action: 'screen_type', args: { text: 'private' } },
+    { action: 'screen_tap', args: { text: '查询' } },
+  ]
+  h.call('screen_batch', { steps }, batch('observed', 'observed', 'already_satisfied', 'verified', 'verified', 'verified'))
+  await h.end('completed')
+  assert.equal(h.metered.length, 1)
+  const prompt = h.sent[1].llm.messages[0].content[0].text
+  assert.match(prompt, /订单.*typed text.*查询/s)
+  assert.doesNotMatch(prompt, /已满足|private/)
+})
+
+test('a stopped batch retains verified progress and the obstacle, excluding the unconfirmed write', () => {
+  const t = new Trace()
+  const steps = ['订单', '查询'].map(text => ({ action: 'screen_tap', args: { text } }))
+  const receipt = { completed: 1, total: 2, stopReason: 'expect_unconfirmed', steps: [
+    { index: 0, status: 'verified', action_sent: true },
+    { index: 1, status: 'expect_unconfirmed', action_sent: true },
+  ] }
+  t.record({ name: 'screen_batch', arguments: { steps } },
+    { ...text(`Error: [expect_unconfirmed]\n${JSON.stringify(receipt)}`), isError: true })
+  assert.equal(t.actions, 1)
+  assert.equal(t.obstructed, true)
+  assert.match(t.text(), /订单.*verified.*expect_unconfirmed/s)
+  assert.doesNotMatch(t.text(), /查询/)
+})
+
+test('a repeat with three verified scrolls warrants reflection only after completion', async () => {
+  for (const reason of ['completed', 'aborted']) {
     const h = harness()
-    const steps = ['screen_wait', 'screen_read', ...Array(count).fill('screen_tap')].map(action => ({ action }))
-    h.call('screen_batch', { steps }, text('ok'))
-    await h.end('completed')
-    assert.equal(h.metered.length, count === 3 ? 1 : 0)
+    h.call('screen_repeat', { action: 'screen_scroll', args: { direction: 'down' }, count: 3 }, batch('verified', 'verified', 'verified'))
+    await h.end(reason)
+    assert.equal(h.sent[0].method, 'experience/turn')
+    assert.equal(h.metered.length, reason === 'completed' ? 1 : 0)
   }
 })

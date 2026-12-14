@@ -190,7 +190,7 @@ export function screenSection(descriptors = []) {
   const has = name => descriptors.some(d => d.name === name)
   const lines = [
     'Operating apps on screen:',
-    'Use the background screen (agent) by default, screen: "main" only for the user’s screen. Without Shizuku actions use their screen.',
+    'For screen tools, omitting screen uses the background screen only if it already exists, otherwise the user’s main screen. Set screen: "agent" for background only or screen: "main" for the user’s screen. Check screen in the receipt.',
     'For login, captcha, payment, protected pages or decisions only the user can make, ' +
       (has('hand_to_user') ? 'call hand_to_user(reason, kind) and recheck after handoff.' : 'stop for the user.') + ' Never guess or enter credentials.',
     'Use returned effects and nodes before reading again. "Effect: switched to <app>" means the foreground app changed. "Effect: nothing changed on screen." or a loop-guard warning means change approach or stop. Respect pacing and stop on rate limits.',
@@ -224,7 +224,7 @@ export function systemPromptSection(locale, descriptors = [], {
   if (preset === PRESETS.readOnly) lines.push('仅可查看 (read-only) refuses calls needing approval. Explain when a permission change is required.')
   else if (!unattended) {
     lines.push('Changes may require approval.')
-    if (descriptors.some(d => d.risk === 'dangerous')) lines.push('Dangerous device actions always ask.')
+    if (descriptors.some(d => d.risk === 'dangerous')) lines.push('Verify authorization for dangerous actions. Full access may approve them automatically.')
     if (write && (preset === PRESETS.ask || preset === PRESETS.full)) lines.push('Built-in write/edit inside private HOME or temp run without approval.')
   }
   if (!descriptors.length) lines.push('This conversation has no device tools.')

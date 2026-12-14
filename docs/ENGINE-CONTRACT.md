@@ -233,15 +233,15 @@ an offset past its log (`LogSeqs`), never treating a seq as a cross-generation i
 - `android/session/mode { sessionId, mode: null | SessionMode }` → `{}` (plugin-mode, through patch 10; §2.5). **The app
   sends it right after `android/session/permission`, before each `session/prompt`** (also after a resume).
 - handles server requests `approval/request` (answer `allowed-once | rejected | cancelled`; requests from subagents carry `rootSessionId`, which owns the approval) and `user-question/ask` (`ask_user_question` tool, plan mode); consumes `session.event` / `session.status` notifications.
-- Approval friction (plugin-guard, before anything reaches the app): read-only shell commands (`ls`, `cat`, `grep`,
-  `getprop`, `dumpsys`, `settings get`, `pm list`, … with no output redirect; hardline-parsed) run without asking in
-  every mode; `write`/`edit` inside `HOME`/`TMPDIR` run without asking unless the mode is 仅可查看 or unknown; a
-  `sensitive` device tool asks once per conversation (after one `allowed-once`, later calls of that tool in the same
-  root session run directly; the `reason` says so). `dangerous` tools always ask.
-- What reaches the app is answered by the conversation's mode (`SessionStore.approve`): `read-only` rejects,
-  `danger-full-access` allows everything but `dangerous`, `workspace-write` shows a card (允许一次 / 本会话允许 / 拒绝).
-  本会话允许 is app-side: later requests for that tool in the same root session are answered `allowed-once` without a
-  card. `dangerous` tools always show a card.
+- In attended conversations, plugin-guard allows read-only shell commands (as classified by the command rules)
+  and `sensitive` device reads without a tool approval, including in 仅可查看. Built-in `write`/`edit` inside
+  `HOME`/`TMPDIR` run without approval in `workspace-write` and `danger-full-access`. Mode restrictions and Android
+  permissions still apply.
+- For calls requiring approval, `read-only` refuses and `workspace-write` normally shows a card. The app remembers
+  本会话允许 for that tool in the root session. A `dangerous` tool cannot use a session grant. Under
+  `danger-full-access`, `SessionStore.approve` automatically allows even `file_delete` and `setting_put`.
+  `sms_send`, `notification_reply` and `rule_get` still need confirmation. In both writable presets,
+  `rule_create` and `rule_update` ask separately on the exact validated automation before saving.
 - Unattended (`auto_…`) sessions: the model gets a runtime-context note (nobody is watching, only the rule's tools run,
   unlock-waiting tools listed from metadata, finish with a notification-sized result); `user-question/ask` is never sent
   for them — plugin-guard answers "nobody is available" itself. No engine-side auto-allow of writes there.
@@ -311,7 +311,7 @@ A conversation's mode (issue #3) limits its tools and adds prompt text. The app 
 (`core/model/SessionMode.kt`, Settings → 会话模式) and sends the resolved mode; the engine stores nothing.
 
 ```ts
-interface SessionMode {          // `mode` of android/session/mode; null = unrestricted (forget)
+interface SessionMode {          // `mode` of android/session/mode, null forgets the selection
   id: string                     // "default" | "phone" | "code" | "chat" | "u_…" (user modes)
   name: string                   // display name (model-facing heading)
   prompt?: string                // extra system-prompt text (≤ 8000 chars)
@@ -319,13 +319,20 @@ interface SessionMode {          // `mode` of android/session/mode; null = unres
   tools?: string[]               // built-in categories offered; absent = all
                                  //   shell: bash, pwsh, terminal_*, job_*   files_read: read, read_image, glob, grep
                                  //   files_write: write, edit   web: web_search, web_fetch
-                                 //   subagent: subagent, subagent_fork, list_subagent_models, send_message, interrupt_agent, list_agents
+                                 //   subagent: subagent, subagent_fork, list_subagent_models, send_message, interrupt_agent, list_agents, wait_agent
                                  //   extensions: tools of third-party plugins (js patch 19 ownership) and of MCP servers (mcp__*)
   skills?: boolean               // false hides the `skill` tool (and with it dsh's skill catalog); default true
+  allowedTools?: string[]        // exact names approved by the automation owner, [] permits none
 }
 ```
 
-Tools in no category (ask_user_question, todo_write, goals, working_directory, exit_plan_mode, …) are never hidden.
+Category filters leave uncategorized tools such as `ask_user_question` and `todo_write` available. The built-in
+`chat` mode keeps questions and web tools and additionally hides `schedule_*`, `working_directory` and subagent tools.
+An explicit `allowedTools` list excludes every unlisted name, including uncategorized tools. A listed name may bypass
+only these extra chat exclusions. It must still pass `skills`, `deviceGroups` and `tools` as applicable. For example,
+chat can expose a listed `schedule_view`, but `wait_agent` still requires the `subagent` category. An `auto_…` root
+without a list exposes no tools. The same checks apply to its subagents, including after resume.
+
 `extensions` must be listed for a restricted mode to keep plugin and MCP tools: the read-only built-in modes leave it
 out (nothing says a plugin tool only reads); a user mode that lists every built-in category should get it on migration.
 Unknown category ids are ignored; the default mode (`{ id: "default" }`, nothing restricted) changes nothing.
@@ -338,7 +345,8 @@ on `agent/created` (new, resumed, cleared, compacted) and when the app sends the
 - the prompt text, a `# Conversation mode: <name>` heading and (when tools are limited) a note that missing tools are
   unavailable here go into a per-agent section `android:mode` (order 150, not interpolated); the `system-prompt/assemble`
   waterfall drops `tool:<name>` guidance sections of excluded tools (bash and jobs render theirs unconditionally);
-  plugin-guard's phone-context section describes only the device tools / shell the agent sees;
+  plugin-guard's phone context uses the root permission preset and the agent's available tools, including the catalog.
+  The `ui:deliverable-file-references` section gives a short `present` hint, omitted in chat or when `present` is excluded.
 - the root session's log gets the plugin record `plugin:android-mode/selected { id, name }` when the mode differs from
   the last record (a log without one is the default mode). It is `ignorable` and never model-visible; the app does not
   store it (`UNLOGGED`), the session row already has `modeId`.
@@ -350,19 +358,23 @@ session's mode excludes (`not_authorized`). `capability/list` stays global.
 #### 2.5.1 Deferred tools (issue #36)
 
 Tool definitions are input on every request; with all device groups a bare "Hi" cost ~19k input tokens, ~90 % of
-them schemas. plugin-mode (`deferred.js`) therefore loads definitions on demand, in every mode:
+them schemas. plugin-mode (`deferred.js`) loads eligible definitions on demand. Sessions with `allowedTools` get the
+permitted intersection up front, without a catalog or loader.
 
 - **Always loaded** (when the mode offers them): bash, read, read_image, write, edit, glob, grep, web_search, web_fetch,
-  skill, ask_user_question, todo_write, the goal tools, `load_tools`, and any built-in not listed below.
+  skill, ask_user_question, todo_write, the goal tools, and any built-in outside the deferred groups. The loader
+  itself is available only with a catalog.
 - **Deferred**: every device tool, every third-party plugin / MCP tool, and the built-in groups `jobs` (job_*),
-  `subagents` (subagent, subagent_fork, list_subagent_models, send_message, interrupt_agent, list_agents) and `session`
+  `subagents` (the entire `subagent` category including `wait_agent`), `schedule` (`schedule_*`) and `session`
   (working_directory, exit_plan_mode). They are hidden with the same per-agent `tools.restrict({ deny })` as excluded
   tools and listed in a per-agent section `android:deferred-tools` (order 160; `# Tools loaded on demand`, one line per
   group: id, short summary, tool names; extension tools with a one-sentence hint). Fewer than 3 deferrable tools are
   simply loaded (no catalog, no loader).
-- `load_tools { names: string[] }` takes tool and/or group names, adds them to the conversation's loaded set (per root
-  session, shared by subagents) and re-applies the restriction; the next step's request offers them. Excluded or unknown
-  names are reported back. No approval (it only changes what the model may call).
+- `load_tools { names: string[] }` prefers all exact names needed next in one call. Group ids and `group:<id>`
+  are also accepted. The next request offers the additions throughout the root session, including to subagents.
+  Excluded or unknown names are reported back. Loading grants no execution approval. The catalog retains the
+  `tool:schedule` rule to create or modify schedules only on explicit request, including prior explicit authorization
+  for the running scheduled task.
 - **Caching**: loading only adds tools. The catalog lists every deferred tool whether loaded or not, the `tool:<name>`
   guidance sections of deferred built-ins are always dropped (the catalog line carries their gist), and plugin-guard's
   phone section counts deferred tools as available (`androidToolScope.deferred(name, agent)`), so the system prompt does
@@ -371,8 +383,8 @@ them schemas. plugin-mode (`deferred.js`) therefore loads definitions on demand,
   (`defer_loading` + a `tool_addition` system block), other routes resend the tool list once per load.
 - **Persistence**: the loaded set is the deferrable tools the session's logged request header already offers plus the
   plugin records `plugin:android-mode/tools-loaded { names }` (ignorable, never model-visible) the loader writes, so a
-  resumed conversation (and one started before this change, whose header lists every tool) never loses a tool.
-- Row config `deferTools: false` (android-mode) loads everything up front.
+  resumed conversation keeps previously loaded tools within its current permissions.
+- Row config `deferTools: false` (android-mode) loads all permitted tools up front.
 
 ### 2.6 Extensions — `@dsh-android/plugin-extensions`
 
@@ -534,9 +546,17 @@ A `socketpair(AF_UNIX, SOCK_STREAM)`; Node opens it with `new net.Socket({ fd })
   Standalone engines without an app bridge and SSH sessions do not use this channel.
 - `capability/invoke { sessionId, callId, tool, args, timeoutMs? }` → `ToolResult` (`timeoutMs` is the execution budget, see §3.1)
 - `command-policy/get {}` → `{ disabledBuiltIns: string[], customRules: CustomCommandRule[] }`. `plugin-guard` reads the app's saved policy before checking a shell invocation and reads it again after an approval. If the app channel fails, that invocation fails. A standalone engine without the app uses the built-in defaults.
-- `experience/turn { sessionId, ok }` → `{ reflect: boolean, package?, label? }` — a root turn that used app/screen
-  tools ended (`ok`: `turn/end` reason `completed`). The app records the turn's tap route (App 经验库) and says whether
-  the plugin should reflect on it (successful, in an app, setting 任务结束后自动总结经验 on).
+- `experience/turn { sessionId, ok }` → `{ reflect: boolean, package?, label? }` — sent once at root turn end after
+  any `app_*`, `screen_*` or `hand_to_user` result, including simple and interrupted turns. `ok` is true only when
+  the `turn/end` reason is `completed`. The app closes the local trace and records eligible tap routes.
+  It permits reflection for successful turns in a known app with
+  任务结束后自动总结经验 on and no loop-guard stop.
+  The plugin makes at most one tool-free model call, only for `completed` turns with `reflect: true`, a package,
+  a model route and remaining budget. It requires at least three screen actions or an obstacle (tool error,
+  no change, loop warning or the app's rate-limit notice). Reads, screenshots and waits do not count.
+  For batch receipts, including `screen_repeat`, `screen_find_and_tap` and `screen_set_quantity`, count only
+  steps with `action_sent: true` and `status: "verified"`. Observations, previously verified or already satisfied
+  steps and verification by rereading add nothing.
 
 ```ts
 interface ToolDescriptor {
@@ -562,6 +582,15 @@ change re-lists the tools and re-bills the cached prompt. Availability is report
 user changes which tool groups are enabled.
 
 The app is authoritative for: which groups are enabled, runtime permissions, lock-state waiting (a `needsUnlock` call while locked is held by the app, which posts a "continue after unlock" notification; the request resolves after unlock, or with `waiting_for_user` when the budget runs out), and unattended whitelists.
+
+For `screen_*` tools, omitting `screen` uses an existing background screen for this conversation, otherwise the user's
+main screen. Use `screen: "agent"` to require a background screen or `screen: "main"` to target the user's screen.
+Launch tools such as `app_launch` and `app_open_link` can create a background screen. Check the actual screen in the receipt.
+Prefer `screen_batch` for short same-screen sequences when available. Check `completed`, `stopReason` and step
+receipts before continuing. Verify `expect` against `expected_result` and never replay a completed or unconfirmed write.
+
+On a device error the plugin puts `[code]` on the first line (the executor may prefix `Error: `) and any JSON
+receipt on the second for RunWatch. Identical message and content blocks appear once. Distinct details follow.
 
 ### 3.1 Timeouts and cancellation
 
@@ -603,7 +632,9 @@ later, or send an SMS twice after a retry). The rules:
   every step; counting it at full weight made a 10-step task look like ~130k tokens (before deferred tools, §2.5.1; ~5k now plus what a conversation loads). The cost limit uses real prices.
 
 ## 4. dsh-side responsibilities (js/)
-- `@dsh-android/plugin-device`: registers every `ToolDescriptor` as a dsh tool; maps `risk` → dsh approval requirement (`read` auto; others ask); per-tool timeouts from `ToolDescriptor.timeoutMs` and `capability/cancel` on timeout/abort (§3.1).
+- `@dsh-android/plugin-device` registers every `ToolDescriptor` as a dsh tool. It leaves `read` calls alone and
+  raises an `allow` to `ask` for other risks. Plugin-guard and the app resolve that decision (§2). Tool deadlines
+  use `ToolDescriptor.timeoutMs`, with `capability/cancel` on timeout or abort (§3.1).
 - `@dsh-android/plugin-account`: loopback OAuth callback server + account SDK methods/notifications (§2.4).
 - `@dsh-android/plugin-mode`: session modes (§2.5): per-conversation tool restriction + guard, skills switch, mode prompt
   section, selection record; deferred tools and `load_tools` (§2.5.1).
@@ -611,7 +642,7 @@ later, or send an SMS twice after a retry). The rules:
   cwd and any `cd` earlier in the command); `android/command-policy/check { command, draft? }` checks a sample with the same matcher and engine default directory. This SDK method does not dispatch the command. Approval policy (§2); token/cost budget enforcement from `budget/update`;
   system-prompt section describing the phone context and the tool-priority rule (system API > intent/deeplink >
   Shizuku > accessibility clicks), whose "works while locked" examples are derived from `needsUnlock:false`
-  descriptors; unattended-run context; post-turn reflection for the App 经验库 (`experience.js`: one tool-free call
+  descriptors; unattended-run context; optional post-turn reflection for the App 经验库 (§3, `experience.js`: at most one tool-free call
   with the session's model over a ≤3k-char step trace, metered into the budget ledger); dsh `ctx.logger` warnings/errors mirrored to stderr (`[dsh:<name>] warn: …` in
   engine.log); third-party models' reasoning levels for the composer (`android/models/reasoning`, §2).
 - Profile also mounts `dsh-time-context` and `dsh-tool-ask-user`, and disables `otel` and `llm-pi-ai` (cold start:

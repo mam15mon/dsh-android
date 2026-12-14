@@ -779,6 +779,14 @@ if (PHASES.has('F')) {
     check('F: chat keeps questions and web, omits unrelated tools and guidance',
       offered.includes('ask_user_question') && offered.includes('web_fetch') && !offered.some(n => /^(schedule_|working_directory|.*agent|load_tools)/.test(n)) &&
         sys(chatRequest).includes('仅可查看') && !/HARDLINE_BLOCKED|scheduled task|Use present|working_directory|wait_agent/.test(sys(chatRequest)), offered.join(','))
+    const auto = `auto_1_${Date.now()}`
+    await sdk.request('android/session/mode', { sessionId: auto, mode: {
+      id: 'u_web', tools: ['web'], deviceGroups: [], skills: false, allowedTools: ['web_fetch', 'bash', 'skill', 'wait_agent'],
+    } })
+    await sdk.request('session/prompt', { sessionId: auto, contentBlocks: [{ type: 'text', text: 'AUTOCHECK' }] })
+    await withTimeout(sdk.request('session/wait', { sessionId: auto }), 60_000, 'prompt F automation')
+    const approved = fnames(requests.find(r => JSON.stringify(r.body?.messages ?? []).includes('AUTOCHECK')))
+    check('F: automation exposes only approved tools permitted by the mode', approved.join(',') === 'web_fetch', approved.join(','))
     // A model the account may not use: MODEL_NOT_AVAILABLE, not AUTH.
     await withTimeout(sdk.request('initialize', { cwd: home, provider: 'fake', model: 'locked-chat', approvalRequests: true, capabilities: { userQuestions: true } }), 60_000, 'initialize F locked')
     const locked = `f3-${Date.now()}`

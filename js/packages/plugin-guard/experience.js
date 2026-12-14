@@ -9,6 +9,7 @@ export const TRACE_LIMIT = 3000
 export const MAX_NOTES = 3
 const MIN_ACTIONS = 3
 const isAction = name => name.startsWith('screen_') && !['screen_read', 'screen_capture', 'screen_wait', 'screen_wait_until'].includes(name)
+const BATCH_ACTIONS = new Set(['screen_batch', 'screen_repeat', 'screen_find_and_tap', 'screen_set_quantity'])
 const KINDS = new Set(['entry', 'trap', 'fact'])
 const REFLECT_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_TOKENS = 1500
@@ -39,28 +40,45 @@ function argsOf(name, a = {}) {
 }
 
 const RESULT_LINE = /^(Tapped|Launched|Opened|Effect:|\[Loop guard]|Noted|Already noted|Confirmed|Updated|Removed)/
+const OBSTACLE = /^(?:Effect: (?:nothing changed|the app says )|\[Loop guard])/m
+const resultText = result => (result?.content ?? []).filter(c => c?.type === 'text').map(c => c.text).join('\n')
+
+function stepLabel(name, args) {
+  const a = argsOf(name, args ?? {}).filter(v => v !== undefined && v !== '').join(', ')
+  return `${name}(${a})`
+}
 
 /** One trace line: `screen_tap("我的") → Tapped [我的] | Effect: …` or `→ error code: message`. */
-export function traceLine(name, args, result) {
-  const a = argsOf(name, args ?? {}).filter(v => v !== undefined && v !== '').join(', ')
-  const text = (result?.content ?? []).filter(c => c?.type === 'text').map(c => c.text).join('\n')
+export function traceLine(name, args, result, text = resultText(result)) {
   let out
   if (result?.isError) out = `error ${result.error?.info?.code ?? ''}: ${short(result.error?.message ?? text, 100)}`.replace('error :', 'error:')
   else out = text.split('\n').map(l => l.trim()).filter(l => RESULT_LINE.test(l)).slice(0, 3).map(l => short(l)).join(' | ') || 'ok'
-  return `${name}(${a}) → ${out}`
+  return `${stepLabel(name, args)} → ${out}`
 }
 
 /** Per-root trace of the current turn, capped at [TRACE_LIMIT] characters (oldest dropped). */
 export class Trace {
   constructor() { this.lines = []; this.size = 0; this.actions = 0; this.obstructed = false }
   record({ name, arguments: args }, result) {
-    const line = traceLine(name, args, result)
-    this.push(line)
-    if (result.isError || /→ .*?(?:Effect: nothing changed|\[Loop guard])/.test(line)) this.obstructed = true
-    if (this.obstructed) return
-    if (name === 'screen_batch') this.actions += args.steps.filter(step => isAction(step.action)).length
-    else if (name === 'screen_repeat') this.actions += isAction(args.action) ? args.count : 0
-    else if (isAction(name)) this.actions++
+    const text = resultText(result)
+    if (result.isError || OBSTACLE.test(text)) this.obstructed = true
+    if (BATCH_ACTIONS.has(name)) {
+      // BatchProgress is on line one, or just after the error code for a stopped batch.
+      const line = text.split('\n', 2)[result.isError ? 1 : 0]
+      if (line?.startsWith('{')) {
+        const sent = JSON.parse(line).steps.filter(s => s.action_sent === true && s.status === 'verified')
+        this.actions += sent.length
+        for (const { index } of sent) {
+          const step = name === 'screen_batch' ? args.steps[index] : args
+          const label = step.action ? stepLabel(step.action, step.args) : stepLabel(name, args)
+          this.push(`${label} → verified`)
+        }
+        if (!result.isError && sent.length) return
+      }
+    } else if (!result.isError && isAction(name)) {
+      if (!text.startsWith('{') || JSON.parse(text.split('\n', 1)[0]).action_sent === true) this.actions++
+    }
+    this.push(traceLine(name, args, result, text))
   }
   push(line) {
     this.lines.push(line)

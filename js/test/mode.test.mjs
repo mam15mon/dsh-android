@@ -403,12 +403,46 @@ test('real engine sections retain authorization only where applicable and shorte
   assert.deepEqual(withoutHiddenToolSections(sections, normalizeMode({ id: 'default', allowedTools: ['schedule_edit'] })), [schedule])
 })
 
-test('automation allowlist takes precedence over chat exclusions without offering a loader', () => {
+test('automation approvals intersect the mode for both root and child, including wait_agent', () => {
+  const h = harness({ deferTools: true, builtin: [...BUILTIN, ...deferredNames, 'mcp__test'] })
+  const root = h.makeAgent('auto_1_test')
+  const child = h.makeAgent('child', root.id)
+  const allowedTools = ['web_fetch', 'skill', 'bash', 'mcp__test', 'screen_tap', 'subagent', 'wait_agent']
+  const send = mode => h.method('android/session/mode')({ sessionId: root.id, mode: { ...mode, allowedTools } })
+  send({ id: 'u_web', tools: ['web'], skills: false, deviceGroups: [] })
+  for (const agent of [root, child]) {
+    const deny = agent.scope.restrictions[0].deny
+    assert.ok(!deny.includes('web_fetch'))
+    assert.equal(h.guard({ name: 'web_fetch', agent }), undefined)
+    for (const name of allowedTools.slice(1)) {
+      assert.ok(deny.includes(name), name)
+      assert.match(h.guard({ name, agent }), /not available in this conversation's mode/)
+    }
+    assert.match(h.guard({ name: 'web_search', agent }), /not approved/)
+  }
+  send({ id: 'phone', tools: ['subagent'] })
+  for (const agent of [root, child]) {
+    assert.ok(!agent.scope.restrictions[0].deny.includes('wait_agent'))
+    assert.equal(h.guard({ name: 'wait_agent', agent }), undefined)
+  }
+})
+
+test('explicit approvals lift only the extra chat exclusions, without offering a loader', () => {
   const h = harness({ deferTools: true, builtin: [...BUILTIN, ...deferredNames] })
-  const agent = h.makeAgent('auto_chat')
-  const allowedTools = ['schedule_view', 'working_directory', 'wait_agent']
-  h.method('android/session/mode')({ sessionId: 'auto_chat', mode: { ...CHAT, allowedTools } })
-  const deny = agent.scope.restrictions[0].deny
-  for (const name of allowedTools) assert.ok(!deny.includes(name) && !h.guard({ name, agent }))
-  for (const name of ['schedule_edit', 'web_fetch', 'screen_tap', LOADER]) assert.ok(deny.includes(name))
+  const root = h.makeAgent('auto_chat')
+  const allowedTools = ['schedule_view', 'working_directory', 'wait_agent', 'subagent', 'screen_tap', 'skill']
+  h.method('android/session/mode')({ sessionId: root.id, mode: { ...CHAT, allowedTools } })
+  const child = h.makeAgent('child', root.id)
+  h.emit('agent/created', { agent: child })
+  for (const agent of [root, child]) {
+    const deny = agent.scope.restrictions[0].deny
+    for (const name of ['schedule_view', 'working_directory']) {
+      assert.ok(!deny.includes(name))
+      assert.equal(h.guard({ name, agent }), undefined)
+    }
+    for (const name of ['schedule_edit', 'web_fetch', 'wait_agent', 'subagent', 'screen_tap', 'skill', LOADER]) {
+      assert.ok(deny.includes(name), name)
+      assert.ok(h.guard({ name, agent }), name)
+    }
+  }
 })

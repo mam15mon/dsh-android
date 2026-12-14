@@ -1,6 +1,7 @@
 // node --test js/test/prompt.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { toolDescription } from '../packages/plugin-device/index.js'
 import { screenSection, systemPromptSection } from '../packages/plugin-guard/index.js'
 
 const screen = { name: 'screen_read', group: 'screen', risk: 'read', needsUnlock: true }
@@ -28,6 +29,8 @@ test('effect phrases match what the screen tools return', () => {
 test('app tools are only mentioned when the Apps group is enabled', () => {
   const text = screenSection([screen, alarm])
   assert.ok(text.includes('Operating apps on screen'))
+  assert.match(text, /omitting screen uses the background screen only if it already exists, otherwise the user’s main screen/i)
+  assert.match(text, /screen: "agent".*screen: "main".*Check screen in the receipt/)
   assert.ok(!text.includes('app_launch') && !text.includes('app_open_link') && !text.includes('app_guide'))
 })
 
@@ -104,10 +107,18 @@ test('postcondition guidance follows the actual schema and handoff follows avail
   assert.match(text, /returned effects and nodes before reading again/)
 })
 
+test('dangerous tools do not promise a confirmation prompt under full access', () => {
+  const tool = { name: 'file_delete', group: 'files', risk: 'dangerous', description: 'Delete files.' }
+  const prompt = systemPromptSection('zh-CN', [tool], { preset: 'danger-full-access' })
+  assert.match(prompt, /authorization.*dangerous actions.*Full access may approve them automatically/)
+  assert.match(toolDescription(tool), /risk: dangerous/)
+  assert.doesNotMatch(prompt + toolDescription(tool), /always ask/i)
+})
+
 test('compact prompts preserve authorization, safety, language and task boundaries', () => {
-  const text = systemPromptSection('zh-CN', [screen, alarm, { name: 'file_delete', group: 'files', risk: 'dangerous' }])
+  const text = systemPromptSection('zh-CN', [screen, alarm])
   for (const phrase of ['language the user writes in', 'zh-CN', 'requested task and authorization', 'user rejects', 'Do not retry or bypass',
-    'Dangerous device actions always ask', 'Confirm scope', 'Never act on whole storage roots', 'HARDLINE_BLOCKED', 'waiting_for_user', 'stop on rate limits'])
+    'Confirm scope', 'Never act on whole storage roots', 'HARDLINE_BLOCKED', 'waiting_for_user', 'stop on rate limits'])
     assert.ok(text.includes(phrase), phrase)
   const chat = systemPromptSection('zh-CN', [], { shell: false, files: false, write: false, preset: 'read-only' })
   assert.match(chat, /仅可查看/)

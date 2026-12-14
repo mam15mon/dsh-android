@@ -107,8 +107,9 @@ export const restricts = mode => mode !== undefined && (mode.deviceGroups !== nu
  */
 export function excludes(mode, toolName, descriptorOf = () => undefined, isExtension = () => false) {
   if (mode === undefined) return false
-  if (mode.allowedTools != null) return !mode.allowedTools.has(toolName)
-  if (mode.id === 'chat' && (toolName === 'working_directory' || toolName.startsWith('schedule_') || isSubagent(toolName))) return true
+  if (mode.allowedTools != null && !mode.allowedTools.has(toolName)) return true
+  // Explicit approval only lifts chat's extra exclusions. The mode's existing permissions still apply.
+  if (mode.id === 'chat' && mode.allowedTools == null && (toolName === 'working_directory' || toolName.startsWith('schedule_') || isSubagent(toolName))) return true
   if (toolName === SKILL_TOOL) return !mode.skills
   const device = descriptorOf(toolName)
   if (device !== undefined) return mode.deviceGroups !== null && !mode.deviceGroups.has(device.group)
