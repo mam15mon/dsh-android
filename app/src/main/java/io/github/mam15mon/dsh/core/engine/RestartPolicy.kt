@@ -4,7 +4,7 @@ import android.os.SystemClock
 
 /**
  * Crash-loop protection for the `:engine` process (docs/ARCHITECTURE.md): exponential backoff
- * (1 s, 2 s, 4 s) between automatic restarts and a circuit breaker that opens after [MAX_FAILURES]
+ * (1 s, 2 s) between automatic restarts and a circuit breaker that opens after [MAX_FAILURES]
  * unexpected exits or start failures within [WINDOW_MS] with no stable run in between.
  *
  * While the breaker is open nothing restarts the engine automatically and unattended starts
@@ -17,8 +17,9 @@ class RestartPolicy(private val clock: () -> Long = SystemClock::elapsedRealtime
     @Volatile var open: Boolean = false; private set
     val recentFailures: Int @Synchronized get() = failures.size
 
-    /** Records a crash; returns the delay before an automatic restart, or null when the breaker opened. */
+    /** Records a crash; returns the delay before an automatic restart, or null while the breaker is open. */
     @Synchronized fun recordFailure(): Long? {
+        if (open) return null
         val now = clock()
         failures.addLast(now)
         while (failures.isNotEmpty() && failures.first() < now - WINDOW_MS) failures.removeFirst()
@@ -26,7 +27,7 @@ class RestartPolicy(private val clock: () -> Long = SystemClock::elapsedRealtime
         return BASE_DELAY_MS shl (failures.size - 1)
     }
 
-    /** The engine stayed up for [STABLE_MS] (or a user restarted it from Doctor): forget past crashes. */
+    /** The engine stayed up for [STABLE_MS]: forget past crashes. */
     @Synchronized fun recordHealthy() { failures.clear(); open = false }
 
     companion object {

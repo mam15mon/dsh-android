@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.mam15mon.dsh.R
 import io.github.mam15mon.dsh.core.account.AccountRepository
 import io.github.mam15mon.dsh.core.capability.CapabilityHub
 import io.github.mam15mon.dsh.core.data.CommandPolicyRepository
@@ -285,13 +286,13 @@ class EngineManager @Inject constructor(
      * [sdk] for a prompt of a conversation running on [route] (its own model, #53; null = the default):
      * the credential / failed-route checks apply to that route, not to the default.
      */
-    suspend fun sdk(route: EngineRoute?): JsonRpcPeer = mutex.withLock {
+    suspend fun sdk(route: EngineRoute?, unattended: Boolean = false): JsonRpcPeer = mutex.withLock {
         val st = settingsAfterExit(exitImport, settings::current)
         val hasKey = secrets.read() != null
         val peer = sdk?.takeIf { _state.value == EngineState.Ready }?.let { peer ->
             val want = wantedRoute(st, hasKey)
             when {
-                sessions.get().hasEngineRuns() -> peer
+                sessions.get().hasEngineRuns() || (unattended && restarts.open) -> peer
                 st.engineExtraNodeOptions != startedNodeOptions -> { Log.i(TAG, "Node options changed: restarting engine"); shutdownLocked(); null }
                 // The device time zone changed since start: a new process picks it up (when idle, like a route change).
                 TimeZone.getDefault().id != startedTz -> { Log.i(TAG, "time zone changed: restarting engine"); shutdownLocked(); null }
@@ -307,7 +308,10 @@ class EngineManager @Inject constructor(
                 }
                 else -> { Log.i(TAG, "route changed: restarting engine"); shutdownLocked(); null }
             }
-        } ?: startLocked(st, hasKey)
+        } ?: run {
+            check(!unattended || !restarts.open) { context.getString(R.string.err_engine_crash_loop) }
+            startLocked(st, hasKey)
+        }
         val want = wantedRoute(st, hasKey)
         val deepSeek = route?.isDeepSeek ?: st.choice.isDeepSeek
         // The default route failed `initialize` (the engine runs on DeepSeek): prompts that need it say why.
@@ -321,9 +325,10 @@ class EngineManager @Inject constructor(
     }
 
     /** A ready peer for control traffic (account login, profile); never restarts a running engine. */
-    suspend fun control(): JsonRpcPeer = mutex.withLock {
+    suspend fun control(): JsonRpcPeer = mutex.withLock { controlLocked() }
+
+    private suspend fun controlLocked(): JsonRpcPeer =
         sdk?.takeIf { _state.value == EngineState.Ready } ?: startLocked(settingsAfterExit(exitImport, settings::current), secrets.read() != null)
-    }
 
     /** SessionStore is about to open (create/resume) an SDK session in the current generation. */
     override fun markSessionOpened() { sessionsOpened = true }
@@ -463,7 +468,12 @@ class EngineManager @Inject constructor(
             scope.launch { refreshCatalog(peer) }
             // bind = :engine process + service up (Android); boot = Node + dsh until account/state answers.
             Log.i(TAG, "engine gen $gen ready in ${startupMillis}ms (bind ${tBound - t0}, boot ${tBooted - tBound}, initialize ${System.currentTimeMillis() - tBooted})")
-            scope.launch { delay(RestartPolicy.STABLE_MS); if (generation == gen && sdk === peer) restarts.recordHealthy() }
+            scope.launch {
+                delay(RestartPolicy.STABLE_MS)
+                synchronized(this@EngineManager) {
+                    if (generation == gen && sdk === peer) restarts.recordHealthy()
+                }
+            }
             return@coroutineScope peer
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) { teardown(gen); killEngineProcess(); throw e }
@@ -515,7 +525,15 @@ class EngineManager @Inject constructor(
                 return@launch
             }
             Log.i(TAG, "keep-alive: starting the engine")
-            runCatching { control() }.onFailure { Log.w(TAG, "keep-alive start failed", it) }
+            runCatching { mutex.withLock { if (!restarts.open) controlLocked() } }.onFailure { Log.w(TAG, "keep-alive start failed", it) }
+        }
+    }
+
+    /** One explicit trial after a stop. Only a stable generation closes the breaker. */
+    private fun retryAfterCrashLoop() {
+        scope.launch {
+            runCatching { control(); scheduleIdleShutdown() }
+                .onFailure { Log.w(TAG, "engine restart trial failed", it) }
         }
     }
 
@@ -528,11 +546,15 @@ class EngineManager @Inject constructor(
     @Synchronized override fun cancelIdleShutdown() { idleJob?.cancel() }
 
     /** Hard stop: the SDK has no cancel method, so stopping a turn means stopping the process. */
-    override suspend fun stop() {
+    override suspend fun stop() = stop(restart = false)
+
+    suspend fun stop(restart: Boolean) {
         startingJob?.cancel(EngineCallCancelled("engine stopped by user"))
         requestEngineStop()
-        try { mutex.withLock { shutdownLocked(immediate = true) }; keepAlive() }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        try {
+            mutex.withLock { shutdownLocked(immediate = true) }
+            if (restart && restarts.open) retryAfterCrashLoop() else keepAlive()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
             Log.e(TAG, "engine stop failed", e)
             _state.value = EngineState.Failed(e.message ?: "Engine stop failed")

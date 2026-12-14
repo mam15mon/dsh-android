@@ -516,7 +516,8 @@ class SessionStore @Inject constructor(
             startingEngine = it.startingEngine || !live.running, waitingForNetwork = false, model = it.model ?: ownModel, workspace = it.workspace ?: ownWorkspace) }
         val target = engineOf(live.hostId)
         target.cancelIdleShutdown()
-        if (live.hostId == null && ruleIdOfSession(sessionId) != null && engine.restarts.open && engine.state.value != EngineState.Ready) {
+        val unattended = effectiveRuleId != null || text == CONTINUE_AFTER_CRASH || text == CONTINUE_AFTER_NETWORK
+        if (live.hostId == null && unattended && engine.restarts.open && engine.state.value != EngineState.Ready) {
             // Circuit breaker open: automations do not restart a crash-looping engine (Doctor shows why).
             fail(sessionId, "engine", context.getString(R.string.err_engine_crash_loop), null, retryText)
             return
@@ -531,7 +532,7 @@ class SessionStore @Inject constructor(
         try {
             // A computer's dsh (#51) runs on the host's own model route and has none of the Android extensions.
             val model = if (target.androidExtensions) runModel(sessionId) else null
-            val sdk = if (target is RemoteEngine) target.sdk() else engine.sdk(engine.sessionRoute(model!!))
+            val sdk = if (target is RemoteEngine) target.sdk() else engine.sdk(engine.sessionRoute(model!!), unattended)
             mutate(sessionId) { it.copy(startingEngine = false) }
             target.markSessionOpened()
             val gen = target.generation
@@ -744,15 +745,15 @@ class SessionStore @Inject constructor(
 
     /**
      * Restarts the engine (Doctor, an API key change). Same as [stop] for the runs it kills: they
-     * end as stopped, with their cards and queues cleared; the next prompt starts the new engine.
+     * end as stopped, with their cards and queues cleared; an open breaker gets one immediate trial.
      * Every caller that kills the engine must come through here (or [stop]), never
      * EngineManager.stop() directly: a deliberate exit sends no `session.status` for the aborted turns.
      */
-    suspend fun restartEngine() = stopEngine()
+    suspend fun restartEngine() = stopRuntime(engine, restart = true)
 
     private suspend fun stopEngine() = stopRuntime(engine)
 
-    private suspend fun stopRuntime(target: SdkEngine) {
+    private suspend fun stopRuntime(target: SdkEngine, restart: Boolean = false) {
         val running = states.values.map { it.value }.filter { it.running && it.hostId == target.hostId }.map { it.sessionId }.toSet()
         if (stopping) return
         stopping = true
@@ -765,7 +766,7 @@ class SessionStore @Inject constructor(
                 appendLocal(id, "app/stopped", JsonObject(emptyMap()))
                 changeWatch(id) { it.idle().copy(watch = RunWatch()) }
             }
-            target.stop()
+            if (restart) engine.stop(restart = true) else target.stop()
         } finally { stopping = false }
     }
 
