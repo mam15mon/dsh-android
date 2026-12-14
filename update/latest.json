@@ -1,20 +1,20 @@
 {
   "format": 1,
   "packageName": "com.dsh.android",
-  "versionCode": 108,
-  "versionName": "0.5.8",
+  "versionCode": 111,
+  "versionName": "0.5.11",
   "minSdk": 29,
   "apk": {
-    "name": "DSH-Android-0.5.8-arm64.apk",
-    "size": 113089819,
-    "sha256": "c82424a9e689abdf82ab4fe285fcf98e9594e00f0cb4e08af7458b50cbdb8280",
+    "name": "DSH-Android-0.5.11-arm64.apk",
+    "size": 113772723,
+    "sha256": "e250dd40c1a88df6a63288fda7485e07d6fa0a3562ef1fc4173100d98a6e2f70",
     "urls": [
-      "https://github.com/mam15mon/dsh-android/releases/download/v0.5.8/DSH-Android-0.5.8-arm64.apk"
+      "https://github.com/mam15mon/dsh-android/releases/download/v0.5.11/DSH-Android-0.5.11-arm64.apk"
     ]
   },
   "signerSha256": "e7a67228499d59a78ca498625ca08d25d3eb8684425c85d65d15603f27a4c76e",
   "notes": {
-    "zh": "DSH 安卓 0.5.8\n\n- 优化 `app_launch` 后台屏启动命令：显式组件改用标准 `-n pkg/cls` 参数，避免部分机型解析 `intent:` URI 误弹系统“使用以下方式打开”；完善 `app_info` 默认入口输出与系统选择器恢复提示。\n- 修复读屏 UiAutomation 锁死、自动 OCR 补全与无障碍缓存刷新问题。\n- 自动化与后台常驻省电优化；规则新增防抖冷却、每日次数上限、事件合并与 1 分钟最小间隔。\n- 新增 SSH 远程控制电脑端 DSH、思考过程按需翻译、消息编辑/重试/分叉会话。\n- 新增内联 `/` 命令、输入框拍照（`/camera`）附件与 EXIF 方向矫正、长消息折叠与稳定滚动、DSH 文件根与共享存储工作目录。\n- 优化常驻通知与来电静态监听，新增快捷方式、编辑器可视化选择器、方向键同步、扩展兼容提示与会话用量估算。"
+    "zh": "- 自动化任务支持左滑删除和读屏操作。\n- 精简提示词和工具加载，降低 Token 消耗。\n- 优化读屏、OCR 和批量操作，提高执行效率与可靠性。\n- 优化浏览器滚动，文件和通知支持分页读取。"
   },
-  "publishedAt": "2026-12-01T01:28:51Z"
+  "publishedAt": "2026-12-14T06:52:47Z"
 }
