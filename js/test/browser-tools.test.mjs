@@ -91,6 +91,38 @@ test('scroll and focus alone preserve the content signature, late same-length te
   assert.doesNotMatch(visible, /pending/)
 })
 
+test('hidden text updates every 100 ms leave scroll stable while visible and height changes still count', () => {
+  const [stable, changed, hidden, taller] = runInChrome(`
+    <div style="height:1200px"></div><p>ready</p>
+    <span hidden>0</span><div style="display:none"><span>0</span></div>
+    <span style="visibility:hidden">0</span><div style="opacity:0"><span>0</span></div>`, `
+    scrollTo(0, 1000)
+    const initial = state()
+    const spans = document.querySelectorAll('span')
+    let stable = 0
+    for (let i = 1; i <= 20; i++) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      for (const span of spans) {
+        if (i % 2) span.textContent = String(i)
+        else span.firstChild.data = String(i)
+      }
+      if (i % 2) await Promise.resolve()
+      if (state() === initial) stable++
+    }
+    const p = document.querySelector('p')
+    p.textContent = 'saved'
+    const updated = state()
+    p.style.visibility = 'hidden'
+    const hidden = state()
+    spans[3].textContent = 'line '.repeat(500)
+    return [stable, updated !== initial, hidden !== updated, state() !== hidden]
+  `)
+  assert.equal(stable, 20)
+  assert.equal(changed, true)
+  assert.equal(hidden, true)
+  assert.equal(taller, true)
+})
+
 test('click and submit can show stable Loading at 800 ms before navigation at 1500 ms', () => {
   for (const submit of [false, true]) {
     const result = runInChrome('<form><input><button>Go</button></form><p>Ready</p>', `
@@ -172,6 +204,37 @@ test('ancestor overflow clips text, labels and controls without renumbering visi
   assert.match(visible, /\[3\] button:submit "next"/)
   assert.doesNotMatch(visible, /cropped|second line|hidden suffix|outside|\[0\]|\[2\]/)
   assert.equal(clicked, 'clicked')
+})
+
+test('fixed and absolute controls escape overflow only up to their containing blocks', () => {
+  const [hits, visible] = runInChrome(`
+    <main style="position:relative">
+      <div style="height:20px;overflow:hidden">
+        <button style="position:fixed;bottom:10px;left:10px"><span>Accept</span></button>
+        <button style="position:absolute;top:1100px;left:10px">Details</button>
+      </div>
+      <div style="position:relative;overflow:hidden;height:20px">
+        <button style="position:absolute;top:1150px">clipped absolute</button>
+      </div>
+      <div style="transform:translateZ(0);overflow:hidden;height:20px">
+        <button style="position:fixed;top:1200px">clipped fixed</button>
+      </div>
+      <div style="height:3000px"></div>
+    </main>`, `
+    scrollTo(0, 1000)
+    const hits = [...document.querySelectorAll('button')].map(button => {
+      const r = button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    })
+    return [hits, read(true)]
+  `)
+  assert.deepEqual(hits, [true, true, false, false])
+  const [text, controls] = visible.split('--- interactive ---')
+  assert.match(text, /Accept/)
+  assert.match(text, /Details/)
+  assert.match(controls, /\[0\] button:submit "Accept"/)
+  assert.match(controls, /\[1\] button:submit "Details"/)
+  assert.doesNotMatch(visible, /clipped|\[2\]|\[3\]/)
 })
 
 test('disabled controls remain readable without actionable ids in either read mode', () => {

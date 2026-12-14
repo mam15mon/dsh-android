@@ -227,14 +227,32 @@ class BrowserTools @Inject constructor(@ApplicationContext private val context: 
  if(document.readyState!=='complete'||!document.body)return null;
  const key=Symbol.for('dsh.pageChanges');
  let observer=document[key];
+ const collect=records=>{
+  for(const {type,target} of records){
+   const e=target.nodeType===Node.ELEMENT_NODE?target:target.parentElement;
+   // An attribute change can hide the element itself.
+   if(e)observer.pending.add(type==='attributes'&&e.parentElement?e.parentElement:e);
+  }
+ };
  if(!observer){
-  observer=document[key]=new MutationObserver(()=>observer.version++);
+  observer=document[key]=new MutationObserver(collect);
+  observer.pending=new Set();
   observer.version=0;
   observer.observe(document,{subtree:true,childList:true,characterData:true,
    attributeFilter:['class','style','hidden','open','disabled','aria-disabled','aria-expanded','aria-busy']});
  }
- // A submit can take its snapshot in the same task as the edit.
- if(observer.takeRecords().length)observer.version++;
+ // Check each changed element at most once per sample, including edits in this task.
+ collect(observer.takeRecords());
+ function rendered(e){
+  if(!e.isConnected||getComputedStyle(e).visibility!=='visible')return false;
+  for(let a=e;a;a=a.parentElement){
+   const s=getComputedStyle(a);
+   if(s.display==='none'||s.opacity==='0')return false;
+  }
+  return true;
+ }
+ for(const e of observer.pending)if(rendered(e)){observer.version++;break;}
+ observer.pending.clear();
  return scrollX+','+scrollY+'|'+[performance.timeOrigin,location.href,$HEIGHT_JS,observer.version].join('\n');
 })()
 """.trimIndent()
@@ -279,9 +297,13 @@ const intersects=(r,b)=>r.width>0&&r.height>0&&r.bottom>b.top&&r.top<b.bottom&&r
 function visibleBox(e,r,includeSelf){
  if(!intersects(r,view)||getComputedStyle(e).visibility!=='visible')return null;
  const box={...view};
+ let clipFrom=e;
  for(let a=e;a;a=a.parentElement){
   const s=getComputedStyle(a);
   if(s.opacity==='0')return null;
+  // Out-of-flow elements escape overflow between them and their containing block.
+  if(a!==clipFrom)continue;
+  clipFrom=s.position==='absolute'||s.position==='fixed'?a.offsetParent:a.parentElement;
   if((a===e&&!includeSelf)||s.overflow==='visible'||a===document.documentElement)continue;
   if(a===document.body&&getComputedStyle(document.documentElement).overflow==='visible')continue;
   const bounds=a.getBoundingClientRect();
