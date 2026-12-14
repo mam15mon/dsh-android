@@ -23,18 +23,23 @@ export const LOADED_RECORD = 'plugin:android-mode/tools-loaded'
 export const CATALOG_ORDER = 160
 export const CATALOG_SECTION = 'android:deferred-tools'
 
+export const isSubagent = name => ['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent'].includes(name)
+
 /** Built-in groups that are deferred; everything else built in stays loaded (unknown future tools too). */
 const BUILTIN_GROUPS = Object.freeze({
   jobs: {
-    summary: 'background jobs of bash run_in_background; you are notified when one finishes, do not poll',
+    summary: 'background jobs, completion notified, do not poll',
     test: n => n.startsWith('job_'),
   },
   subagents: {
-    summary: 'delegate work to subagents; start independent ones together in one message',
-    test: n => ['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents'].includes(n),
+    summary: 'start independent delegations together, collect results before finishing',
+    test: isSubagent,
+  },
+  schedule: {
+    summary: 'create or modify only at the user’s explicit request. Prior explicit authorization for the running scheduled task remains valid',
+    test: n => n.startsWith('schedule_'),
   },
   session: {
-    summary: 'working directory, plan mode',
     test: n => n === 'working_directory' || n === 'exit_plan_mode',
   },
 })
@@ -42,17 +47,13 @@ const BUILTIN_GROUPS = Object.freeze({
 /** Device tool groups (app ToolGroup ids) → catalog summary. */
 const DEVICE_SUMMARY = Object.freeze({
   files: 'shared storage /sdcard',
-  apps: 'list, launch, links, intents, sharing, per-app guides and notes',
   screen: 'operate apps on screen; needs the phone unlocked',
-  system: 'settings, toggles, volume, alarms, location, adb_shell',
-  notifications: 'read, open, reply, dismiss',
+  system: 'settings and device controls',
   comms: 'contacts, SMS, call log, calendar',
-  media: 'playback control',
-  clipboard: 'read, write',
   browser: 'in-app web browser',
   rules: 'scheduled and triggered automations',
 })
-const DEVICE_ORDER = Object.keys(DEVICE_SUMMARY)
+const DEVICE_ORDER = ['files', 'apps', 'screen', 'system', 'notifications', 'comms', 'media', 'clipboard', 'browser', 'rules']
 
 /** Fewer deferrable tools than this are simply loaded: the catalog and loader would cost more. */
 export const MIN_DEFERRED = 3
@@ -123,8 +124,7 @@ export function catalogSection(groups, describe = () => undefined) {
   })
   return [
     '# Tools loaded on demand',
-    `These tools exist but their definitions are not loaded yet. Before calling one, call ${LOADER} with the tool names or group names you need ` +
-      '(several at once is fine); they then stay available for the rest of the conversation. Tools named elsewhere in these instructions may be in this list.',
+    `Call ${LOADER} once with the exact names of all tools needed next. Loaded tools stay available. Use a group only if you need all of it.`,
     ...lines,
   ].join('\n')
 }
@@ -133,12 +133,11 @@ export function catalogSection(groups, describe = () => undefined) {
 export function loaderDefinition(execute) {
   return {
     name: LOADER,
-    description: 'Load the definitions of tools listed under "Tools loaded on demand" so you can call them from your next step on. ' +
-      'Pass tool names and/or group names; already loaded or unknown names are reported back.',
+    description: 'Load tools from the catalog for the rest of this conversation.',
     parameters: {
       type: 'object',
       properties: {
-        names: { type: 'array', items: { type: 'string' }, description: 'Tool names (e.g. "screen_tap") or group names (e.g. "screen").' },
+        names: { type: 'array', items: { type: 'string' }, description: 'Batch exact tool names. Group names also accepted.' },
       },
       required: ['names'],
       additionalProperties: false,
@@ -175,7 +174,7 @@ export function resolveLoad(requested, groups, loaded, isOffered = () => false) 
     for (const t of targets) (loaded.has(t) ? already : add).add(t)
   }
   const parts = []
-  if (add.size > 0) parts.push(`Loaded: ${[...add].sort().join(', ')}. You can call them from your next step on.`)
+  if (add.size > 0) parts.push(`Loaded: ${[...add].sort().join(', ')}.`)
   if (already.size > 0) parts.push(`Already available: ${[...already].sort().join(', ')}.`)
   if (unknown.length > 0) parts.push(`Not available in this conversation: ${unknown.join(', ')}.`)
   if (parts.length === 0) parts.push('No tool names given.')

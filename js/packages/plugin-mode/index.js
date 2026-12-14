@@ -22,7 +22,7 @@
 // hidden the same way until `load_tools` loads them; a catalog section lists them. Config
 // `deferTools: false` loads everything up front.
 import {
-  CATALOG_ORDER, CATALOG_SECTION, LOADED_RECORD, LOADER, catalogGroups, catalogSection, deferredGroup, isDeferredBuiltin,
+  CATALOG_ORDER, CATALOG_SECTION, LOADED_RECORD, LOADER, catalogGroups, catalogSection, deferredGroup, isDeferredBuiltin, isSubagent,
   loadedInLog, loaderDefinition, resolveLoad,
 } from './deferred.js'
 
@@ -34,13 +34,12 @@ const SHELL = new Set(['bash', 'pwsh'])
 const FILES_READ = new Set(['read', 'read_image', 'glob', 'grep'])
 const FILES_WRITE = new Set(['write', 'edit'])
 const WEB = new Set(['web_search', 'web_fetch'])
-const SUBAGENT = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents'])
 export const CATEGORIES = Object.freeze({
   shell: n => SHELL.has(n) || n.startsWith('terminal_') || n.startsWith('job_'),
   files_read: n => FILES_READ.has(n),
   files_write: n => FILES_WRITE.has(n),
   web: n => WEB.has(n),
-  subagent: n => SUBAGENT.has(n),
+  subagent: isSubagent,
 })
 /** Third-party plugin and MCP tools; membership is dynamic (see categoryOf). */
 export const EXTENSIONS = 'extensions'
@@ -108,7 +107,8 @@ export const restricts = mode => mode !== undefined && (mode.deviceGroups !== nu
  */
 export function excludes(mode, toolName, descriptorOf = () => undefined, isExtension = () => false) {
   if (mode === undefined) return false
-  if (mode.allowedTools != null && !mode.allowedTools.has(toolName)) return true
+  if (mode.allowedTools != null) return !mode.allowedTools.has(toolName)
+  if (mode.id === 'chat' && (toolName === 'working_directory' || toolName.startsWith('schedule_') || isSubagent(toolName))) return true
   if (toolName === SKILL_TOOL) return !mode.skills
   const device = descriptorOf(toolName)
   if (device !== undefined) return mode.deviceGroups !== null && !mode.deviceGroups.has(device.group)
@@ -124,9 +124,8 @@ export function modeSection(mode) {
   const parts = [`# Conversation mode: ${mode.name}`]
   if (mode.prompt !== '') parts.push(mode.prompt)
   if (limited) {
-    parts.push(mode.allowedTools != null ? 'This automation can use only the tools its owner approved. If a required tool is unavailable, report what is missing so the owner can edit the automation’s permissions.' :
-      'This mode limits the tools of this conversation: tools it leaves out are not available here, even where other instructions mention them. ' +
-      'If the task needs one of them, say so and suggest the user start a new conversation in a mode that has it (the mode is chosen before the first message).')
+    parts.push(mode.allowedTools != null ? 'Use only owner-approved tools. Report missing permissions to the owner.' :
+      'Omitted tools are not available here. If needed, suggest a new conversation in a mode that offers them.')
   }
   return parts.join('\n\n')
 }
@@ -137,24 +136,21 @@ export function refusalText(toolName, mode) {
     'Do not retry it or work around it with another tool. Tell the user, and suggest a new conversation in a mode that includes it if they need it.'
 }
 
-/** Tool-guidance sections named after something other than one tool. */
-const SECTION_TOOL = { jobs: 'job_list' }
+const PRESENT_SECTION = 'ui:deliverable-file-references'
+const PRESENT_HINT = 'Prefer inline answers. Use present only for finished files the user needs separately. Link existing files as [name](<path>), adding #L24 for known lines.'
 
-/**
- * Drops the `tool:<name>` guidance sections of tools [mode] hides. Most dsh tool sections already
- * render empty for a scope that cannot see their tool; a few (bash, jobs) are unconditional.
- * With [deferred], the sections of deferred built-ins go too, loaded or not: a section that
- * appeared on loading would change the cached system prompt (the catalog carries their gist).
- */
+/** Keep the prompt stable across loads. The catalog carries deferred guidance, including schedule authorization. */
 export function withoutHiddenToolSections(sections, mode, descriptorOf = () => undefined, isExtension = () => false, deferred = false) {
-  if (!restricts(mode) && !deferred) return sections
+  const hidden = tool => (deferred && isDeferredBuiltin(tool)) || excludes(mode, tool, descriptorOf, isExtension)
   const kept = sections.filter(section => {
-    const m = /^tool:([^:]+)/.exec(String(section?.name ?? ''))
-    if (m === null) return true
-    const tool = SECTION_TOOL[m[1]] ?? m[1]
-    return !(deferred && isDeferredBuiltin(tool)) && !excludes(mode, tool, descriptorOf, isExtension)
+    if (section.name === PRESENT_SECTION) return mode?.id !== 'chat' && !hidden('present')
+    const tool = /^tool:([^:]+)/.exec(section.name)?.[1]
+    if (tool === 'schedule') return !hidden('schedule_create') || !hidden('schedule_edit')
+    return !tool || !hidden(tool === 'jobs' ? 'job_list' : tool)
   })
-  return kept.length === sections.length ? sections : kept
+  const present = kept.findIndex(section => section.name === PRESENT_SECTION)
+  if (present !== -1) kept[present] = { ...kept[present], text: PRESENT_HINT }
+  return present === -1 && kept.length === sections.length ? sections : kept
 }
 
 /** The id the app knows for a (possibly subagent) agent: the root of its session chain. */
@@ -327,8 +323,8 @@ export function apply(ctx, config = {}) {
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembly = await next()
     const mode = context?.agent === undefined ? undefined : modeOf(context.agent)
-    if ((!restricts(mode) && !deferTools) || !Array.isArray(assembly?.sections)) return assembly
-    const sections = withoutHiddenToolSections(assembly.sections, mode, descriptorOf, isExtension, deferTools)
+    const deferred = installed.get(context?.agent)?.groups.length > 0
+    const sections = withoutHiddenToolSections(assembly.sections, mode, descriptorOf, isExtension, deferred)
     return sections === assembly.sections ? assembly : { ...assembly, sections }
   })
 

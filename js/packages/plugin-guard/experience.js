@@ -1,12 +1,14 @@
 // App 经验库, engine side: after a turn that operated an app, tell the app the turn ended
 // (`experience/turn`, it records tap routes and decides whether to reflect), then — only for a
-// turn that ended normally — run ONE short tool-free model call over a compact trace of the turn
+// complex or obstructed turn that ended normally — run ONE short tool-free model call over a compact trace of the turn
 // and send the 0–3 UI facts it finds back as `experience/notes`. Fire-and-forget: never blocks
 // the user, failures are silent.
 
 /** Trace budget (characters) for the reflection prompt; the oldest lines go first. */
 export const TRACE_LIMIT = 3000
 export const MAX_NOTES = 3
+const MIN_ACTIONS = 3
+const isAction = name => name.startsWith('screen_') && !['screen_read', 'screen_capture', 'screen_wait', 'screen_wait_until'].includes(name)
 const KINDS = new Set(['entry', 'trap', 'fact'])
 const REFLECT_TIMEOUT_MS = 60_000
 const MAX_OUTPUT_TOKENS = 1500
@@ -50,7 +52,16 @@ export function traceLine(name, args, result) {
 
 /** Per-root trace of the current turn, capped at [TRACE_LIMIT] characters (oldest dropped). */
 export class Trace {
-  constructor() { this.lines = [] ; this.size = 0 }
+  constructor() { this.lines = []; this.size = 0; this.actions = 0; this.obstructed = false }
+  record({ name, arguments: args }, result) {
+    const line = traceLine(name, args, result)
+    this.push(line)
+    if (result.isError || /→ .*?(?:Effect: nothing changed|\[Loop guard])/.test(line)) this.obstructed = true
+    if (this.obstructed) return
+    if (name === 'screen_batch') this.actions += args.steps.filter(step => isAction(step.action)).length
+    else if (name === 'screen_repeat') this.actions += isAction(args.action) ? args.count : 0
+    else if (isAction(name)) this.actions++
+  }
   push(line) {
     this.lines.push(line)
     this.size += line.length + 1
@@ -118,13 +129,14 @@ export function setupExperience(ctx, { bridge, rootOf, meter = () => {}, withinB
     if (root === undefined) return
     let t = traces.get(root)
     if (t === undefined) { t = new Trace(); traces.set(root, t) }
-    t.push(traceLine(exec.name, exec.arguments, result))
+    t.record(exec, result)
   })
 
   const onTurnEnd = async (session, sessionId, ok, trace) => {
     const b = bridge()
     if (typeof b?.request !== 'function') return
     const reply = await b.request('experience/turn', { sessionId, ok }, { timeoutMs: 10_000 })
+    if (!trace.obstructed && trace.actions < MIN_ACTIONS) return
     if (!ok || reply?.reflect !== true || typeof reply.package !== 'string' || !withinBudget(sessionId)) return
     const llm = ctx.get('llm')
     const config = session.requestHeader?.()?.config

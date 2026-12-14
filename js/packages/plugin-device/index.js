@@ -209,9 +209,14 @@ export function apply(ctx, config = {}) {
       if (result.ok !== true) {
         const code = result.error?.code ?? 'failed'
         const message = result.error?.message ?? 'the device capability failed'
-        const detail = (Array.isArray(result.content) ? result.content : [])
-          .filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
-        throw Object.assign(new Error(`[${code}] ${message}${detail ? `\n${detail}` : ''}`), { code })
+        const body = new Set([message])
+        for (const block of Array.isArray(result.content) ? result.content : []) {
+          if (block?.type === 'text' && typeof block.text === 'string') body.add(block.text)
+        }
+        // RunWatch only inspects the first two lines. Keep the receipt immediately after the code.
+        const receipt = [...body].find(text => text.trimStart().startsWith('{'))
+        if (receipt) body.delete(receipt)
+        throw Object.assign(new Error([`[${code}]`, receipt, ...body].filter(Boolean).join('\n')), { code })
       }
       return { content: await toDshContent(ctx, exec, result.content) }
     },

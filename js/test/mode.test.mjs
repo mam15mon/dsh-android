@@ -24,6 +24,7 @@ test('categories cover the built-in tools a mode can switch', () => {
   assert.equal(categoryOf('web_fetch'), 'web')
   assert.equal(categoryOf('subagent'), 'subagent')
   assert.equal(categoryOf('subagent_fork'), 'subagent')
+  assert.equal(categoryOf('wait_agent'), 'subagent')
   assert.equal(categoryOf('ask_user_question'), undefined)
   assert.equal(categoryOf('file_list'), undefined)
 })
@@ -350,4 +351,64 @@ test('guidance sections of deferred built-ins are dropped whether loaded or not'
   const sections = ['tool:bash', 'tool:jobs', 'tool:subagent', 'tool:subagent:depth', 'tool:goal', 'android:mode'].map(name => ({ name, text: name }))
   const kept = withoutHiddenToolSections(sections, undefined, undefined, undefined, true).map(s => s.name)
   assert.deepEqual(kept, ['tool:bash', 'tool:goal', 'android:mode'])
+})
+
+const schedules = ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view']
+const deferredNames = [...schedules, 'wait_agent', 'working_directory']
+
+test('chat blocks scheduling, working_directory and delegation even without deferred loading', () => {
+  for (const deferTools of [true, false]) {
+    const h = harness({ deferTools, builtin: [...BUILTIN, ...deferredNames] })
+    const agent = h.makeAgent('chat')
+    h.method('android/session/mode')({ sessionId: 'chat', mode: CHAT })
+    const deny = agent.scope.restrictions[0].deny
+    for (const name of [...deferredNames, 'subagent']) {
+      assert.ok(deny.includes(name), name)
+      assert.match(h.guard({ name, agent }), /not available/)
+    }
+    for (const name of ['ask_user_question', 'web_search', 'web_fetch']) assert.ok(!deny.includes(name))
+    assert.ok(!agent.scope.sections.some(s => s.name === 'android:deferred-tools'))
+  }
+})
+
+test('batch exact names first, preserving schedule authorization and group compatibility', async () => {
+  const h = harness({ deferTools: true, builtin: [...BUILTIN, ...deferredNames] })
+  const agent = h.makeAgent('default')
+  h.emit('agent/created', { agent })
+  const catalog = () => agent.scope.sections.find(s => s.name === 'android:deferred-tools').text
+  const before = catalog()
+  assert.match(before, /load_tools once.*exact names/)
+  assert.match(before, /schedule .*explicit request.*explicit authorization/)
+  for (const name of deferredNames) assert.ok(agent.scope.restrictions[0].deny.includes(name) && before.includes(name))
+  const load = names => h.registered.get(LOADER).execute({ names }, { agent })
+  await load(['schedule_edit', 'wait_agent'])
+  assert.deepEqual(h.records[0].data.names, ['schedule_edit', 'wait_agent'])
+  assert.ok(agent.scope.restrictions[0].deny.includes('schedule_create'))
+  await load(['group:schedule'])
+  assert.ok(schedules.every(name => !agent.scope.restrictions[0].deny.includes(name)))
+  assert.equal(catalog(), before)
+})
+
+test('real engine sections retain authorization only where applicable and shorten file delivery guidance', () => {
+  const schedule = { name: 'tool:schedule', text: 'Only on explicit request.' }
+  const present = { name: 'ui:deliverable-file-references', text: 'desktop guidance' }
+  const web = { name: 'tool:web_search', text: 'untrusted' }
+  const sections = [schedule, present, web]
+  const plain = withoutHiddenToolSections(sections)
+  assert.equal(plain[0], schedule)
+  assert.match(plain[1].text, /present.*finished files/)
+  assert.ok(plain[1].text.length < 250)
+  assert.deepEqual(withoutHiddenToolSections(sections, normalizeMode(CHAT)), [web])
+  assert.deepEqual(withoutHiddenToolSections(sections, undefined, undefined, undefined, true), plain.slice(1))
+  assert.deepEqual(withoutHiddenToolSections(sections, normalizeMode({ id: 'default', allowedTools: ['schedule_edit'] })), [schedule])
+})
+
+test('automation allowlist takes precedence over chat exclusions without offering a loader', () => {
+  const h = harness({ deferTools: true, builtin: [...BUILTIN, ...deferredNames] })
+  const agent = h.makeAgent('auto_chat')
+  const allowedTools = ['schedule_view', 'working_directory', 'wait_agent']
+  h.method('android/session/mode')({ sessionId: 'auto_chat', mode: { ...CHAT, allowedTools } })
+  const deny = agent.scope.restrictions[0].deny
+  for (const name of allowedTools) assert.ok(!deny.includes(name) && !h.guard({ name, agent }))
+  for (const name of ['schedule_edit', 'web_fetch', 'screen_tap', LOADER]) assert.ok(deny.includes(name))
 })

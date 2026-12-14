@@ -40,7 +40,7 @@ test('reflection answers are parsed defensively', () => {
   assert.ok(p.text.endsWith('Launched'))
 })
 
-function harness({ reflect = true, answer = '{"notes":[{"kind":"entry","text":"退款在订单详情底部"}]}', finish = { kind: 'stop' } } = {}) {
+function harness({ reflect = true, withinBudget, answer = '{"notes":[{"kind":"entry","text":"退款在订单详情底部"}]}', finish = { kind: 'stop' } } = {}) {
   const handlers = new Map()
   const sent = []
   const metered = []
@@ -62,7 +62,7 @@ function harness({ reflect = true, answer = '{"notes":[{"kind":"entry","text":"�
     request: async (method, params) => { sent.push({ method, params }); return { reflect, package: 'com.shop', label: '商城' } },
     notify: (method, params) => sent.push({ method, params }),
   }
-  setupExperience(ctx, { bridge: () => bridge, rootOf: agent => agent.root, meter: (...a) => metered.push(a) })
+  setupExperience(ctx, { bridge: () => bridge, rootOf: agent => agent.root, withinBudget, meter: (...a) => metered.push(a) })
   const session = { id: 's1', header: {}, requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-flash' } }) }
   const call = (name, args, result) => handlers.get('tools/result')({ name, arguments: args, agent: { root: 's1' } }, result)
   const end = async kind => { handlers.get('session/event')(session, { type: 'turn/end', data: { turn: 1, reason: { kind } } }); await new Promise(r => setTimeout(r, 10)) }
@@ -73,6 +73,8 @@ test('a completed turn in an app is reported, reflected on and its notes sent', 
   const h = harness()
   h.call('app_launch', { package: 'com.shop' }, text('Launched 商城 on the agent screen: ok'))
   h.call('screen_tap', { text: '我的' }, text('Tapped [我的]\nEffect: page changed.'))
+  h.call('screen_scroll', { direction: 'down' }, text('Effect: page changed.'))
+  h.call('screen_tap', { text: '订单详情' }, text('Tapped [订单详情]'))
   h.call('bash', { command: 'ls' }, text('a b'))
   await h.end('completed')
   assert.deepEqual(h.sent[0], { method: 'experience/turn', params: { sessionId: 's1', ok: true } })
@@ -85,6 +87,7 @@ test('a completed turn in an app is reported, reflected on and its notes sent', 
 
 test('aborted turns, turns without app steps and declined reflection send no notes', async () => {
   const aborted = harness()
+  aborted.call('screen_read', {}, { isError: true })
   aborted.call('screen_tap', { text: '我的' }, text('Tapped [我的]'))
   await aborted.end('aborted')
   assert.deepEqual(aborted.sent.map(s => s.method), ['experience/turn'])
@@ -96,12 +99,48 @@ test('aborted turns, turns without app steps and declined reflection send no not
   assert.equal(idle.sent.length, 0)
 
   const off = harness({ reflect: false })
+  off.call('screen_read', {}, { isError: true })
   off.call('screen_tap', { text: '我的' }, text('Tapped [我的]'))
   await off.end('completed')
   assert.deepEqual(off.sent.map(s => s.method), ['experience/turn'])
 
   const failed = harness({ finish: { kind: 'error' } })
+  failed.call('screen_read', {}, { isError: true })
   failed.call('screen_tap', { text: '我的' }, text('Tapped [我的]'))
   await failed.end('completed')
   assert.ok(!failed.sent.some(s => s.method === 'experience/notes'))
+})
+
+test('simple navigation still closes the local route, without a reflection call', async () => {
+  const h = harness()
+  for (const name of ['app_launch', 'screen_read', 'screen_tap', 'screen_wait_until', 'screen_tap', 'screen_capture']) h.call(name, {}, text('ok'))
+  h.call('screen_repeat', { action: 'screen_read', count: 5 }, text('ok'))
+  await h.end('completed')
+  assert.deepEqual(h.sent, [{ method: 'experience/turn', params: { sessionId: 's1', ok: true } }])
+  assert.deepEqual(h.metered, [])
+})
+
+test('a recovered error, loop warning or ineffective action warrants reflection subject to budget', async () => {
+  for (const result of [{ isError: true }, text('[Loop guard] change approach'), text('Effect: nothing changed on screen.')]) {
+    const h = harness()
+    h.call('screen_tap', {}, result)
+    h.call('screen_tap', {}, text('Tapped [下一步]'))
+    await h.end('completed')
+    assert.equal(h.metered.length, 1)
+    assert.equal(h.sent.at(-1).method, 'experience/notes')
+  }
+  const limited = harness({ withinBudget: () => false })
+  limited.call('screen_tap', {}, { isError: true })
+  await limited.end('completed')
+  assert.deepEqual(limited.sent.map(s => s.method), ['experience/turn'])
+})
+
+test('count batch actions individually, excluding waits and reads', async () => {
+  for (const count of [2, 3]) {
+    const h = harness()
+    const steps = ['screen_wait', 'screen_read', ...Array(count).fill('screen_tap')].map(action => ({ action }))
+    h.call('screen_batch', { steps }, text('ok'))
+    await h.end('completed')
+    assert.equal(h.metered.length, count === 3 ? 1 : 0)
+  }
 })

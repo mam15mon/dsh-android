@@ -4,8 +4,7 @@ import assert from 'node:assert/strict'
 import { apply } from '../packages/plugin-device/index.js'
 import { BridgePeer } from '../packages/plugin-device/bridge.js'
 
-test('device calls reserve 900s for a decision, keep their execution budget and cancel on timeout or abort', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+async function harness(t) {
   const frames = []
   const socket = Object.assign(new EventEmitter(), {
     setEncoding() {}, destroy() {},
@@ -24,6 +23,12 @@ test('device calls reserve 900s for a decision, keep their execution budget and 
     { ...descriptor, name: 'custom', timeoutMs: 60_000 },
   ] })
   await Promise.resolve()
+  return { tools, frames, reply }
+}
+
+test('device calls reserve 900s for a decision, keep their execution budget and cancel on timeout or abort', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { tools, frames, reply } = await harness(t)
   for (const [name, budget] of [['normal', 300_000], ['screen', 900_000], ['custom', 60_000]]) {
     const tool = tools.get(name)
     const controller = new AbortController()
@@ -48,5 +53,22 @@ test('device calls reserve 900s for a decision, keep their execution budget and 
       reply(invoke.id, { ok: true })
     }
     assert.deepEqual(frames, [])
+  }
+})
+
+test('device errors keep the code alone, the receipt on line two and distinct details once', async t => {
+  const { tools, frames, reply } = await harness(t)
+  const receipt = '{"completed":1,"total":2,"stopReason":"expect_unconfirmed"}'
+  const code = 'expect_unconfirmed'
+  for (const [message, blocks, body] of [
+    [receipt, [receipt], receipt],
+    [receipt + '\nTimed out', [receipt + '\nTimed out'], receipt + '\nTimed out'],
+    ['Unverified', ['Unverified', receipt, 'Distinct detail'], receipt + '\nUnverified\nDistinct detail'],
+    ['Unverified', ['More detail'], 'Unverified\nMore detail'],
+    ['Stopped', ['Stopped'], 'Stopped'],
+  ]) {
+    const pending = tools.get('screen').execute({}, { callId: 'c' })
+    reply(frames.shift().id, { ok: false, error: { code, message }, content: blocks.map(text => ({ type: 'text', text })) })
+    await assert.rejects(pending, { code, message: `[${code}]\n${body}` })
   }
 })

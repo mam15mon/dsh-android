@@ -209,3 +209,49 @@ test('phone_sh (root shell) gets the same hardline floor and custom rules as adb
   assert.notEqual((await pre(ok, ask)).kind, 'deny')
   assert.equal(guards[0](ok), undefined)
 })
+
+test('phone prompt follows the root preset and the visible or deferred registry, including unattended sessions', () => {
+  const descriptors = [
+    { name: 'screen_batch', group: 'screen', needsUnlock: true },
+    { name: 'app_launch', group: 'apps', needsUnlock: true },
+    { name: 'contacts_search', group: 'comms', risk: 'sensitive' },
+  ]
+  let phone, unattended
+  const { ctx, listeners } = fakeContext({
+    androidBridge: { tools: () => descriptors },
+    androidToolScope: { deferred: (name, scope) => scope.deferred.has(name) },
+    systemPrompt: {
+      variable: (_name, fn) => { phone = fn },
+      section() {},
+      context: section => { unattended = section.text },
+    },
+  })
+  ctx.inject = ([name], fn) => { if (name === 'systemPrompt') fn(ctx) }
+  ctx.tools.get = (name, scope) => scope.tools.has(name) ? { name } : undefined
+  apply(ctx, { locale: 'zh-CN' })
+  const permission = listeners.get('sdk-extensions/resolve')[0]('android/session/permission')
+  const context = (id, tools, parentSession) => {
+    const agent = { session: { id, header: { parentSession } }, tools: new Set(tools), deferred: new Set() }
+    return { agent, scope: agent }
+  }
+  const child = context('child', ['write', 'contacts_search'], 'root')
+  const other = context('other', ['write'])
+  const before = phone(other)
+  child.scope.deferred.add('screen_batch')
+  permission({ sessionId: 'root', preset: 'workspace-write' })
+  const writable = phone(child)
+  assert.match(writable, /HOME or temp run without approval/)
+  assert.match(writable, /Sensitive device reads run without approval/)
+  assert.match(writable, /screen_batch/)
+  assert.doesNotMatch(writable, /todo_write|app_launch|hand_to_user/)
+  child.scope.tools.add('screen_batch')
+  assert.equal(phone(child), writable)
+  assert.equal(phone(other), before)
+  permission({ sessionId: 'root', preset: 'read-only' })
+  assert.match(phone(child), /仅可查看/)
+  assert.doesNotMatch(phone(child), /HOME or temp run without approval/)
+  const auto = context('auto_test', ['screen_batch'])
+  assert.match(unattended(auto), /owner-approved tools.*screen_batch/)
+  assert.doesNotMatch(unattended(auto), /app_launch/)
+  assert.doesNotMatch(phone(auto), /todo_write|Ask what they want|HOME/)
+})

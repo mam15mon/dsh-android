@@ -655,6 +655,7 @@ if (!PHASES.has('E')) {
 
     // 4. unattended run: told so, and its question is answered automatically
     const s4 = `auto_7_${Date.now()}`
+    await sdk.request('android/session/mode', { sessionId: s4, mode: { id: 'default', allowedTools: ['ask_user_question'] } })
     await run(s4, 'Use the ask_user_question tool once to ask which colour I prefer (red or blue), then reply with the answer you got.')
     const asked = calls(s4, 'ask_user_question').length
     check('E: unattended question auto-answered, never sent to the app', asked > 0 && questions.length === 0 && results(s4).some(t => t.includes('Nobody is available')), `asked=${asked} forwarded=${questions.length}`)
@@ -692,10 +693,10 @@ if (PHASES.has('F')) {
       }
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       const chunk = o => res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'fake-chat', ...o })}\n\n`)
-      // Deferred tools on a route without mid-conversation tool changes: the first answer loads a tool.
+      // Load several named tools in one call on a route without tool_addition.
       const msgs = JSON.stringify(json?.messages ?? [])
       if (msgs.includes('LOADCHECK') && !(json?.messages ?? []).some(m => m.role === 'tool')) {
-        chunk({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_load_1', type: 'function', function: { name: 'load_tools', arguments: '{"names":["working_directory"]}' } }] }, finish_reason: null }] })
+        chunk({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'call_load_1', type: 'function', function: { name: 'load_tools', arguments: '{"names":["working_directory","schedule_create","wait_agent"]}' } }] }, finish_reason: null }] })
         chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
         res.end('data: [DONE]\n\n')
         return
@@ -763,9 +764,21 @@ if (PHASES.has('F')) {
     const lcReqs = requests.filter(r => r.url === '/v1/chat/completions' && JSON.stringify(r.body?.messages ?? []).includes('LOADCHECK'))
     const fnames = r => (r?.body?.tools ?? []).map(x => x.function?.name)
     const sys = r => JSON.stringify((r?.body?.messages ?? []).filter(m => m.role === 'system'))
-    check('F: load_tools on a plain OpenAI-compatible route: the next request offers the loaded tool, same system prompt',
-      lcReqs.length >= 2 && fnames(lcReqs[0]).includes('load_tools') && !fnames(lcReqs[0]).includes('working_directory') && fnames(lcReqs[1]).includes('working_directory') && sys(lcReqs[0]) === sys(lcReqs[1]),
+    const loaded = ['working_directory', 'schedule_create', 'wait_agent']
+    check('F: load_tools adds only named tools with stable system prompt and schedule authorization',
+      lcReqs.length >= 2 && fnames(lcReqs[0]).includes('load_tools') && loaded.every(n => !fnames(lcReqs[0]).includes(n) && fnames(lcReqs[1]).includes(n)) &&
+        !fnames(lcReqs[1]).includes('schedule_edit') && sys(lcReqs[0]).includes('explicit request') && sys(lcReqs[0]) === sys(lcReqs[1]),
       `requests=${lcReqs.length} added=${fnames(lcReqs[1]).filter(n => !fnames(lcReqs[0]).includes(n))}`)
+    const chatId = `f-chat-${Date.now()}`
+    await sdk.request('android/session/permission', { sessionId: chatId, preset: 'read-only' })
+    await sdk.request('android/session/mode', { sessionId: chatId, mode: { id: 'chat', deviceGroups: [], tools: ['web'], skills: false } })
+    await sdk.request('session/prompt', { sessionId: chatId, contentBlocks: [{ type: 'text', text: 'CHATCHECK' }] })
+    await withTimeout(sdk.request('session/wait', { sessionId: chatId }), 60_000, 'prompt F chat')
+    const chatRequest = requests.find(r => JSON.stringify(r.body?.messages ?? []).includes('CHATCHECK'))
+    const offered = fnames(chatRequest)
+    check('F: chat keeps questions and web, omits unrelated tools and guidance',
+      offered.includes('ask_user_question') && offered.includes('web_fetch') && !offered.some(n => /^(schedule_|working_directory|.*agent|load_tools)/.test(n)) &&
+        sys(chatRequest).includes('仅可查看') && !/HARDLINE_BLOCKED|scheduled task|Use present|working_directory|wait_agent/.test(sys(chatRequest)), offered.join(','))
     // A model the account may not use: MODEL_NOT_AVAILABLE, not AUTH.
     await withTimeout(sdk.request('initialize', { cwd: home, provider: 'fake', model: 'locked-chat', approvalRequests: true, capabilities: { userQuestions: true } }), 60_000, 'initialize F locked')
     const locked = `f3-${Date.now()}`
@@ -841,8 +854,9 @@ if (!PHASES.has('G')) {
     await withTimeout(sdk.request('session/wait', { sessionId: chat }), 240_000, 'chat prompt')
     const offered = headerTools(chat)
     detail(`[G] chat-mode tools in request headers: ${[...offered].sort().join(',')}`)
-    check('G: chat mode offers web_fetch but not bash / read / write / skill / device tools',
-      offered.has('web_fetch') && !['bash', 'read', 'write', 'edit', 'skill', 'subagent', 'file_list', 'screen_capture'].some(n => offered.has(n)), [...offered].sort().join(',').slice(0, 300))
+    check('G: chat mode offers questions and web without device, shell, schedule, directory or agent tools',
+      offered.has('web_fetch') && offered.has('ask_user_question') && ![...offered].some(n => n.startsWith('schedule_') ||
+        ['bash', 'read', 'write', 'edit', 'skill', 'subagent', 'wait_agent', 'working_directory', 'file_list', 'screen_capture', 'load_tools'].includes(n)), [...offered].sort().join(',').slice(0, 300))
     const ran = of(chat).filter(e => e.type === 'tool/result' && /modecheck/.test(JSON.stringify(e.data)) && !/not available/.test(JSON.stringify(e.data)))
     check('G: chat mode cannot run bash or device tools', ran.length === 0 && !invokes.some(i => i.sessionId === chat) && !approvals.some(a => a.sessionId === chat))
     const rec = of(chat).find(e => e.type === 'plugin:android-mode/selected')
@@ -851,7 +865,7 @@ if (!PHASES.has('G')) {
     const sent = JSON.stringify(of(chat).filter(e => e.type === 'system/message' || e.type === 'developer/message').map(e => e.data))
     detail(`[G] chat-mode system prompt: ${sent.slice(0, 6000)}`)
     check('G: the mode section reached the system prompt', sent.includes('# Conversation mode: 只聊天') && sent.includes('Chat-only conversation'))
-    check('G: chat mode drops device-tool, shell and job guidance from the prompt', sent.includes('no device tools') && !sent.includes('Shell: the bash tool') && !sent.includes('[exit code: N]') && !sent.includes('job_output'))
+    check('G: chat mode drops device-tool, shell and job guidance from the prompt', sent.includes('no device tools') && !sent.includes('Shell: the bash tool') && !sent.includes('[exit code: N]') && !/job_output|schedule_create|wait_agent|working_directory|HARDLINE_BLOCKED|Use present/.test(sent))
 
     const plain = `g-default-${Date.now()}`
     await sdk.request('android/session/mode', { sessionId: plain, mode: { id: 'default', name: '默认' } })
