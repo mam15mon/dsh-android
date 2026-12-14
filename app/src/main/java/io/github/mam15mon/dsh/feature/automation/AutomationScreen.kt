@@ -3,6 +3,9 @@ package io.github.mam15mon.dsh.feature.automation
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,12 +14,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,10 +42,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -112,6 +121,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.roundToInt
 
 data class RuleRow(val entity: RuleEntity, val spec: RuleSpec?)
 
@@ -460,55 +470,106 @@ private fun AutomationRuleItem(
     val indexInShown = remember(shown, r.entity.id) { shown.indexOfFirst { it.entity.id == r.entity.id } }
     val samePinGroupUp = indexInShown > 0 && (shown[indexInShown - 1].spec?.pinned == true) == (r.spec?.pinned == true)
     val samePinGroupDown = indexInShown in 0 until shown.lastIndex && (shown[indexInShown + 1].spec?.pinned == true) == (r.spec?.pinned == true)
-    RuleCard(
-        r = r,
-        zh = zh,
-        nextAt = nextAt,
-        missingCount = missing.size,
-        busy = busyRuleId == r.entity.id,
-        reorderMode = canReorder,
-        canMoveUp = canReorder && samePinGroupUp,
-        canMoveDown = canReorder && samePinGroupDown,
-        onClick = { onOpenRule(r.entity.id) },
-        onToggle = { vm.toggle(r.entity.id, it) },
-        onMoveUp = {
-            val ids = sortedAll.map { it.entity.id }.toMutableList()
-            val idx = ids.indexOf(r.entity.id)
-            if (idx > 0) {
-                ids.add(idx - 1, ids.removeAt(idx))
-                vm.saveSortOrders(ids)
-            }
-        },
-        onMoveDown = {
-            val ids = sortedAll.map { it.entity.id }.toMutableList()
-            val idx = ids.indexOf(r.entity.id)
-            if (idx in 0 until ids.lastIndex) {
-                ids.add(idx + 1, ids.removeAt(idx))
-                vm.saveSortOrders(ids)
-            }
-        },
-        onRunManual = {
-            if (busyRuleId != null) return@RuleCard
-            onBusyChange(r.entity.id)
-            vm.runNow(r.entity.id) { res ->
-                onBusyChange(null)
-                if (res.sessionId != null && res.ok) {
-                    onOpenSession(res.sessionId)
-                } else {
-                    val name = r.spec?.name ?: context.getString(R.string.automation)
-                    onBanner(
-                        res.ok to if (res.ok) context.getString(R.string.rule_run_steps_ok, name)
-                        else context.getString(R.string.rule_run_steps_fail, name, res.message),
-                    )
+    SwipeToDeleteRule(r.entity.id, onDelete = { vm.delete(r.entity.id) }) { modifier ->
+        RuleCard(
+            modifier = modifier,
+            r = r,
+            zh = zh,
+            nextAt = nextAt,
+            missingCount = missing.size,
+            busy = busyRuleId == r.entity.id,
+            reorderMode = canReorder,
+            canMoveUp = canReorder && samePinGroupUp,
+            canMoveDown = canReorder && samePinGroupDown,
+            onClick = { onOpenRule(r.entity.id) },
+            onToggle = { vm.toggle(r.entity.id, it) },
+            onMoveUp = {
+                val ids = sortedAll.map { it.entity.id }.toMutableList()
+                val idx = ids.indexOf(r.entity.id)
+                if (idx > 0) {
+                    ids.add(idx - 1, ids.removeAt(idx))
+                    vm.saveSortOrders(ids)
                 }
+            },
+            onMoveDown = {
+                val ids = sortedAll.map { it.entity.id }.toMutableList()
+                val idx = ids.indexOf(r.entity.id)
+                if (idx in 0 until ids.lastIndex) {
+                    ids.add(idx + 1, ids.removeAt(idx))
+                    vm.saveSortOrders(ids)
+                }
+            },
+            onRunManual = {
+                if (busyRuleId != null) return@RuleCard
+                onBusyChange(r.entity.id)
+                vm.runNow(r.entity.id) { res ->
+                    onBusyChange(null)
+                    if (res.sessionId != null && res.ok) {
+                        onOpenSession(res.sessionId)
+                    } else {
+                        val name = r.spec?.name ?: context.getString(R.string.automation)
+                        onBanner(
+                            res.ok to if (res.ok) context.getString(R.string.rule_run_steps_ok, name)
+                            else context.getString(R.string.rule_run_steps_fail, name, res.message),
+                        )
+                    }
+                }
+            },
+            onFixPermissions = onOpenPermissions,
+        )
+    }
+}
+
+@Composable
+private fun SwipeToDeleteRule(id: Long, onDelete: () -> Unit, content: @Composable (Modifier) -> Unit) {
+    val c = Dsh.colors
+    var actionWidth by remember { mutableIntStateOf(0) }
+    var reveal by remember(id) { mutableFloatStateOf(0f) }
+    var dragging by remember(id) { mutableStateOf(false) }
+    var deleting by remember(id) { mutableStateOf(false) }
+    val open = reveal == 1f && !dragging && !deleting
+    Box(
+        Modifier.fillMaxWidth().clip(Radius.lg).draggable(
+            state = rememberDraggableState { delta ->
+                reveal = (reveal - delta / actionWidth).coerceIn(0f, 1f)
+            },
+            orientation = Orientation.Horizontal,
+            enabled = actionWidth > 0,
+            onDragStarted = { dragging = true },
+            onDragStopped = {
+                reveal = if (reveal >= 0.5f) 1f else 0f
+                dragging = false
+            },
+        ),
+    ) {
+        Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+            Row(
+                Modifier.fillMaxHeight().onSizeChanged { actionWidth = it.width }
+                    .offset { IntOffset(actionWidth - (actionWidth * reveal).roundToInt(), 0) }
+                    .background(c.hoverDanger)
+                    .then(
+                        if (open) Modifier.pressable({
+                            if (!deleting) {
+                                deleting = true
+                                onDelete()
+                            }
+                        }, Radius.lg) else Modifier.clearAndSetSemantics {},
+                    )
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DIcon(R.drawable.dsw_trash_outline, size = 18.dp, tint = c.error)
+                Text(stringResource(R.string.delete), style = DshType.s14m, color = c.error)
             }
-        },
-        onFixPermissions = onOpenPermissions,
-    )
+        }
+        content(Modifier.offset { IntOffset(-(actionWidth * reveal).roundToInt(), 0) })
+    }
 }
 
 @Composable
 private fun RuleCard(
+    modifier: Modifier,
     r: RuleRow,
     zh: Boolean,
     nextAt: Long?,
@@ -529,7 +590,7 @@ private fun RuleCard(
     val allManual = r.spec?.allTriggers?.all { it is Trigger.Manual } == true
     val isPinned = r.spec?.pinned == true
     Row(
-        Modifier.fillMaxWidth().clip(Radius.lg).background(c.bgLayer1).border(Hairline, c.borderL2, Radius.lg).pressable(onClick, Radius.lg)
+        modifier.fillMaxWidth().clip(Radius.lg).background(c.bgLayer1).border(Hairline, c.borderL2, Radius.lg).pressable(onClick, Radius.lg)
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
