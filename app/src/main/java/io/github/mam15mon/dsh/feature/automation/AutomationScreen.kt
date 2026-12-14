@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -42,10 +43,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -470,9 +476,10 @@ private fun AutomationRuleItem(
     val indexInShown = remember(shown, r.entity.id) { shown.indexOfFirst { it.entity.id == r.entity.id } }
     val samePinGroupUp = indexInShown > 0 && (shown[indexInShown - 1].spec?.pinned == true) == (r.spec?.pinned == true)
     val samePinGroupDown = indexInShown in 0 until shown.lastIndex && (shown[indexInShown + 1].spec?.pinned == true) == (r.spec?.pinned == true)
-    SwipeToDeleteRule(r.entity.id, onDelete = { vm.delete(r.entity.id) }) { modifier ->
+    SwipeToDeleteRule(r.entity.id, onDelete = { vm.delete(r.entity.id) }) { modifier, reveal ->
         RuleCard(
             modifier = modifier,
+            reveal = reveal,
             r = r,
             zh = zh,
             nextAt = nextAt,
@@ -521,13 +528,14 @@ private fun AutomationRuleItem(
 }
 
 @Composable
-private fun SwipeToDeleteRule(id: Long, onDelete: () -> Unit, content: @Composable (Modifier) -> Unit) {
+private fun SwipeToDeleteRule(id: Long, onDelete: () -> Unit, content: @Composable (Modifier, Float) -> Unit) {
     val c = Dsh.colors
     var actionWidth by remember { mutableIntStateOf(0) }
     var reveal by remember(id) { mutableFloatStateOf(0f) }
     var dragging by remember(id) { mutableStateOf(false) }
     var deleting by remember(id) { mutableStateOf(false) }
     val open = reveal == 1f && !dragging && !deleting
+    val revealedWidth = (actionWidth * reveal).roundToInt()
     Box(
         Modifier.fillMaxWidth().clip(Radius.lg).draggable(
             state = rememberDraggableState { delta ->
@@ -545,7 +553,7 @@ private fun SwipeToDeleteRule(id: Long, onDelete: () -> Unit, content: @Composab
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
             Row(
                 Modifier.fillMaxHeight().onSizeChanged { actionWidth = it.width }
-                    .offset { IntOffset(actionWidth - (actionWidth * reveal).roundToInt(), 0) }
+                    .offset { IntOffset(actionWidth - revealedWidth, 0) }
                     .background(c.hoverDanger)
                     .then(
                         if (open) Modifier.pressable({
@@ -563,13 +571,29 @@ private fun SwipeToDeleteRule(id: Long, onDelete: () -> Unit, content: @Composab
                 Text(stringResource(R.string.delete), style = DshType.s14m, color = c.error)
             }
         }
-        content(Modifier.offset { IntOffset(-(actionWidth * reveal).roundToInt(), 0) })
+        content(
+            Modifier.padding(end = with(LocalDensity.current) { revealedWidth.toDp() }).semantics {
+                if (open) {
+                    collapse {
+                        reveal = 0f
+                        true
+                    }
+                } else if (!dragging && !deleting) {
+                    expand {
+                        reveal = 1f
+                        true
+                    }
+                }
+            },
+            reveal,
+        )
     }
 }
 
 @Composable
 private fun RuleCard(
     modifier: Modifier,
+    reveal: Float,
     r: RuleRow,
     zh: Boolean,
     nextAt: Long?,
@@ -594,10 +618,13 @@ private fun RuleCard(
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).clip(Radius.tile).background(c.selector), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.width(48.dp * (1f - reveal)).clipToBounds().wrapContentWidth(Alignment.End, unbounded = true)
+                .padding(end = 12.dp).size(36.dp).clip(Radius.tile).background(c.selector),
+            contentAlignment = Alignment.Center,
+        ) {
             DIcon(triggerIcon(r.spec?.trigger), size = 18.dp, tint = c.labelSecondary)
         }
-        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (isPinned) {
