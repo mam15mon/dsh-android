@@ -72,7 +72,7 @@ class DiagnosticsTest {
         assertTrue(text.contains("- kimi [kimi] off · openai-chat-completions · https · api.moonshot.cn\n"))
         assertTrue(text.contains("passed test: qwen3:8b\n"))
         assertTrue(text.contains("main model: ollama / qwen3:8b (passed test)"))
-        assertTrue(text.contains("failed · llm/TRANSPORT · llm-service-lite: provider transport failed: ECONNREFUSED <ip> (connection refused)"))
+        assertTrue(text.contains("failed · llm/TRANSPORT · ECONNREFUSED\n"))
         assertEquals(3, text.lines().count { it.startsWith("- 2026") || it.startsWith("- 2027") })
         for (secret in listOf("192.168", "secret-path", "token=abc", "sk-abcdef", "dev@example.com", "11434/v1")) assertFalse(secret, text.contains(secret))
     }
@@ -96,8 +96,8 @@ class DiagnosticsTest {
 
     @Test fun runOutcomesNeverReadThePrompt() {
         val err = DiagnosticsReport.outcomeOf("app/error", 5, """{"kind":"engine","code":"TRANSPORT","message":"boom","retryText":"my private prompt"}""")!!
-        assertEquals(RunOutcome(5, "failed", "engine/TRANSPORT", "boom"), err)
-        assertEquals(RunOutcome(6, "failed", "llm/RATE_LIMITED", "slow down"),
+        assertEquals(RunOutcome(5, "failed", "engine/TRANSPORT"), err)
+        assertEquals(RunOutcome(6, "failed", "llm/RATE_LIMITED"),
             DiagnosticsReport.outcomeOf("turn/end", 6, """{"turn":2,"reason":{"kind":"error","error":{"code":"RATE_LIMITED","message":"slow down"}}}"""))
         assertEquals(RunOutcome(7, "completed"), DiagnosticsReport.outcomeOf("turn/end", 7, """{"reason":{"kind":"completed"}}"""))
         assertEquals(RunOutcome(8, "stopped by user"), DiagnosticsReport.outcomeOf("app/stopped", 8, "{}"))
@@ -112,16 +112,46 @@ class DiagnosticsTest {
 
     @Test fun copyKeepsExitEvidenceBeforeLongHistoryWithoutTheFatalObject() {
         val host = ":engine host 2026-12-14 16:22:12 SIGNALED (signal 9) pid=42 importance=100 pss=10kB rss=20kB"
-        val event = "[engine] error at=1797265332061 Root connection died"
+        val event = "[engine] event at=1797265332061 Root connection closed"
         val log = "dsh: fatal uncaught exception: Error: private prompt\n  at Error.private\nError: private object\n$event"
         val report = DiagnosticsReport.build(input(errors = DiagnosticsReport.errorLines(log)).copy(
             lastEngineExit = host, screenTraceLines = List(200) { "app_switch $it" },
         ))
         assertTrue(report.contains("last abnormal exit: $host\n"))
-        assertTrue(report.contains("  dsh: fatal uncaught exception\n  $event\n"))
+        assertTrue(report.contains("recent events:\n  dsh: fatal uncaught exception\n  $event\n"))
         assertTrue(report.indexOf(event) < report.indexOf("app_switch 0"))
         assertFalse(report.contains("private"))
         val epipe = "dsh: fatal uncaught exception: Error: write EPIPE"
         assertEquals(listOf(epipe), DiagnosticsReport.errorLines("$epipe\n    at Error.private"))
+    }
+
+    @Test fun failedStateAndRecentRunCannotCopyTheSameRawStartFailure() {
+        val log = "dsh: fatal uncaught exception: Error: private prompt"
+        val failed = DiagnosticsReport.outcomeOf("app/error", 5,
+            """{"kind":"engine","code":"$log","message":"private message","retryText":"private prompt"}""")!!
+        assertEquals(RunOutcome(5, "failed", "engine"), failed)
+        val report = DiagnosticsReport.build(input(listOf(failed), listOf("Error: private fragment")).copy(
+            engineState = "failed: private message\n$log",
+        ))
+        assertTrue(report.contains("1970-01-01 00:00 failed · engine\n"))
+        assertTrue(report.contains("state: failed\n"))
+        assertFalse(report.contains("private"))
+        assertFalse(report.contains("recent events:"))
+    }
+
+    @Test fun onlyKnownFailureCategoriesAndNetworkCausesSurvive() {
+        fun app(kind: String, code: String) = DiagnosticsReport.outcomeOf("app/error", 6,
+            """{"kind":"$kind","code":"$code","message":"private text"}""")!!
+        assertEquals("engine_lost", app("engine_lost", "private").category)
+        assertEquals("engine/-32000", app("engine", "-32000").category)
+        assertEquals("engine", app("engine", "PRIVATE_TOKEN").category)
+        assertEquals("remote/Disconnected", app("remote", "Disconnected").category)
+        assertEquals("workdir/Missing", app("workdir", "Missing").category)
+        assertNull(app("private", "TRANSPORT").category)
+        val err = DiagnosticsReport.outcomeOf("turn/end", 7,
+            """{"reason":{"kind":"error","error":{"code":"TRANSPORT","message":"llm-service-lite: provider transport failed: ECONNRESET private text"}}}""")
+        assertEquals(RunOutcome(7, "failed", "llm/TRANSPORT", "ECONNRESET"), err)
+        val raw = RunOutcome(8, "failed", "engine/Error: private prompt", "private details")
+        assertFalse(DiagnosticsReport.build(input(listOf(raw))).contains("private"))
     }
 }

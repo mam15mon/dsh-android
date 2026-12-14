@@ -28,7 +28,7 @@ class EngineService : Service() {
     private val started = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var rootLog: File? = null
     private val rootEngine by lazy { io.github.mam15mon.dsh.nativeextra.RootEngineConnection(this) {
-        rootLog?.let { EngineDiagnostics.recordRootDeath(it) }
+        rootLog?.let { EngineDiagnostics.recordRootClosed(it) }
         stopSelf(); Process.killProcess(Process.myPid())
     } }
     override fun onDestroy() {

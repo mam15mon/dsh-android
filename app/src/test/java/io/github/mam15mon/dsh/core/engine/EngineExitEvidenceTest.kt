@@ -67,7 +67,7 @@ class EngineExitEvidenceTest {
         assertEquals(host, summary())
     }
 
-    @Test fun abnormalReturnsAndRootDeathReachCopyAfterRotation() {
+    @Test fun abnormalReturnsAndRootClosureReachCopyAfterRotation() {
         assertTrue(errors().isEmpty())
         EngineDiagnostics.recordNodeExit(log, root = false, code = 0)
         assertFalse(log.exists())
@@ -76,12 +76,12 @@ class EngineExitEvidenceTest {
         assertTrue(errors().single().matches(Regex("""\[engine] error at=\d{13} App Node returned code=-1""")))
         log.writeText("Error: private previous stderr\n[engine] error at=123 Root connection died private")
         EngineDiagnostics.recordNodeExit(log, root = true, code = 1)
-        EngineDiagnostics.recordRootDeath(log)
+        EngineDiagnostics.recordRootClosed(log)
         assertTrue(log.renameTo(File(logs, "engine.log.1")))
         log.writeText("Error: new run\n".repeat(2000))
         val previous = errors().takeLast(2)
         assertTrue(previous.first().matches(Regex("""previous run \[engine] error at=\d{13} Root Node returned code=1""")))
-        assertTrue(previous.last().matches(Regex("""previous run \[engine] error at=\d{13} Root connection died""")))
+        assertTrue(previous.last().matches(Regex("""previous run \[engine] event at=\d{13} Root connection closed""")))
         assertFalse(errors().any { "private" in it })
         EngineDiagnostics.recordNodeExit(log, root = false, code = 2)
         assertTrue(errors().last().endsWith("App Node returned code=2"))
@@ -91,8 +91,46 @@ class EngineExitEvidenceTest {
     @Test fun failedDiagnosticWritesDoNotThrow() {
         log.mkdir()
         EngineDiagnostics.recordNodeExit(log, root = true, code = 1)
-        EngineDiagnostics.recordRootDeath(log)
+        EngineDiagnostics.recordRootClosed(log)
         assertTrue(errors().isEmpty())
         assertTrue(EngineDiagnostics.exitRecords(logs).isEmpty())
+    }
+
+    @Test fun truncatedFatalObjectsNeverCopyInnerTextEvenAfterAppendingPreviousEvents() {
+        val header = "dsh: fatal load failure: Error: private context\n"
+        val body = "\nError: private prompt\n    at Error.private\nUnhandled private text"
+        fun fatal(size: Int) = header.padEnd(size - body.length, 'x') + body
+        log.writeText(fatal(21_000))
+        assertTrue(errors().isEmpty())
+        EngineDiagnostics.recordRootClosed(File(logs, "engine.log.1"))
+        log.writeText(fatal(19_978))
+        val tail = EngineDiagnostics.logTail(logs, 20_000)!!
+        assertFalse(tail.contains("dsh: fatal"))
+        assertTrue(tail.contains("Error: private prompt"))
+        assertTrue(DiagnosticsReport.errorLines(tail).single().startsWith("previous run [engine] event at="))
+    }
+
+    @Test fun previousRootEventsStayLabelledWhenCurrentAppLogIsMissingEmptyOrUnreadable() {
+        val previous = File(logs, "engine.log.1")
+        previous.writeText("Error: ECONNREFUSED private text")
+        EngineDiagnostics.recordNodeExit(previous, root = true, code = 1)
+        val expected = "previous run " + previous.readLines().last()
+        assertEquals(listOf(expected), errors())
+        log.createNewFile()
+        assertEquals(listOf(expected), errors())
+        log.delete()
+        assertTrue(log.mkdir())
+        assertEquals(listOf(expected), errors())
+        assertNull(EngineDiagnostics.logTail(logs, expected.length - 1))
+    }
+
+    @Test fun normalRootExitAndEarlyConnectionClosureAreNotErrors() {
+        EngineDiagnostics.recordNodeExit(log, root = true, code = 0)
+        assertTrue(errors().isEmpty())
+        // SDK shutdown may close the connection before Binder stop clears the log reference.
+        EngineDiagnostics.recordRootClosed(log)
+        val event = errors().single()
+        assertTrue(event.matches(Regex("""\[engine] event at=\d{13} Root connection closed""")))
+        assertTrue(DiagnosticsReport.errorLines("[engine] error at=$at Root connection died").isEmpty())
     }
 }

@@ -42,16 +42,17 @@ object EngineDiagnostics {
     }
 
     internal fun recordNodeExit(log: File, root: Boolean, code: Int) {
-        if (code != 0) record(log, "${if (root) "Root" else "App"} Node returned code=$code")
+        if (code != 0) record(log, "error", "${if (root) "Root" else "App"} Node returned code=$code")
     }
 
-    internal fun recordRootDeath(log: File) = record(log, "Root connection died")
+    // SDK shutdown can close the connection before the host receives Binder stop().
+    internal fun recordRootClosed(log: File) = record(log, "event", "Root connection closed")
 
-    private fun record(log: File, event: String) {
-        runCatching { log.appendText("\n[engine] error at=${System.currentTimeMillis()} $event\n") }
+    private fun record(log: File, level: String, event: String) {
+        runCatching { log.appendText("\n[engine] $level at=${System.currentTimeMillis()} $event\n") }
     }
 
-    internal val EXIT_EVENT = Regex("""\[engine] error at=\d{13} (?:(?:App|Root) Node returned code=-?\d{1,10}|Root connection died)""")
+    internal val EXIT_EVENT = Regex("""\[engine] (?:error at=\d{13} (?:App|Root) Node returned code=-?[1-9]\d{0,9}|event at=\d{13} Root connection closed)""")
 
     /** A restart may already have produced stderr. Carry over only fixed exit events in that case. */
     fun logTail(context: Context, chars: Int): String? = logTail(logsDir(context), chars)
@@ -66,11 +67,12 @@ object EngineDiagnostics {
                 bytes.toString(Charsets.UTF_8).trim().takeLast(limit).ifBlank { null }
             }
         }.getOrNull()
-        val current = tail("engine.log", chars) ?: return tail("engine.log.1", chars)
+        val current = tail("engine.log", chars).orEmpty()
         if (current.lineSequence().any(EXIT_EVENT::matches)) return current
         val previous = tail("engine.log.1", 1024)?.lineSequence()?.filter(EXIT_EVENT::matches)
             ?.joinToString("\n") { "previous run $it" }.orEmpty()
-        return if (previous.isEmpty()) current else "$current\n$previous".takeLast(chars)
+        if (previous.isEmpty() || previous.length > chars) return current.ifBlank { null }
+        return "$current\n$previous".takeLast(chars).trimStart()
     }
 
     /** Called in `:engine` right before it kills itself after a normal Node exit. */

@@ -1,6 +1,8 @@
 package io.github.mam15mon.dsh.core.diagnostics
 
 import io.github.mam15mon.dsh.core.engine.EngineDiagnostics
+import io.github.mam15mon.dsh.core.platform.Workspace
+import io.github.mam15mon.dsh.core.remote.RemoteException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -126,16 +128,18 @@ object DiagnosticsReport {
         if (input.runs.isEmpty()) sb.append("none\n")
         input.runs.take(RUNS).forEach { r ->
             sb.append("- ").append(fmt.format(Date(r.time))).append(' ').append(r.status)
-            r.category?.let { sb.append(" · ").append(it) }
-            r.message?.takeIf { it.isNotBlank() }?.let { sb.append(" · ").append(oneLine(it, 300)) }
+            r.category?.let(::category)?.let { sb.append(" · ").append(it) }
+            r.message?.let(::networkCode)?.let { sb.append(" · ").append(it) }
             sb.append('\n')
         }
         section("Engine")
-        line("state", oneLine(input.engineState, 300))
+        // Failed carries the exception message and a raw stderr tail.
+        input.engineState.substringBefore(':').lowercase().takeIf { it in ENGINE_STATES }?.let { line("state", it) }
         input.lastEngineExit?.let { line("last abnormal exit", oneLine(it, 300)) }
-        if (input.engineErrors.isNotEmpty()) {
-            sb.append("recent errors:\n")
-            input.engineErrors.takeLast(ENGINE_ERROR_LINES).forEach { sb.append("  ").append(oneLine(it, 240)).append('\n') }
+        val events = input.engineErrors.mapNotNull(::engineEvent).takeLast(ENGINE_ERROR_LINES)
+        if (events.isNotEmpty()) {
+            sb.append("recent events:\n")
+            events.forEach { sb.append("  ").append(it).append('\n') }
         }
         section("Screen timing & app switches")
         if (input.screenTraceLines.isEmpty()) sb.append("none\n")
@@ -179,7 +183,7 @@ object DiagnosticsReport {
 
     /**
      * A run's end from its logged event (`turn/end`, `app/error`, `app/stopped`); null for other
-     * types. Only the error's kind, code and message are read: never `retryText` (the user's prompt).
+     * types. Even app/error.code can be raw stderr from EngineStartException.log.
      */
     fun outcomeOf(type: String, time: Long, data: String): RunOutcome? {
         val o = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
@@ -191,37 +195,64 @@ object DiagnosticsReport {
                     "completed" -> RunOutcome(time, "completed")
                     "error" -> {
                         val err = reason["error"] as? JsonObject
-                        RunOutcome(time, "failed", listOfNotNull("llm", err?.s("code") ?: err?.s("kind")).joinToString("/"), err?.s("message"))
+                        val code = err?.s("code") ?: err?.s("kind")
+                        val cause = if (code == "TRANSPORT") err?.s("message")?.let(::networkCode) else null
+                        RunOutcome(time, "failed", category("llm/$code"), cause)
                     }
                     "max-tokens" -> RunOutcome(time, "stopped at max tokens")
                     else -> RunOutcome(time, "stopped")
                 }
             }
-            "app/error" -> RunOutcome(time, "failed", listOfNotNull(o.s("kind") ?: "engine", o.s("code")).joinToString("/"), o.s("message"))
+            "app/error" -> RunOutcome(time, "failed", category("${o.s("kind") ?: "engine"}/${o.s("code")}"))
             "app/stopped" -> RunOutcome(time, "stopped by user")
             else -> null
         }
     }
 
-    private val ERROR_LINE = Regex("(?i)\\b(error|exception|fatal|unhandled|panic|abort|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)")
-    private val FATAL_LINE = Regex("""(dsh: fatal (?:uncaught exception|load failure)):(.*)""")
+    private val ENGINE_STATES = setOf("stopped", "starting", "ready", "failed")
+    private val MODEL_CODES = setOf(
+        "TRANSPORT", "TIMEOUT", "RATE_LIMIT", "RATE_LIMITED", "QUOTA", "ACCOUNT_QUOTA", "AUTH",
+        "ACCOUNT_SIGN_IN_REQUIRED", "ACCOUNT_TOKEN_INVALID", "INVALID_CREDENTIAL", "MISSING_CREDENTIAL",
+        "INVALID_REQUEST", "INVALID_RESPONSE", "MALFORMED_RESPONSE", "EMPTY_RESPONSE", "STREAM_CLOSED",
+        "MODEL_NOT_AVAILABLE", "MODEL_UNSUPPORTED", "UNKNOWN_MODEL", "CONTEXT_WINDOW_EXCEEDED",
+        "CONTENT_REFUSED", "SERVER", "ABORTED", "UNKNOWN",
+    )
 
-    /** The fatal handler prints a multi-line inspected object before exiting. Keep only its label
-     * and any subsequent fixed events written by the host. */
-    fun errorLines(log: String?): List<String> {
-        var fatal = false
-        return log.orEmpty().lineSequence().map { it.trim() }.mapNotNull { line ->
-            val match = FATAL_LINE.matchEntire(line)
-            when {
-                line.removePrefix("previous run ").matches(EngineDiagnostics.EXIT_EVENT) -> line
-                fatal || line.startsWith("at ") -> null
-                match != null -> {
-                    fatal = true
-                    if (match.groupValues[2] == " Error: write EPIPE") line else match.groupValues[1]
-                }
-                ERROR_LINE.containsMatchIn(line) -> line
-                else -> null
-            }
-        }.toList().takeLast(ENGINE_ERROR_LINES)
+    private val RPC_CODE = Regex("""-32(?:700|60[0-3]|0[0-9]{2})""")
+
+    private fun category(raw: String): String? {
+        val kind = raw.substringBefore('/')
+        val code = raw.substringAfter('/', "")
+        val known = when (kind) {
+            "llm" -> code in MODEL_CODES
+            "engine" -> code in MODEL_CODES || code.matches(RPC_CODE)
+            "remote" -> RemoteException.Kind.entries.any { it.name == code } || code.matches(RPC_CODE)
+            "workdir" -> Workspace.Unavailable.entries.any { it.name == code }
+            "engine_lost", "no_credentials", "no_key", "budget" -> false
+            else -> return null
+        }
+        return if (known) "$kind/$code" else kind
     }
+
+    private val NETWORK_CODES = setOf(
+        "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "EAI_NODATA",
+        "EHOSTUNREACH", "ENETUNREACH", "ENETDOWN", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
+        "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT",
+    )
+    private fun networkCode(line: String) = line.removePrefix("llm-service-lite: provider transport failed: ")
+        .substringBefore(' ').takeIf { it in NETWORK_CODES }
+
+    private val FATAL_LINE = Regex("""(dsh: fatal (?:uncaught exception|load failure))(?::.*)?""")
+
+    // A tail can start inside a fatal object. No preceding line can make free text safe to copy.
+    private fun engineEvent(line: String): String? = when {
+        line.removePrefix("previous run ").matches(EngineDiagnostics.EXIT_EVENT) -> line
+        line == "dsh: fatal uncaught exception: Error: write EPIPE" || line == "Unhandled rejection" -> line
+        line.startsWith("dsh: fatal ") -> FATAL_LINE.matchEntire(line)?.groupValues?.get(1)
+        line.startsWith("Error: ") -> networkCode(line.removePrefix("Error: "))?.let { "Error: $it" }
+        else -> networkCode(line)
+    }
+
+    fun errorLines(log: String?): List<String> =
+        log.orEmpty().lineSequence().mapNotNull { engineEvent(it.trim()) }.toList().takeLast(ENGINE_ERROR_LINES)
 }
