@@ -1,0 +1,20 @@
+--- a/@deepseek-ai/dsh-llm-deepseek/lib/index.js
++++ b/@deepseek-ai/dsh-llm-deepseek/lib/index.js
+@@ -14,4 +14,6 @@
+ import { getOrCreateAnonymousUserId } from "@deepseek-ai/dsh-anonymous-user-id";
+ import semver from "semver";
++// DSH-Android (js patch 33): native grapheme segmentation crashes in the bundled Node.
++import { countGraphemes } from "unicode-segmenter/grapheme";
+ //#region lib/types/credential.js
+ /**
+@@ -2357,5 +2359,4 @@
+ const UNREADABLE_BADGE_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u;
+ const VISIBLE_BADGE_CHARACTER = /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u;
+-const GRAPHEMES = new Intl.Segmenter(void 0, { granularity: "grapheme" });
+ /** Code of a listing deadline's timeout reason; {@link requestModelListing} reports it as `TIMEOUT`. */
+ const LISTING_TIMEOUT = "MODEL_LISTING_TIMEOUT";
+@@ -2402,3 +2403,3 @@ function badgeText(value) {
+-	return Array.from(GRAPHEMES.segment(text)).length <= 12 && VISIBLE_BADGE_CHARACTER.test(text) && !UNREADABLE_BADGE_CHARACTER.test(value) ? text : void 0;
++	return countGraphemes(text) <= 12 && VISIBLE_BADGE_CHARACTER.test(text) && !UNREADABLE_BADGE_CHARACTER.test(value) ? text : void 0;
+ }
+ /** A literal badge text, or translations keyed by lowercase language id that include English. */

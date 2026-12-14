@@ -5,7 +5,8 @@
   "description": "npm project whose production install is the DSH-Android engine tree (dsh pinned exactly).",
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.2-rc.5",
-    "pnpm": "11.28.9"
+    "pnpm": "11.28.9",
+    "unicode-segmenter": "0.17.3"
   },
   "overrides": {
     "zod": "4.4.3"

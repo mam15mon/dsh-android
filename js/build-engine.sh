@@ -207,6 +207,8 @@ grep -q 'js patch 31' "$NM/@deepseek-ai/dsh-sdk-jsonrpc-server/lib/index.js" || 
 for tool in bash fs; do
   grep -q 'js patch 32' "$NM/@deepseek-ai/dsh-tool-$tool/lib/index.js" || die "Android sandbox inheritance patch (32) missing for $tool"
 done
+grep -q 'countGraphemes(text) <= 12' "$NM/@deepseek-ai/dsh-llm-deepseek/lib/index.js" || die "DeepSeek badge grapheme patch (33) missing"
+[[ -s "$NM/unicode-segmenter/grapheme.js" && -s "$NM/unicode-segmenter/LICENSE" ]] || die "unicode-segmenter or its license missing"
 PNPM_VERSION="$(node -p 'require(process.argv[1]).dependencies.pnpm' "$JS_DIR/engine/package.json")"
 have_pnpm="$(node "$NM/pnpm/bin/pnpm.mjs" --version 2>/dev/null || true)"
 [[ "$have_pnpm" == "$PNPM_VERSION" ]] || die "bundled pnpm does not run after pruning (got '$have_pnpm', want $PNPM_VERSION)"
