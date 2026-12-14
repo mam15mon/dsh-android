@@ -82,7 +82,7 @@ class ScreenTools @Inject constructor(
 
     private fun read(call: CallContext, d: Int): Read {
         val snap = svc().snapshot(d)
-        return Read(snap, view(call, d).ids.assign(snap.packageName, snap.elements))
+        return Read(snap, view(call, d).ids.assign(snap.packageName, snap.elements, snap.appTruncated, snap.systemTruncated))
     }
 
     private fun clickable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -176,26 +176,28 @@ class ScreenTools @Inject constructor(
     }
 
     private suspend fun after(
-        call: CallContext, t: ScreenTarget, args: JsonObject, name: String, before: Frame, done: String, watch: AgentScreen.Watch? = null,
+        call: CallContext, t: ScreenTarget, args: JsonObject, name: String, before: Frame, done: String, watch: AgentScreen.Watch?,
     ): ToolResult {
         return try {
+            agent.pullBack(call.sessionId, watch)
             val info = info(t)
             val request = ScreenRequest(name, args, call.boundDisplayId != null)
             val started = SystemClock.elapsedRealtime()
-            val (settled, stable) = settledFrame(before, request) { read(call, t.displayId).frame }
-            val spill = agent.pullBack(call.sessionId, watch)
-            val frame = if (spill == null) settled else read(call, t.displayId).frame
+            val state = view(call, t.displayId).state
+            val (frame, stable, recognized) = state.settledFrame(before, request, { recognize(args, t, it) }) {
+                read(call, t.displayId).frame
+            }
             screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after $name display=${t.displayId}")
             if (t.agent && agent.showsProtected(t.displayId))
                 return protectedScreen(call, t, "screen").prependText(info.action(null, true, null, null).toString())
+            val tasks = screenTasks()
+            watch?.spill?.let { return info.spillResult(it, request.batch) }
             val effects = buildList {
                 add(done)
                 if (frame.packageName != null && frame.packageName != before.packageName)
                     add("Effect: switched to ${agent.label(frame.packageName)} (${frame.packageName}).")
-                spill?.let(::add)
             }
-            val result = view(call, t.displayId).state.result(request, info.copy(tasks = screenTasks()), frame,
-                recognize(args, t, frame), before, effects.joinToString("\n"), stable && spill == null)
+            val result = state.result(request, info.copy(tasks = tasks), frame, recognized, before, effects.joinToString("\n"), stable)
             val notice = visit(call, t, frame)
             if (notice.isBlank()) result else result.appendText(notice)
         } catch (e: CancellationException) {
@@ -416,12 +418,16 @@ class ScreenTools @Inject constructor(
                 }
                 var result = pr.toolResult
                 if (t.agent && risk == Risk.write) {
-                    val spill = agent.pullBack(call.sessionId, watch)
+                    agent.pullBack(call.sessionId, watch)
                     if (agent.showsProtected(t.displayId)) {
-                        val meta = result.batchData?.toString() ?: (result.content.firstOrNull() as? Content.Text)?.text?.substringBefore('\n')
+                        val meta = if (result.ok) info(t).action(null, true, null, null).toString()
+                            else result.batchData?.toString() ?: (result.content.firstOrNull() as? Content.Text)?.text?.substringBefore('\n')
                         return protectedScreen(call, t, name).prependText(meta ?: info(t).action(null, null, null, null).toString())
                     }
-                    if (spill != null) result = result.appendText(spill)
+                    watch?.spill?.let {
+                        if (result.ok) return info(t).spillResult(it, call.boundDisplayId != null)
+                        result = result.appendText(it)
+                    }
                 }
                 pr.packageName?.let { pkg ->
                     val v = view(call, t.displayId)
@@ -615,6 +621,7 @@ class ScreenTools @Inject constructor(
                     }
                 }
                 val before = target?.takeUnless { it.isPassword }?.let { TextInput.shownText(it) }
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
                 if (hit != null) {
                     val field = hit.node ?: throw InvalidArgsException("Missing editable field")
                     if (append && field.isPassword) throw InvalidArgsException("Cannot append to a hidden value")
@@ -629,13 +636,13 @@ class ScreenTools @Inject constructor(
                             pressEnter(false, d, r) == null))
                         return ToolResult.error("submit_failed", "Input sent; submission unconfirmed")
                             .prependText(info(t).action(null, true, null, null).toString())
-                    return after(call, t, args, name, r.frame, "Input sent", if (t.agent) agent.watch(call.sessionId) else null)
+                    return after(call, t, args, name, r.frame, "Input sent", watch)
                 }
                 val out = textInput.type(svc(), target, text, append, d)
                     ?: return ToolResult.error("input_failed", if (target == null) "No focused input field; tap the field first, then call screen_type again."
                         else "The field did not accept text by any method (set text, keyboard, Shizuku, paste). Tap the field and retry, or ask the user to type it.")
-                val watch = if (t.agent) agent.watch(call.sessionId) else null
                 // Read back the field that received the text (the focused one when no field was known beforehand).
+                if (target == null) agent.pullBack(call.sessionId, watch)
                 val shown = out.fieldText ?: if (target == null) focusedInput(d, read(call, d))?.takeIf { it.isEditable && !it.isPassword }?.let { TextInput.shownText(it) } else null
                 val expected = if (append) (before.orEmpty() + text) else text
                 val readBack = shown?.let { s ->
@@ -733,9 +740,12 @@ class ScreenTools @Inject constructor(
                 val d = t.displayId
                 fun i(k: String) = args.int(k) ?: throw InvalidArgsException("missing $k")
                 val before = read(call, d).frame
+                val watch = if (t.agent) agent.watch(call.sessionId) else null
+                call.checkRun()
+                if (!canWrite(call, t)) return ToolResult.error("user_took_over", "User took over")
                 val sent = svc().swipe(i("x1").toFloat(), i("y1").toFloat(), i("x2").toFloat(), i("y2").toFloat(), (args.int("durationMs") ?: 300).toLong().coerceIn(50, 5000), d)
                 if (!sent) return ToolResult.error("swipe_failed", "Swipe not acknowledged")
-                return after(call, t, args, name, before, "Swiped")
+                return after(call, t, args, name, before, "Swiped", watch)
             }
         },
         object : ScreenTool("screen_scroll", Risk.write, true, "Scroll screen or node.", {

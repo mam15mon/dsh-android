@@ -21,6 +21,7 @@ class ScreenBatchTest {
     private var takeover = false
     private var version = 1L
     private var focus: String? = null
+    private var truncated = false
     private var ocr: OcrLine? = null
     private var nodes = listOf(node("e1", "加入"), node("e2", "1", "item_quantity", true))
     private var writes = mutableListOf<String>()
@@ -62,6 +63,7 @@ class ScreenBatchTest {
                     put("activity", "Cart")
                     put("page_version", version)
                     put("focused", focus)
+                    put("truncated", truncated)
                     put("nodes", JsonArray(nodes))
                     putJsonArray("ocr") {
                         ocr?.let { line -> addJsonObject {
@@ -153,6 +155,82 @@ class ScreenBatchTest {
         val late = invoke("screen_set_quantity", input, "already_satisfied")
         assertEquals("verified_after_read", late.getValue("steps").jsonArray.single().jsonObject.str("status"))
         assertEquals(listOf("screen_type"), writes)
+    }
+
+    @Test fun recoveringQuantityRequiresTwoMatchingReadsAndNeverResends() = runBlocking {
+        write = { _, _ -> report(expected = null) }
+        invoke("screen_set_quantity", quantity, "expect_unconfirmed")
+        val saved = folder.root.listFiles()!!.single().readText()
+        val original = nodes
+        val target = node("e2", "3", "item_quantity", true)
+        suspend fun unstable(reason: String = "unresolved_write", change: () -> Unit) {
+            nodes = listOf(original.first(), target)
+            var reads = 0
+            gate = { if (it == "screen_read" && ++reads == 2) change() }
+            val result = invoke("screen_set_quantity", quantity, reason)
+            assertEquals(0, result.int("completed"))
+            assertNull(result["last_success_at"])
+            assertEquals(saved, folder.root.listFiles()!!.single().readText())
+            focus = null
+            truncated = false
+            display = 7
+            takeover = false
+        }
+        unstable { nodes = original }
+        unstable { nodes = listOf(nodes.first(), node("e3", "3", "item_quantity", true)) }
+        unstable { nodes = listOf(nodes.first(), JsonObject(target + ("bounds" to JsonArray(listOf(0, 10, 20, 30).map(::JsonPrimitive))))) }
+        unstable { focus = "e2" }
+        unstable("incomplete_tree") { truncated = true }
+        unstable("screen_changed") { display = 8 }
+        unstable("user_took_over") { takeover = true }
+        gate = {}
+        val verified = invoke("screen_set_quantity", quantity, "already_satisfied")
+        assertEquals("verified_after_read", verified.getValue("steps").jsonArray.single().jsonObject.str("status"))
+        assertNotNull(verified["last_success_at"])
+        assertEquals(listOf("screen_type"), writes)
+    }
+
+    @Test fun incompleteTreesStopBeforeApprovalAfterApprovalAndOnReadback() = runBlocking {
+        for (at in 1..3) {
+            truncated = false
+            var reads = 0
+            gate = { if (it == "screen_read" && ++reads == at) truncated = true }
+            val stopped = invoke("screen_set_quantity", quantity, "incomplete_tree", "root$at")
+            assertEquals(0, stopped.int("completed"))
+            assertEquals(if (at == 3) 1 else 0, writes.size)
+        }
+        gate = {}
+        truncated = false
+        invoke("screen_set_quantity", quantity, "already_satisfied", "root3")
+        assertEquals(listOf("screen_type"), writes)
+    }
+
+    @Test fun timeoutDuringPendingRecheckKeepsTheJournalAndDoesNotSendAgain() = runBlocking {
+        write = { _, _ -> report(expected = null) }
+        invoke("screen_set_quantity", quantity, "expect_unconfirmed")
+        val saved = folder.root.listFiles()!!.single().readText()
+        nodes = listOf(nodes.first(), node("e2", "3", "item_quantity", true))
+        val tool = executor().tools.single { it.name == "screen_set_quantity" }
+        val call = CallContext("session", "outer", false).apply { executionMs = 80 }
+        val result = tool.invoke(Json.parseToJsonElement(quantity).jsonObject, call)
+        assertEquals("timeout", result.errorCode)
+        assertEquals(saved, folder.root.listFiles()!!.single().readText())
+        invoke("screen_set_quantity", quantity, "already_satisfied")
+        assertEquals(listOf("screen_type"), writes)
+    }
+
+    @Test fun pendingTapMustKeepOcrTextAndPositionAcrossFreshReads() = runBlocking {
+        val input = """{"text":"加入","expect":{"text":"已加入"}}"""
+        write = { _, _ -> report(expected = null) }
+        invoke("screen_find_and_tap", input, "expect_unconfirmed")
+        val line = OcrLine("已加入", 20, 40)
+        for (next in listOf(null, line.copy(x = 80), line)) {
+            ocr = line
+            var reads = 0
+            gate = { if (it == "screen_read" && ++reads == 2) ocr = next }
+            invoke("screen_find_and_tap", input, if (next == line) "already_satisfied" else "unresolved_write")
+        }
+        assertEquals(listOf("screen_tap"), writes)
     }
 
     @Test fun quantityNeedsOneEditableNumericQuantityField() = runBlocking {

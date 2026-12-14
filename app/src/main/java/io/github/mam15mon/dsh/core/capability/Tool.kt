@@ -196,7 +196,7 @@ class CallContext(
         checkRun()
         if (boundDisplayId == null) return
         val previous = batchFrame
-        if (previous == null || !previous.sameLayout(frame) || previous.ids != frame.ids)
+        if (previous == null || frame.appTruncated || !previous.sameLayout(frame) || previous.ids != frame.ids)
             throw InvalidArgsException("Screen changed before dispatch; read again")
     }
 

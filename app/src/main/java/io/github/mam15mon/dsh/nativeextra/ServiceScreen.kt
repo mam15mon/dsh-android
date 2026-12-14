@@ -63,18 +63,23 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
         val shown = apps.filter { it.second.packageName?.toString() != BuildConfig.APPLICATION_ID }.ifEmpty { apps }
             .sortedByDescending { it.first.isActive || it.first.isFocused }
         val activeRoot = if (Build.VERSION.SDK_INT >= 30 && display == 0 && shown.isEmpty()) ui.rootInActiveWindow else null
-        shown.forEach { walk(it.second, 0, false, nodes, elements) }
-        activeRoot?.let { walk(it, 0, false, nodes, elements) }
-        windows.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM }.forEach { walk(it.second, 0, true, nodes, elements) }
+        var appTruncated = false
+        var systemTruncated = false
+        shown.forEach { if (walk(it.second, 0, false, nodes, elements)) appTruncated = true }
+        activeRoot?.let { appTruncated = walk(it, 0, false, nodes, elements) }
+        windows.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM }.forEach {
+            if (walk(it.second, 0, true, nodes, elements)) systemTruncated = true
+        }
         val pkg = (shown.firstOrNull()?.second ?: activeRoot)?.packageName?.toString()
         val ids = views.getOrPut("$session|$display") { StableIds() }
         val bounds = (shown.firstOrNull()?.first ?: windows.firstOrNull()?.first)?.let { Rect().also(it::getBoundsInScreen) }?.takeUnless { it.isEmpty }
-        Read(ids.assign(pkg, elements), nodes, bounds)
+        Read(ids.assign(pkg, elements, appTruncated, systemTruncated), nodes, bounds)
     } }
 
-    private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, nodes: MutableList<AccessibilityNodeInfo>, elements: MutableList<UiElement>) {
-        if (!n.isVisibleToUser || depth >= 40 || elements.size >= 1500) return
+    internal fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, nodes: MutableList<AccessibilityNodeInfo>, elements: MutableList<UiElement>): Boolean {
+        if (!n.isVisibleToUser) return false
         val interesting = n.isPassword || !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
+        if (depth >= 40 || elements.size >= 1500) return interesting || n.childCount > 0
         if (interesting) {
             val bounds = Rect().also(n::getBoundsInScreen)
             val flags = buildList {
@@ -89,7 +94,14 @@ class ServiceScreen(private val exec: (String, Long) -> String) {
             elements += UiElement(n.className?.toString()?.substringAfterLast('.') ?: "View", null, null,
                 n.viewIdResourceName?.substringAfter(":id/"), bounds.centerX(), bounds.centerY(), depth, flags, n.isEditable, system).withNodeContent(n, bounds)
         }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1, system, nodes, elements) }
+        var truncated = false
+        for (i in 0 until n.childCount) n.getChild(i)?.let {
+            if (walk(it, depth + 1, system, nodes, elements)) {
+                if (elements.size >= 1500) return true
+                truncated = true
+            }
+        }
+        return truncated
     }
 
     private fun index(session: String, display: Int, args: JSONObject, r: Read): Int? {

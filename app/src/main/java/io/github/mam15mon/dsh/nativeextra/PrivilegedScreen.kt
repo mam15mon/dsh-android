@@ -166,11 +166,11 @@ class PrivilegedScreen @Inject constructor(
         }
         return try {
             val started = SystemClock.elapsedRealtime()
-            val (after, stable) = settledFrame(before, request, ::read)
+            val (after, stable, recognized) = state.settledFrame(before, request, ::recognize, ::read)
             screenTrace.recordStep("page_load", SystemClock.elapsedRealtime() - started, "after $name ${shell.label} display=$display")
             val title = sent.getString("text") + if (after.packageName != null && after.packageName != before.packageName)
                 "\nEffect: switched to ${after.packageName} (${after.packageName})." else ""
-            val result = state.result(request, info.copy(tasks = tasks()), after, recognize(after), before, title, stable)
+            val result = state.result(request, info.copy(tasks = tasks()), after, recognized, before, title, stable)
             PrivilegedResult(result, after.packageName)
         } catch (e: CancellationException) {
             throw e

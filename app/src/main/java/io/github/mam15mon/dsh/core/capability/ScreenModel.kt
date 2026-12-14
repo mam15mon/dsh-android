@@ -48,11 +48,16 @@ data class UiElement(
 
 /** A screen read with stable ids ([ids] parallel to [elements]). */
 @Serializable
-class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement>, val ids: List<String>, val pageVersion: Long = 1) {
+class Frame(
+    val seq: Int, val packageName: String?, val elements: List<UiElement>, val ids: List<String>, val pageVersion: Long = 1,
+    val appTruncated: Boolean = false, val systemTruncated: Boolean = false,
+) {
     val focused: String? get() = elements.indices.singleOrNull { !elements[it].system && "focused" in elements[it].flags }?.let(ids::get)
-    val safeForOcr: Boolean get() = elements.none { it.sensitive }
+    val safeForOcr: Boolean get() = !appTruncated && !systemTruncated && elements.none { it.sensitive }
 
-    fun sameLayout(other: Frame): Boolean = pageVersion == other.pageVersion && packageName == other.packageName &&
+    fun truncated(includeSystem: Boolean) = appTruncated || includeSystem && systemTruncated
+
+    fun sameLayout(other: Frame): Boolean = appTruncated == other.appTruncated && pageVersion == other.pageVersion && packageName == other.packageName &&
         (elements == other.elements || !systemUiChanged(other) &&
             elements.filterNot { it.system } == other.elements.filterNot { it.system })
 
@@ -83,6 +88,7 @@ class Frame(val seq: Int, val packageName: String?, val elements: List<UiElement
             if (e.system && !systemHeader) { append("-- system UI (status bar / notification shade) --\n"); systemHeader = true }
             append("  ".repeat(minOf(e.depth, 12))).append(e.line(ids[i])).append('\n')
         }
+        if (appTruncated || systemTruncated) appendLine("(truncated)")
     }
 
     companion object {
@@ -122,9 +128,9 @@ class StableIds(
 
     /** An empty read during a transition (no app, no elements) does not become the base of the next one. */
     @Synchronized
-    fun assign(packageName: String?, elements: List<UiElement>): Frame {
+    fun assign(packageName: String?, elements: List<UiElement>, appTruncated: Boolean = false, systemTruncated: Boolean = false): Frame {
         val time = now()
-        if (packageName == null && elements.isEmpty()) return Frame(++seq, null, elements, emptyList(), version)
+        if (packageName == null && elements.isEmpty()) return Frame(++seq, null, elements, emptyList(), version, appTruncated, systemTruncated)
         val prev = latest?.takeIf { it.packageName == packageName && time - lastRead <= TTL && samePage(it, elements) }
         if (prev == null) { version++; retired.clear() }
         val groups = prev?.elements?.indices?.groupBy { prev.elements[it].identity }.orEmpty()
@@ -152,7 +158,7 @@ class StableIds(
             }
         }
         lastRead = time
-        return Frame(++seq, packageName, elements, ids, version).also { latest = it }
+        return Frame(++seq, packageName, elements, ids, version, appTruncated, systemTruncated).also { latest = it }
     }
 
     sealed interface Lookup {

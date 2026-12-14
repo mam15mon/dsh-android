@@ -109,8 +109,8 @@ class DshAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < 30) {
             require(displayId == Display.DEFAULT_DISPLAY)
             val root = rootInActiveWindow
-            root?.let { walk(it, 0, false, nodes, elements) }
-            return ScreenSnapshot(displayId, root?.packageName?.toString(), elements, nodes)
+            val truncated = root != null && walk(root, 0, false, nodes, elements)
+            return ScreenSnapshot(displayId, root?.packageName?.toString(), elements, nodes, truncated, false)
         }
         val wins = windowsOnAllDisplays.get(displayId).orEmpty().mapNotNull { w -> w.root?.let { w to it } }
         val apps = wins.filter { it.first.type == AccessibilityWindowInfo.TYPE_APPLICATION }
@@ -118,12 +118,14 @@ class DshAccessibilityService : AccessibilityService() {
         val shownApps = (others.ifEmpty { apps }).sortedByDescending { it.first.isActive || it.first.isFocused }
         val system = wins.filter { it.first.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.second.packageName?.toString() != packageName }
         val activeRoot = if (displayId == Display.DEFAULT_DISPLAY && shownApps.isEmpty()) rootInActiveWindow else null
-        shownApps.forEach { (_, root) -> walk(root, 0, false, nodes, elements) }
-        activeRoot?.let { walk(it, 0, false, nodes, elements) }
-        system.forEach { (_, root) -> walk(root, 0, true, nodes, elements) }
+        var appTruncated = false
+        var systemTruncated = false
+        shownApps.forEach { (_, root) -> if (walk(root, 0, false, nodes, elements)) appTruncated = true }
+        activeRoot?.let { appTruncated = walk(it, 0, false, nodes, elements) }
+        system.forEach { (_, root) -> if (walk(root, 0, true, nodes, elements)) systemTruncated = true }
         val pkg = (shownApps.firstOrNull()?.second ?: activeRoot)?.packageName?.toString()
             ?: wins.firstOrNull()?.second?.packageName?.toString()
-        return ScreenSnapshot(displayId, pkg, elements, nodes)
+        return ScreenSnapshot(displayId, pkg, elements, nodes, appTruncated, systemTruncated)
     }
 
     /**
@@ -161,11 +163,12 @@ class DshAccessibilityService : AccessibilityService() {
         })
     }
 
-    private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, out: MutableList<AccessibilityNodeInfo>, els: MutableList<UiElement>) {
-        if (!n.isVisibleToUser) return
+    private fun walk(n: AccessibilityNodeInfo, depth: Int, system: Boolean, out: MutableList<AccessibilityNodeInfo>, els: MutableList<UiElement>): Boolean {
+        if (!n.isVisibleToUser) return false
         val interesting = n.isPassword || !n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank() || n.isClickable || n.isEditable || n.isScrollable || n.isCheckable
         var d = depth
-        if (interesting && depth < 40) {
+        if (interesting) {
+            if (depth >= 40) return true
             out += n
             val r = Rect().also(n::getBoundsInScreen)
             val flags = buildList {
@@ -181,7 +184,9 @@ class DshAccessibilityService : AccessibilityService() {
                 r.centerX(), r.centerY(), depth, flags, n.isEditable, system).withNodeContent(n, r)
             d = depth + 1
         }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, d, system, out, els) }
+        var truncated = false
+        for (i in 0 until n.childCount) n.getChild(i)?.let { if (walk(it, d, system, out, els)) truncated = true }
+        return truncated
     }
 
     /** A picker wheel (screen_set_wheel sets it): only checked for scrollable nodes and picker/wheel classes. */
@@ -303,7 +308,11 @@ class DshAccessibilityService : AccessibilityService() {
     }
 }
 
-class ScreenSnapshot(val displayId: Int, val packageName: String?, val elements: List<UiElement>, val nodes: List<AccessibilityNodeInfo>) {
+class ScreenSnapshot(
+    val displayId: Int, val packageName: String?, val elements: List<UiElement>, val nodes: List<AccessibilityNodeInfo>,
+    val appTruncated: Boolean, val systemTruncated: Boolean,
+) {
     /** Plain numbered listing (no stable ids), e.g. for the quick panel's "current page" context. */
-    val text: String by lazy { Frame(0, packageName, elements, elements.indices.map { it.toString() }).render() }
+    val text: String by lazy { Frame(0, packageName, elements, elements.indices.map { it.toString() },
+        appTruncated = appTruncated, systemTruncated = systemTruncated).render() }
 }

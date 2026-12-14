@@ -95,6 +95,7 @@ class AgentScreen @Inject constructor(
         @Volatile var handedOver: TaskRow? = null
         /** The user took the app over from the preview; agent-screen actions stop until they speak. */
         @Volatile var userTookOver = false
+        @Volatile var watch: Watch? = null
     }
 
     private val slots = ConcurrentHashMap<String, Slot>()
@@ -429,11 +430,16 @@ class AgentScreen @Inject constructor(
     }
 
     /** Main-screen state before an agent-screen action, for [pullBack]. */
-    class Watch internal constructor(internal val topBefore: Int?, internal val since: Long)
+    class Watch internal constructor(internal val topBefore: Int?, internal val since: Long) {
+        internal var started = false
+        @Volatile internal var spill: String? = null
+    }
 
     suspend fun watch(sessionId: String): Watch? {
         if (current(sessionId) == null) return null
-        return Watch(tasks().firstOrNull { it.displayId == Display.DEFAULT_DISPLAY }?.taskId, SystemClock.elapsedRealtime())
+        val w = Watch(tasks().firstOrNull { it.displayId == Display.DEFAULT_DISPLAY }?.taskId, SystemClock.elapsedRealtime())
+        slots[key(sessionId)]?.watch = w
+        return w
     }
 
     /**
@@ -444,9 +450,11 @@ class AgentScreen @Inject constructor(
      */
     suspend fun pullBack(sessionId: String, w: Watch?): String? {
         w ?: return null
+        if (w.started) return w.spill
+        w.started = true
         check(sessionId, w)?.let { return it }
         scope.launch {
-            while (SystemClock.elapsedRealtime() - w.since < SPILL_WINDOW_MS) {
+            while (slots[key(sessionId)]?.watch === w && SystemClock.elapsedRealtime() - w.since < SPILL_WINDOW_MS) {
                 delay(500)
                 if (check(sessionId, w) != null) break
             }
@@ -457,13 +465,19 @@ class AgentScreen @Inject constructor(
     private suspend fun check(sessionId: String, w: Watch): String? {
         val s = slots[key(sessionId)] ?: return null
         // The user clicked something on their own screen meanwhile: what opened there is theirs.
-        if (DshAccessibilityService.lastMainClickAt > w.since) return null
+        if (s.watch !== w || DshAccessibilityService.lastMainClickAt > w.since) return null
         val t = TaskRow.spilled(tasks(), w.topBefore, setOf(context.packageName, SYSTEM_UI), s.handedOver?.taskId) ?: return null
+        // An older background poll must not move a later action's task behind its verifier.
+        if (s.watch !== w || DshAccessibilityService.lastMainClickAt > w.since) return null
         val label = label(t.packageName)
-        if (TaskRow.isChooser(t)) return "A system chooser (\"open with…\") appeared on the user's screen; ask the user to pick an app there."
+        if (TaskRow.isChooser(t)) {
+            w.spill = "A system chooser (\"open with…\") appeared on the user's screen; ask the user to pick an app there."
+            return w.spill
+        }
         if (!move(t.taskId, s.displayId)) return null
+        w.spill = "$label (${t.packageName}) opened on the user's screen after this action and was moved back to the agent screen."
         mute(sessionId, t.packageName)
-        return "$label (${t.packageName}) opened on the user's screen after this action and was moved back to the agent screen."
+        return w.spill
     }
 
     fun label(pkg: String): String = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)

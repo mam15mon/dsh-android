@@ -3,6 +3,8 @@ package io.github.mam15mon.dsh.nativeextra
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Application
 import android.os.DeadObjectException
+import android.view.accessibility.AccessibilityNodeInfo
+import io.github.mam15mon.dsh.core.capability.UiElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -10,6 +12,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.TimeoutException
@@ -17,6 +20,31 @@ import java.util.concurrent.TimeoutException
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [36])
 class ServiceScreenConnectionTest {
+    @Test fun collectionReportsOnlyActualOverflowAndKeepsVisitingShallowerSiblings() {
+        val service = ServiceScreen { _, _ -> error("Unexpected command") }
+        fun node() = AccessibilityNodeInfo().apply { text = "Visible"; isVisibleToUser = true }
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        val elements = mutableListOf<UiElement>()
+        try {
+            val root = node()
+            var child = root
+            repeat(40) { child = node().also { shadowOf(child).addChild(it) } }
+            shadowOf(root).addChild(node().apply { text = "Sibling" })
+            assertEquals(true, service.walk(root, 0, false, nodes, elements))
+            assertEquals(41, elements.size)
+            assertEquals("Sibling", elements.last().text)
+            val list = node()
+            repeat(1500 - elements.size - 1) { shadowOf(list).addChild(node()) }
+            assertEquals(false, service.walk(list, 0, false, nodes, elements))
+            assertEquals(1500, elements.size)
+            assertEquals(false, service.walk(node().apply { isVisibleToUser = false }, 0, false, nodes, elements))
+            assertEquals(true, service.walk(node(), 0, false, nodes, elements))
+            assertEquals(1500, nodes.size)
+        } finally {
+            service.close()
+        }
+    }
+
     private class FakeUi(val info: AccessibilityServiceInfo?)
 
     private class Fixture {

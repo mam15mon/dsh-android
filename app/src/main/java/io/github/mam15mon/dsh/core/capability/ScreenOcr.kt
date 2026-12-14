@@ -54,19 +54,11 @@ internal fun JsonObject.ocrRegion(): OcrRegion? {
  * screens whose accessibility tree has little text: custom-drawn UIs, Flutter, games, opaque WebViews.
  */
 @Singleton
-class ScreenOcr @Inject constructor() {
-    private val recognizer by lazy { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
+class ScreenOcr internal constructor(private val recognize: (Bitmap) -> Task<List<OcrLine>>) {
+    @Inject constructor() : this(::recognizeText)
 
     /** Lines top to bottom, then left to right. [bitmap] is in screen pixels. */
-    suspend fun read(bitmap: Bitmap, region: OcrRegion? = null): List<OcrLine> = read(bitmap, region, ::recognize)
-
-    private fun recognize(input: Bitmap): Task<List<OcrLine>> =
-        recognizer.process(InputImage.fromBitmap(input, 0)).continueWith(directExecutor) { task ->
-            task.result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
-                val box = l.boundingBox ?: return@mapNotNull null
-                l.text.trim().takeIf { it.isNotEmpty() }?.let { OcrLine(it, box.centerX(), box.centerY()) }
-            }
-        }
+    suspend fun read(bitmap: Bitmap, region: OcrRegion? = null): List<OcrLine> = read(bitmap, region, recognize)
 
     internal suspend fun read(
         bitmap: Bitmap,
@@ -105,11 +97,11 @@ class ScreenOcr @Inject constructor() {
 
     internal suspend fun observe(
         args: JsonObject, frame: Frame, trace: ScreenTraceLog,
-        recognizeLines: (Bitmap) -> Task<List<OcrLine>> = ::recognize, capture: suspend () -> Bitmap?,
+        recognizeLines: (Bitmap) -> Task<List<OcrLine>> = recognize, capture: suspend () -> Bitmap?,
     ): Recognition {
         val region = region(args)
         if (region == null && !enabled(args, frame.readableCount)) return Recognition()
-        if (!frame.safeForOcr) return Recognition(error = "Recognition skipped on a sensitive screen")
+        if (!frame.safeForOcr) return Recognition(error = "Recognition skipped on a sensitive or incomplete screen")
         return try {
             val (shot, captureTime) = measureTimedValue { capture() }
             val bitmap = shot ?: return Recognition(error = "No screenshot available")
@@ -131,6 +123,16 @@ class ScreenOcr @Inject constructor() {
 
     companion object {
         private val directExecutor = Executor { it.run() }
+
+        private val recognizer by lazy { TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build()) }
+
+        private fun recognizeText(input: Bitmap): Task<List<OcrLine>> =
+            recognizer.process(InputImage.fromBitmap(input, 0)).continueWith(directExecutor) { task ->
+                task.result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
+                    val box = l.boundingBox ?: return@mapNotNull null
+                    l.text.trim().takeIf { it.isNotEmpty() }?.let { OcrLine(it, box.centerX(), box.centerY()) }
+                }
+            }
 
         internal fun forTarget(args: JsonObject): JsonObject =
             if (args.bool("ocr") == false) args else JsonObject(args + ("ocr" to JsonPrimitive(true)))
@@ -156,4 +158,8 @@ class ScreenOcr @Inject constructor() {
     }
 }
 
-internal data class Recognition(val lines: List<OcrLine> = emptyList(), val error: String? = null, val timing: String? = null)
+internal data class Recognition(
+    val lines: List<OcrLine> = emptyList(), val error: String? = null, val timing: String? = null,
+    /** Matching screenshots bracketed by fresh, stable post-write trees. */
+    val verified: Boolean = false,
+)

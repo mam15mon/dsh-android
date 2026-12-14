@@ -54,6 +54,38 @@ class ScreenStateTest {
         assertEquals(true, state.result(read, info, clipped, Recognition()).meta().bool("truncated"))
     }
 
+    @Test fun collectionLimitsSurviveSerializationAndRespectSystemFiltering() = runBlocking {
+        val tree = request("""{"return_mode":"tree","include_system_ui":false}""", "screen_read")
+        val all = request("""{"return_mode":"tree"}""", "screen_read")
+        val gone = request("""{"text":"Missing","gone":true,"ocr":false}""", "screen_wait")
+        for (app in listOf(true, false)) {
+            val partial = ids.assign("app", frame.elements, appTruncated = app, systemTruncated = !app)
+            val decoded = Json.decodeFromString<Frame>(Json.encodeToString(partial))
+            assertEquals(true, state.result(all, info, decoded, Recognition()).meta().bool("truncated"))
+            assertEquals(app, state.result(tree, info, decoded, Recognition()).meta().bool("truncated"))
+            assertEquals(app, state.result(ScreenRequest("screen_read", tree.args, true), info, decoded, Recognition())
+                .batchData!!.bool("truncated"))
+            val tap = ScreenRequest("screen_tap", request("""{"expect":{"text":"Buy"}}""").args, true)
+            val receipt = state.result(tap, info, decoded, Recognition(), frame)
+            assertEquals(if (app) "incomplete_tree" else null, receipt.errorCode)
+            assertEquals(if (app) null else true, receipt.batchData!!.bool("expected_result"))
+            assertEquals(if (app) null else true, gone.matches(decoded, Recognition()))
+            assertFalse(decoded.safeForOcr)
+            val call = CallContext("sid", "call", false, boundDisplayId = 7)
+            call.batchFrame = frame
+            if (app) assertThrows(InvalidArgsException::class.java) { runBlocking { call.checkBatchFrame(decoded) } }
+            else call.checkBatchFrame(decoded)
+        }
+    }
+
+    @Test fun samePageRemovalOfShortenedTextMarksTheDiffAsTruncated() {
+        val old = ids.assign("app", listOf(a, b, b.copy(text = "X".repeat(512), truncated = true)))
+        val current = ids.assign("app", listOf(a, b))
+        val diff = state.result(request("{}"), info, current, Recognition(), old).text()
+        assertTrue(diff.contains("- [") && diff.contains("truncated"))
+        assertFalse(diff.contains("page changed"))
+    }
+
     @Test fun pageChangeOnlyListsCurrentNodesAndCountsRemovedBeforeApplyingLimit() {
         val next = ids.assign("other", listOf(b.copy(text = "Confirm"), a.copy(text = "13"), bar))
         val diff = state.result(request("""{"max_nodes":1}"""), info, next, Recognition(), frame)
@@ -223,7 +255,7 @@ class ScreenStateTest {
         val req = request("""{"expect":{"text":"Ready"}}""")
         for (delayReads in listOf(0, 4)) {
             var reads = 0
-            val (after, stable) = settledFrame(frame, req) {
+            val (after, stable) = state.settledFrame(frame, req, { Recognition() }) {
                 if (++reads <= delayReads) frame else ids.assign("app", listOf(b.copy(text = "Ready")))
             }
             assertTrue(stable)
@@ -232,9 +264,92 @@ class ScreenStateTest {
         }
     }
 
+    @Test fun ocrOnlyWriteNeedsTwoFreshScreenshotsAndAStillCurrentTree() = runBlocking {
+        val canvas = ids.assign("app", listOf(b.copy(text = null)))
+        val req = request("""{"x":30,"y":40,"expect":{"text":"Ready"}}""")
+        val line = OcrLine("Ready", 30, 40)
+        val single = state.result(req, info, canvas, Recognition(listOf(line)), canvas)
+        assertEquals("expect_unconfirmed", single.errorCode)
+        assertEquals(JsonNull, single.meta()["expected_result"])
+        for (changePage in listOf(false, true)) {
+            var reads = 0
+            var captures = 0
+            val (after, stable, ocr) = state.settledFrame(canvas, req, {
+                assertEquals(2 + captures, reads)
+                Recognition(listOf(line), timing = "${++captures} ms")
+            }) {
+                reads++
+                if (changePage && captures == 2) ids.assign("other", listOf(b)) else canvas
+            }
+            val result = state.result(req, info, after, ocr, canvas, stable = stable)
+            assertEquals(4, reads)
+            assertEquals(2, captures)
+            assertEquals(!changePage, result.ok)
+            assertEquals(if (changePage) null else true, result.meta().bool("expected_result"))
+            if (changePage) assertFalse(result.text().contains("Ready"))
+        }
+    }
+
+    @Test fun stableOcrIsAlsoRequiredForAnOcrOnlyChangeWithoutExpect() = runBlocking {
+        val req = request("{}")
+        val old = Recognition(listOf(OcrLine("Old", 10, 20)))
+        val new = Recognition(listOf(OcrLine("New", 10, 20)))
+        state.result(request("{}", "screen_read"), info, frame, old)
+        assertEquals(JsonNull, state.result(req, info, frame, new, frame).meta()["ui_changed"])
+        state.result(request("{}", "screen_read"), info, frame, old)
+        var captures = 0
+        val (after, stable, ocr) = state.settledFrame(frame, req, { captures++; new }) { frame }
+        val confirmed = state.result(req, info, after, ocr, frame, stable = stable)
+        assertEquals(2, captures)
+        assertEquals(true, confirmed.meta().bool("ui_changed"))
+    }
+
+    @Test fun singleOrMovingOcrHitCannotConfirmOrReleaseTheWriteGuard() = runBlocking {
+        val req = request("""{"x":30,"y":40,"expect":{"text":"Ready"}}""")
+        for (moving in listOf(false, true)) {
+            val guard = ScreenWriteGuard()
+            var captures = 0
+            var writes = 0
+            suspend fun tap() = guard.invoke("root", 7, req.name, req.args) {
+                writes++
+                val (after, stable, lines) = state.settledFrame(frame, req, {
+                    val x = ++captures
+                    if (moving || x == 1) Recognition(listOf(OcrLine("Ready", x, 40))) else Recognition()
+                }) { frame }
+                state.result(req, info, after, lines, frame, stable = stable)
+            }
+            val failed = tap()
+            assertEquals("expect_unconfirmed", failed.errorCode)
+            assertNotEquals(true, failed.meta().bool("expected_result"))
+            assertTrue(captures >= 2)
+            assertEquals("unresolved_write", tap().errorCode)
+            assertEquals(1, writes)
+        }
+    }
+
+    @Test fun batchSkipsSupplementaryOcrAndRejectsASingleFinalHit() = runBlocking {
+        val args = request("""{"expect":{"text":"Buy"}}""").args
+        val req = ScreenRequest("screen_tap", args, batch = true)
+        val canvas = ids.assign("app", listOf(b.copy(text = null)))
+        assertTrue(state.settledFrame(canvas, req, { error("Node suffices") }) { frame }.stable)
+        assertTrue(state.settledFrame(canvas, ScreenRequest("screen_tap", args), { error("Node suffices") }) { frame }.stable)
+        var reads = 0
+        var captures = 0
+        val (after, stable, ocr) = state.settledFrame(frame, req, {
+            captures++
+            Recognition(listOf(OcrLine("Buy", 20, 40)))
+        }) {
+            ids.assign("app", listOf(b.copy(text = null, x = minOf(8, ++reads))))
+        }
+        assertEquals(1, captures)
+        val result = state.result(req, info, after, ocr, frame, stable = stable)
+        assertFalse(result.ok)
+        assertEquals(JsonNull, result.batchData!!["expected_result"])
+    }
+
     @Test fun unchangedSamplesDoNotEndAWriteBeforeDelayedNavigation() = runBlocking {
         var reads = 0
-        val (after, stable) = settledFrame(frame, request("{}")) {
+        val (after, stable) = state.settledFrame(frame, request("{}"), { Recognition() }) {
             if (++reads <= 2) frame else ids.assign("next", listOf(b))
         }
         assertTrue(stable)
@@ -245,14 +360,14 @@ class ScreenStateTest {
     @Test fun continuousAnimationAndFailedReadNeverConfirmActions() = runBlocking {
         val req = request("""{"expect":{"text":"Buy"}}""")
         var reads = 0
-        val (after, stable) = settledFrame(frame, req) { ids.assign("app", listOf(b.copy(y = ++reads))) }
+        val (after, stable) = state.settledFrame(frame, req, { Recognition() }) { ids.assign("app", listOf(b.copy(y = ++reads))) }
         assertFalse(stable)
         val result = state.result(req, info, after, Recognition(), frame, stable = stable)
         assertEquals("expect_unconfirmed", result.errorCode)
         assertEquals(JsonNull, result.meta()["expected_result"])
         assertEquals(JsonNull, result.meta()["ui_changed"])
         try {
-            settledFrame(frame, req) { error("read failed") }
+            state.settledFrame(frame, req, { Recognition() }) { error("read failed") }
             fail("A failed read must not reuse the previous frame")
         } catch (e: IllegalStateException) {
             assertEquals("read failed", e.message)
@@ -261,7 +376,7 @@ class ScreenStateTest {
 
     @Test fun scrollingWaitsForMatchingPositions() = runBlocking {
         var reads = 0
-        val (final, stable) = settledFrame(frame, request("{}", "screen_scroll")) {
+        val (final, stable) = state.settledFrame(frame, request("{}", "screen_scroll"), { Recognition() }) {
             ids.assign("app", listOf(a.copy(y = if (++reads == 1) 50 else 80)))
         }
         assertTrue(stable)

@@ -107,7 +107,7 @@ private class Page(val tree: JsonObject) {
     }
 
     fun unique(filter: JsonObject): JsonObject {
-        requireBatch(tree.bool("truncated") != true && nodes.size <= 500, "tree_limit")
+        requireBatch(nodes.size <= 500, "tree_limit")
         val matches = nodes.filter { it.exactTarget(filter) }
         requireBatch(matches.isNotEmpty(), "target_missing")
         val match = matches.singleOrNull() ?: throw BatchStop("ambiguous_target")
@@ -135,7 +135,6 @@ private class Page(val tree: JsonObject) {
     }
 
     fun matches(expect: JsonObject): Boolean {
-        requireBatch(tree.bool("truncated") != true, "incomplete_tree")
         val condition = ScreenCondition(expect)
         val found = nodes.any {
             it.bool("sensitive") != true && it.bool("truncated") != true &&
@@ -260,6 +259,7 @@ internal class ScreenBatch(
             val page = Page(tree)
             p.pkg = page.pkg
             p.activity = tree.str("activity")
+            requireBatch(tree.bool("truncated") != true, "incomplete_tree")
             return page
         }
 
@@ -342,12 +342,12 @@ internal class ScreenBatch(
                     val waiting = step.action == "screen_wait"
                     if (waiting && previous != null) {
                         val before = read()
-                        requireBatch(before.tree.bool("truncated") != true && before.fingerprint == previous.str("page"), "state_changed")
+                        requireBatch(before.fingerprint == previous.str("page"), "state_changed")
                     }
                     val page = observe(step)
                     requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
                     if (journal != null) {
-                        requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
+                        requireBatch(page.nodes.isNotEmpty(), "incomplete_tree")
                         if (previous != null) requireBatch(
                             if (waiting) previous.str("context") == page.context else previous.str("page") == page.fingerprint,
                             "state_changed")
@@ -367,23 +367,28 @@ internal class ScreenBatch(
                 val page = read()
                 requireBatch(app == null || app == digest(JsonPrimitive(page.pkg)), "package_changed")
                 app = digest(JsonPrimitive(page.pkg))
-                requireBatch(page.tree.bool("truncated") != true && page.nodes.isNotEmpty(), "incomplete_tree")
+                requireBatch(page.nodes.isNotEmpty(), "incomplete_tree")
                 checkNotNull(journal)
                 val context = page.context
                 val satisfied = page.satisfied(step)
-                if (pending != null) {
+                if (previous != null && pending == null) requireBatch(previous.str("page") == page.fingerprint, "state_changed")
+                val after = if (pending != null) {
                     requireBatch(satisfied, "unresolved_write")
                     requireBatch(previous.str("context") == context, "state_changed")
                     if (step.action == "screen_type") {
                         val node = page.field(step)["node"]
                         requireBatch(node != null && previous.str("pending_node") == digest(node), "state_changed")
                     }
-                } else {
-                    requireBatch(previous == null || previous.str("page") == page.fingerprint, "state_changed")
-                }
-                val after = if (satisfied) {
-                    p.verified.add(if (pending == null) "already_satisfied" else "verified_after_read")
-                    if (pending != null) p.lastSuccessAt = System.currentTimeMillis()
+                    // A late value may still roll back. Keep the pending record until both reads
+                    // agree on the window, focus, exact nodes, positions and visible OCR lines.
+                    delay(150)
+                    val fresh = read()
+                    requireBatch(fresh.fingerprint == page.fingerprint && fresh.satisfied(step), "unresolved_write")
+                    p.verified.add("verified_after_read")
+                    p.lastSuccessAt = System.currentTimeMillis()
+                    fresh
+                } else if (satisfied) {
+                    p.verified.add("already_satisfied")
                     page
                 } else {
                     val target = when (step.action) {
@@ -421,7 +426,7 @@ internal class ScreenBatch(
                     val response = try {
                         send(step.action, args) {
                             val fresh = read()
-                            requireBatch(fresh.tree.bool("truncated") != true && fresh.fingerprint == page.fingerprint, "state_changed")
+                            requireBatch(fresh.fingerprint == page.fingerprint, "state_changed")
                             requireBatch(!fresh.satisfied(step), "condition_changed")
                             checkpoint(fresh, write, if (step.action == "screen_type") args["node"] else null)
                             p.sent = null
@@ -444,7 +449,6 @@ internal class ScreenBatch(
                     if (step.expect != null) requireBatch(report["expected_result"] == JsonPrimitive(true), "expect_unconfirmed")
                     val result = read()
                     requireBatch(result.pkg == page.pkg, "package_changed")
-                    requireBatch(result.tree.bool("truncated") != true, "incomplete_tree")
                     if (step.action == "screen_type") {
                         requireBatch(result.context == context && result.field(step)["node"] == target?.get("node"), "state_changed")
                     }
